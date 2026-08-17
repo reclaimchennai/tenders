@@ -532,6 +532,14 @@ def run_extract(db_path=None, *, limit: int = 0, retry: bool = False,
                                                        workers):
                 if len(text) > MAX_TEXT_CHARS:
                     text = text[:MAX_TEXT_CHARS]
+                # One document, one transaction, opened as a writer up front.
+                # Without this the connection is in autocommit (see
+                # open_writer), so each statement stood alone, commit() found
+                # no transaction to retry, and a passing scraper write killed
+                # the whole pass with "database is locked" — 100 documents in,
+                # with nothing committed. begin_immediate takes the write lock
+                # first and turns that contention into a survivable wait.
+                begin_immediate(conn)
                 # Read before overwriting: with an external-content index this
                 # is the last moment the previously indexed text exists, and
                 # FTS5 needs it back verbatim to unpick the old terms.
