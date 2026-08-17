@@ -87,8 +87,6 @@
              '<div class="dv-load-icons">' + glyphs + '</div>' +
              '<p class="dv-status">' + (label || 'Loading document') +
                '<span class="dv-dots"><i>.</i><i>.</i><i>.</i></span></p>' +
-             '<p class="dv-load-note">Large scans can take a moment — the file is ' +
-               'served from this archive, not the portal.</p>' +
            '</div>';
   }
 
@@ -230,8 +228,6 @@
     function fail(msg) {
       var icons = host.querySelector('.dv-load-icons');
       if (icons) icons.hidden = true;
-      var note = host.querySelector('.dv-load-note');
-      if (note) note.hidden = true;
       var dots = host.querySelector('.dv-dots');
       if (dots) dots.remove();
       statusEl.innerHTML = msg + ' <a href="' + url.split('?')[0] + '">Download the file</a> instead.';
