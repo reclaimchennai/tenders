@@ -178,6 +178,34 @@ def cid_junk_ratio(text: str) -> float:
     return sum(len(m) for m in _CID_PLACEHOLDER.findall(text)) / len(text)
 
 
+# A page this much unresolvable is worth re-reading with OCR even though it
+# carries readable text too: what OCR costs on the readable part is a little
+# fidelity, what it recovers on the rest is the difference between text and
+# nothing. Measured over the archive, 2,131 documents are in this state — the
+# junk is interspersed with a real English header, so no page ever looks empty.
+CID_PAGE_RATIO = 0.30
+
+
+def _needs_ocr(text: str, min_chars: int) -> bool:
+    """Whether this page's text layer is too poor to keep.
+
+    Two ways it can be. Empty of readable characters is the classic scan. The
+    second is a page that is *long* but substantially unresolvable glyphs.
+
+    Legacy-Tamil pages are deliberately excluded from the second test even when
+    they carry some unresolvable glyphs. Their text is not lost, only encoded,
+    and tamil_legacy.py converts it exactly; OCR would read Tamil script with
+    English training data and return confident nonsense. Measured on
+    NITE2-Buildings.pdf, whose Tamil converts cleanly, OCR produced
+    "Camus =penm_Al Guiraflufused Life QUUBSLUYsToN".
+    """
+    from .tamil_legacy import looks_legacy
+
+    if _readable_len(text) < min_chars:
+        return True
+    return cid_junk_ratio(text) > CID_PAGE_RATIO and not looks_legacy(text)
+
+
 def _extract_pdf(path: Path, cfg) -> tuple[str, str]:
     import pdfplumber
 
@@ -211,7 +239,7 @@ def _extract_pdf(path: Path, cfg) -> tuple[str, str]:
                         page.flush_cache()
                 if 0 <= i < n_pages:
                     texts[i] = t
-                if _readable_len(t) < min_chars:
+                if _needs_ocr(t, min_chars):
                     scanned_pages.append(i)
     scanned_pages.sort()
 
