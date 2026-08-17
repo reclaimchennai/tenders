@@ -63,6 +63,7 @@ tenders-cancelled = "tenders.cli:cancelled_cmd"
 tenders-shortnames = "tenders.cli:shortnames_cmd"
 tenders-unzip = "tenders.cli:unzip_cmd"
 tenders-redflags = "tenders.cli:redflags_cmd"
+tenders-value-estimate = "tenders.cli:value_estimate_cmd"
 tenders-run = "tenders.cli:run_cmd"
 tenders-verify = "tenders.cli:verify_cmd"
 tenders-lag = "tenders.cli:lag_cmd"
@@ -84,3 +85,9 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+# Data files that are source, not runtime state. tamil_legacy.py needs the word
+# list to tell English from encoded Tamil; without it a wheel or Docker image
+# silently transliterates "Class" into Tamil syllables.
+[tool.setuptools.package-data]
+tenders = ["data/*.txt"]
