@@ -58,6 +58,77 @@
     return pdfjsReady;
   }
 
+  /* ---------- loading state ----------
+
+     A document here is not a spinner's worth of wait. The tender notices are
+     scanned at high resolution — one in this archive is 16.5 MB — and on a
+     phone that is several seconds of a blank rectangle with "Loading…" on it,
+     which reads as broken rather than busy. So: a real progress bar driven by
+     PDF.js's byte counts (not a fake animation pretending to know), and a
+     placeholder that visibly does something while the bytes arrive.
+
+     The bar is green and sits at the top edge of the viewer. Determinate while
+     the server reports a content length; when it does not, it falls back to an
+     indeterminate sweep rather than inventing a percentage. */
+
+  var LOAD_ICONS = [
+    'M3 0h2v1H3zM3 1h2v1H3zM3 2h2v1H3zM1 3h6v1H1zM2 4h4v1H2zM3 5h2v1H3zM0 7h8v1H0z',
+    'M0 0h5v1H0zM0 1h1v1H0zM5 1h1v1H5zM0 2h1v1H0zM6 2h1v1H6zM0 3h1v1H0zM2 3h3v1H2zM6 3h1v1H6zM0 4h1v1H0zM6 4h1v1H6zM0 5h1v1H0zM2 5h3v1H2zM6 5h1v1H6zM0 6h1v1H0zM6 6h1v1H6zM0 7h7v1H0z',
+    'M2 0h4v1H2zM1 1h1v1H1zM6 1h1v1H6zM0 2h1v1H0zM3 2h1v1H3zM7 2h1v1H7zM0 3h1v1H0zM3 3h1v1H3zM7 3h1v1H7zM0 4h1v1H0zM3 4h3v1H3zM7 4h1v1H7zM0 5h1v1H0zM7 5h1v1H7zM1 6h1v1H1zM6 6h1v1H6zM2 7h4v1H2z'
+  ];
+
+  function loadingMarkup(label) {
+    var glyphs = LOAD_ICONS.map(function (d, i) {
+      return '<svg class="ic ic-px dv-load-ic" style="animation-delay:' + (i * 0.22) + 's" ' +
+             'viewBox="0 0 8 8" fill="currentColor" shape-rendering="crispEdges" ' +
+             'aria-hidden="true"><path d="' + d + '"/></svg>';
+    }).join('');
+    return '<div class="dv-loading" role="status" aria-live="polite">' +
+             '<div class="dv-load-icons">' + glyphs + '</div>' +
+             '<p class="dv-status">' + (label || 'Loading document') +
+               '<span class="dv-dots"><i>.</i><i>.</i><i>.</i></span></p>' +
+             '<p class="dv-load-note">Large scans can take a moment — the file is ' +
+               'served from this archive, not the portal.</p>' +
+           '</div>';
+  }
+
+  /* The bar. Lives on the modal/page shell, not inside the body, so replacing
+     the body's contents mid-load cannot destroy the element being driven. */
+  function progressBar(host) {
+    var bar = host.querySelector('.dv-progress');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.className = 'dv-progress';
+      bar.innerHTML = '<i></i>';
+      host.insertBefore(bar, host.firstChild);
+    }
+    var fill = bar.querySelector('i');
+    return {
+      start: function () {
+        bar.hidden = false;
+        bar.classList.add('on');
+        bar.classList.add('indeterminate');
+        fill.style.width = '';
+      },
+      /* loaded/total in bytes. Anything without a usable total stays
+         indeterminate rather than being given a made-up percentage. */
+      set: function (loaded, total) {
+        if (!total || total <= 0) return;
+        bar.classList.remove('indeterminate');
+        var pct = Math.max(2, Math.min(99, Math.round(loaded / total * 100)));
+        fill.style.width = pct + '%';
+      },
+      done: function () {
+        bar.classList.remove('indeterminate');
+        fill.style.width = '100%';
+        /* Let the full bar be seen before it goes, or a fast load just
+           flickers. */
+        setTimeout(function () { bar.classList.remove('on'); bar.hidden = true; }, 260);
+      },
+      fail: function () { bar.classList.remove('on', 'indeterminate'); bar.hidden = true; }
+    };
+  }
+
   /* ---------- spreadsheet zoom ----------
 
      A BoQ is ~60 columns and about 7,000px wide once the empty ones are
@@ -149,12 +220,23 @@
     if (!host) return;
     var pagesEl = host.querySelector('.dv-pages');
     var statusEl = host.querySelector('.dv-status');
+    /* The whole placeholder block, not just its line of text: the bobbing
+       icons and the note have to go with it, and an error has to stop the
+       animation rather than cheerfully keep bouncing under a failure. */
+    var loadingEl = host.querySelector('.dv-loading') || statusEl;
     var url = host.dataset.pdf;
     var doc = null, live = [], current = 1, visible = {};
 
     function fail(msg) {
+      var icons = host.querySelector('.dv-load-icons');
+      if (icons) icons.hidden = true;
+      var note = host.querySelector('.dv-load-note');
+      if (note) note.hidden = true;
+      var dots = host.querySelector('.dv-dots');
+      if (dots) dots.remove();
       statusEl.innerHTML = msg + ' <a href="' + url.split('?')[0] + '">Download the file</a> instead.';
       statusEl.hidden = false;
+      loadingEl.hidden = false;
     }
 
     function setCurrent(n) {
@@ -241,13 +323,22 @@
       }).catch(function () { el.dataset.state = ''; });
     }
 
+    /* Anchored to the shell, never the scroller: a bar positioned inside the
+       scrolling body would slide off the top the moment the reader moved. */
+    var bar = progressBar(root.closest('.dv-dialog') || root.closest('.viewer-body')
+                          || scrollHost || root);
+    bar.start();
     loadPdfjs().then(function (lib) {
-      return lib.getDocument({ url: url, disableAutoFetch: false }).promise;
+      var task = lib.getDocument({ url: url, disableAutoFetch: false });
+      /* Real bytes, reported by PDF.js as they arrive. */
+      task.onProgress = function (p) { bar.set(p.loaded, p.total); };
+      return task.promise;
     }).then(function (d) {
+      bar.done();
       doc = d;
       host._doc = d;
       lastWidth = pagesEl.clientWidth;
-      statusEl.hidden = true;
+      loadingEl.hidden = true;
       return doc.getPage(1).then(function (p) {
         var vp = p.getViewport({ scale: 1 });
         var ratio = vp.height / vp.width;
@@ -279,6 +370,7 @@
         }
       });
     }).catch(function () {
+      bar.fail();
       fail('This PDF could not be displayed in your browser.');
     });
   }
@@ -384,7 +476,7 @@
     titleEl.textContent = link.dataset.name || 'Document';
     dlEl.href = link.dataset.download || '#';
     modalInd.reset();
-    bodyEl.innerHTML = '<p class="dv-status">Loading…</p>';
+    bodyEl.innerHTML = loadingMarkup('Loading document');
     bodyEl.scrollTop = 0;
     modal.hidden = false;
     document.documentElement.classList.add('dv-open');

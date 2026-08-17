@@ -14,7 +14,16 @@
      so the archive draws it itself. #}
   <div class="dv-pdf" data-pdf="/doc/{{ doc.id }}?inline=1">
     <div class="dv-pages" role="document" aria-label="{{ doc.filename }}"></div>
-    <p class="dv-status">Loading document…</p>
+    {# Mirrors loadingMarkup() in docview.js — the modal builds this in JS, the
+       no-JavaScript page needs it in markup. Keep the two in step. #}
+    <div class="dv-loading" role="status" aria-live="polite">
+      <div class="dv-load-icons">
+        {{ icon('tray') }}{{ icon('file_doc') }}{{ icon('clock') }}
+      </div>
+      <p class="dv-status">Loading document<span class="dv-dots"><i>.</i><i>.</i><i>.</i></span></p>
+      <p class="dv-load-note">Large scans can take a moment — the file is served
+         from this archive, not the portal.</p>
+    </div>
   </div>
 {%- elif view.kind == 'image' %}
   <div class="dv-image"><img src="/doc/{{ doc.id }}?inline=1" alt="{{ doc.filename }}"></div>
