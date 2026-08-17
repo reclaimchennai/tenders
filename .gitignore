@@ -48,6 +48,13 @@ secrets/
 # the archive is rebuilt by scraping. If something in here ever does need
 # tracking, add a targeted `!data/thing` exception and say why.
 data/
+# ...except package data, which is source, not runtime state. `data/` above is
+# the *archive's* directory at the repo root; this one ships inside the
+# package and tamil_legacy.py cannot tell English from encoded Tamil without
+# it. The leading slash-free `data/` pattern matches at any depth, which is
+# why this exception has to be spelled out.
+!src/tenders/data/
+!src/tenders/data/**
 
 # Databases and their sidecars, wherever they turn up. A WAL and a shm are as
 # disclosing as the .db they belong to, and a mid-write copy of any of the
