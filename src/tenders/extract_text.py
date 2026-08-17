@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import re
 import signal
 import threading
 import time
@@ -146,6 +147,37 @@ def _contiguous_batches(pages: list[int], size: int):
         yield batch
 
 
+# pdfminer emits "(cid:123)" for a glyph whose font gives no way to tell what
+# character it is — no ToUnicode CMap, no standard encoding. The placeholder
+# carries no information, but it is *text*, and a page full of it is long. That
+# is enough to defeat a page-emptiness test based on length, which is how 3,383
+# documents came to be stored with a text layer that is largely unreadable —
+# 1,697 of them more than half junk, 5.1 million placeholders across the
+# archive. Such a page is exactly as unreadable as a scan and has to take the
+# same route: OCR the rendered image.
+_CID_PLACEHOLDER = re.compile(r"\(cid:\d+\)")
+
+
+def _readable_len(text: str) -> int:
+    """Length of ``text`` counting only characters that carry meaning.
+
+    Used instead of len() for the is-this-page-empty test so that a page whose
+    every glyph failed to resolve is treated as the blank it effectively is.
+    """
+    return len(_CID_PLACEHOLDER.sub("", text).strip())
+
+
+def cid_junk_ratio(text: str) -> float:
+    """Share of ``text`` that is unresolvable glyph placeholders.
+
+    Lets the backfill pick out already-stored extractions that predate the
+    fallback above, without re-reading every PDF in the archive.
+    """
+    if not text:
+        return 0.0
+    return sum(len(m) for m in _CID_PLACEHOLDER.findall(text)) / len(text)
+
+
 def _extract_pdf(path: Path, cfg) -> tuple[str, str]:
     import pdfplumber
 
@@ -179,7 +211,7 @@ def _extract_pdf(path: Path, cfg) -> tuple[str, str]:
                         page.flush_cache()
                 if 0 <= i < n_pages:
                     texts[i] = t
-                if len(t.strip()) < min_chars:
+                if _readable_len(t) < min_chars:
                     scanned_pages.append(i)
     scanned_pages.sort()
 
@@ -394,8 +426,28 @@ def _extract_slice(slice_rows, root: Path, cfg, doc_timeout: float, workers: int
             yield row["id"], text, method
 
 
+# A stored extraction is worth redoing when this much of it is unresolvable
+# glyph placeholders. Well under the p50 of 30% measured across the affected
+# documents, because anything above a few percent means the text layer was
+# already failing and OCR can only improve on it.
+CID_REDO_RATIO = 0.05
+
+
+def _cid_junk_ids(conn, threshold: float = CID_REDO_RATIO) -> set[int]:
+    """Documents whose stored text is mostly unresolvable glyph placeholders.
+
+    These were extracted before _readable_len() sent such pages to OCR, so
+    their text layer looks full and is unreadable. The ratio cannot be computed
+    in SQL, so the LIKE narrows the scan and Python does the arithmetic.
+    """
+    return {row["document_id"] for row in conn.execute(
+        "SELECT document_id, text FROM doc_text WHERE text LIKE '%(cid:%'")
+        if cid_junk_ratio(row["text"]) > threshold}
+
+
 def run_extract(db_path=None, *, limit: int = 0, retry: bool = False,
-                max_seconds: float = 0, workers: int = 1) -> dict:
+                max_seconds: float = 0, workers: int = 1,
+                redo_cid: bool = False) -> dict:
     """Extract text for captured documents that have none yet.
 
     limit        maximum documents this pass; 0 (the default) means the whole
@@ -446,6 +498,25 @@ def run_extract(db_path=None, *, limit: int = 0, retry: bool = False,
             sql += " LIMIT ?"
             params.append(limit)
         rows = conn.execute(sql, params).fetchall()
+        if redo_cid:
+            # Re-queue the documents stored with an unreadable text layer.
+            # Appended rather than folded into the SQL because the junk test is
+            # a ratio, not a pattern; ordering is restored so a resumed pass
+            # still walks the archive predictably.
+            have = {r["id"] for r in rows}
+            extra = _cid_junk_ids(conn) - have
+            if extra:
+                placeholders = ",".join("?" * len(extra))
+                rows = rows + conn.execute(
+                    "SELECT d.id, d.stored_path, d.tender_id, d.filename"
+                    f" FROM documents d WHERE d.id IN ({placeholders})"
+                    "  AND d.status='captured' AND d.stored_path IS NOT NULL",
+                    list(extra)).fetchall()
+                rows.sort(key=lambda r: r["id"])
+                if limit:
+                    rows = rows[:limit]
+            log.info("extract: %d document(s) re-queued for unreadable text layer",
+                     len(extra))
         log.info("extract: %d document(s) queued", len(rows))
         ensure_docs_fts_aligned(conn)
         meta = {r["id"]: (r["tender_id"], r["filename"]) for r in rows}

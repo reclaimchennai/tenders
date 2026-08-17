@@ -157,6 +157,22 @@ def redflags_cmd() -> None:
     print(json.dumps(scan_all(args.db), indent=2))
 
 
+def value_estimate_cmd() -> None:
+    p = _common_parser(
+        "Read a contract value out of the tender notice for detailed tenders "
+        "whose portal value is NA (writes value_estimated_num, never "
+        "tender_value_num)")
+    p.add_argument("--limit", type=int, default=0, help="0 = the whole backlog")
+    p.add_argument("--refresh", action="store_true",
+                   help="re-read tenders that already carry an estimate")
+    args = p.parse_args()
+    setup_logging(logging.DEBUG if args.verbose else logging.INFO)
+    from .value_estimate import scan_all
+
+    print(json.dumps(scan_all(args.db, limit=args.limit, refresh=args.refresh),
+                     indent=2))
+
+
 def unzip_cmd() -> None:
     p = _common_parser("Unpack captured zip bundles into individual documents")
     p.add_argument("--limit", type=int, default=0, help="0 = all captured zips")
@@ -238,11 +254,19 @@ def lag_cmd() -> None:
 def extract_cmd() -> None:
     p = _common_parser("Extract text (+OCR) from captured documents")
     p.add_argument("--limit", type=int, default=200)
+    p.add_argument("--retry", action="store_true",
+                   help="also re-attempt documents recorded as error/missing/timeout")
+    p.add_argument("--workers", type=int, default=1,
+                   help="parallel extraction processes (catch-up runs where OCR dominates)")
+    p.add_argument("--redo-cid", action="store_true",
+                   help="re-extract documents whose stored text is mostly "
+                        "unresolvable '(cid:N)' glyph placeholders")
     args = p.parse_args()
     setup_logging(logging.DEBUG if args.verbose else logging.INFO)
     from .extract_text import run_extract
 
-    result = run_extract(args.db, limit=args.limit)
+    result = run_extract(args.db, limit=args.limit, retry=args.retry,
+                         workers=args.workers, redo_cid=args.redo_cid)
     from .index_fts import rebuild_fts
 
     result.update(rebuild_fts(args.db))
