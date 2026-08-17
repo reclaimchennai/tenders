@@ -69,17 +69,41 @@ def settings(cfg) -> dict:
 _IS_OPEN = ("(t.closing_date IS NOT NULL AND datetime(t.closing_date) >"
            " datetime('now', '+5 hours', '+30 minutes'))")
 
+# A NULL next_capture_at means "never armed", and it must count as due now,
+# not as "not due". Arming happens in exactly one place — latest_active's
+# listing-poll upsert — so a tender only ever gets a schedule if the *latest*
+# listing happens to carry it. Two routes leave an open tender permanently
+# invisible to this sweep:
+#
+#   * run_due_captures clears the schedule to NULL the moment a tender looks
+#     complete. If the portal later adds a document, or a re-check marks a
+#     stored one lost, the tender is incomplete again with no schedule — and
+#     the listing poll no longer carries it, because it is no longer among the
+#     newest tenders. Nothing re-arms it.
+#   * it was discovered by archive/CSV enumeration rather than the listing
+#     poll, so it was never armed in the first place.
+#
+# Both end the same way: documents that were still downloadable sit untried
+# until the portal deletes them at close. Treating NULL as due is bounded by
+# the two conditions that follow it — the tender must still be open, and must
+# actually have something outstanding — so this cannot reopen the 62,334-row
+# flood the module docstring describes; that came from NULL *closing_date*
+# being treated as open, which _IS_OPEN still forbids.
+#
+# Ordering is by closing date, not by how overdue the schedule is: when the
+# batch cap bites, the tender that disappears from the portal soonest is the
+# one that has to be tried first.
 _DUE_TENDERS_SQL = f"""
     SELECT t.tender_id, t.detail_url, t.capture_attempts
     FROM tenders t
     WHERE t.detail_url IS NOT NULL
-      AND t.next_capture_at IS NOT NULL
-      AND datetime(t.next_capture_at) <= datetime('now')
+      AND (t.next_capture_at IS NULL
+           OR datetime(t.next_capture_at) <= datetime('now'))
       AND {_IS_OPEN}
       AND (t.status != 'detailed'
            OR EXISTS (SELECT 1 FROM documents d WHERE d.tender_id = t.tender_id
                       AND d.status IN ('pending', 'failed', 'lost')))
-    ORDER BY t.next_capture_at ASC
+    ORDER BY datetime(t.closing_date) ASC
     LIMIT ?
 """
 

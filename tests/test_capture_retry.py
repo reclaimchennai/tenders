@@ -173,3 +173,91 @@ def test_batch_size_bounds_one_sweep_but_nothing_is_lost(conn, cfg, monkeypatch)
     # are first in line on the next sweep.
     second = CR.run_due_captures(conn, object(), cfg, limit=10)
     assert second["attempted"] == 3
+
+
+# ---------------------------------------------------------------------------
+# The arming gap
+#
+# next_capture_at is written in exactly one place — latest_active's listing-poll
+# upsert — so before this, an open tender only ever got a schedule if the
+# *latest* listing happened to carry it. Two routes left one permanently
+# invisible to the sweep, both ending with downloadable documents sitting
+# untried until the portal deleted them at close.
+# ---------------------------------------------------------------------------
+
+def test_an_open_tender_that_was_never_armed_is_still_swept(conn, cfg, monkeypatch):
+    """Archive/CSV enumeration never sets a schedule; NULL must mean "due now".
+
+    A NULL next_capture_at is "nobody has ever tried this", which is the most
+    urgent state there is — not the least.
+    """
+    add_tender(conn, "UNARMED", closing=FUTURE, next_capture_at=None)
+    add_pending_doc(conn, "UNARMED")
+    fake, calls = _fake_fetch({"UNARMED": lambda c: None})
+    monkeypatch.setattr("tenders.pipeline.fetch_and_store_detail", fake)
+
+    assert CR.run_due_captures(conn, object(), cfg, limit=10)["attempted"] == 1
+    assert calls == ["UNARMED"]
+
+
+def test_a_tender_that_goes_incomplete_again_is_re_swept(conn, cfg, monkeypatch):
+    """The regression that motivated the fix.
+
+    run_due_captures clears the schedule to NULL once a tender looks complete.
+    When the portal later adds a document — or a re-check marks a stored one
+    lost — the tender is incomplete again with no schedule, and the listing
+    poll no longer carries it because it is no longer among the newest. Before
+    this fix nothing re-armed it and the new document was never fetched.
+    """
+    add_tender(conn, "REGRESS", status="detailed", closing=FUTURE,
+               next_capture_at=None)
+    fake, calls = _fake_fetch({"REGRESS": lambda c: None})
+    monkeypatch.setattr("tenders.pipeline.fetch_and_store_detail", fake)
+
+    # Complete: nothing outstanding, so the sweep correctly ignores it.
+    assert CR.run_due_captures(conn, object(), cfg, limit=10)["attempted"] == 0
+
+    # The portal publishes a corrigendum document. Now it is outstanding again.
+    add_pending_doc(conn, "REGRESS", status="lost")
+    assert CR.run_due_captures(conn, object(), cfg, limit=10)["attempted"] == 1
+    assert calls == ["REGRESS"]
+
+
+def test_an_unarmed_tender_with_no_closing_date_is_still_never_picked_up(
+        conn, cfg, monkeypatch):
+    """Treating NULL as due must not reopen the flood the docstring describes.
+
+    That incident came from a NULL *closing_date* counting as open, which let
+    62,334 undated backfill rows into an unbounded queue. Those rows also have
+    no capture schedule, so this is exactly the combination that has to stay
+    excluded.
+    """
+    add_tender(conn, "UNDATED", closing=None, next_capture_at=None)
+    add_pending_doc(conn, "UNDATED")
+    fake, calls = _fake_fetch({})
+    monkeypatch.setattr("tenders.pipeline.fetch_and_store_detail", fake)
+
+    assert CR.run_due_captures(conn, object(), cfg, limit=10)["attempted"] == 0
+    assert calls == []
+
+
+def test_the_soonest_to_close_is_swept_first(conn, cfg, monkeypatch):
+    """When the batch cap bites, urgency is measured by the portal's deadline.
+
+    The documents are deleted at close, so the tender closing tomorrow has to
+    be tried before the one closing next month regardless of which was armed
+    first.
+    """
+    # Both must clear _IS_OPEN, which reads closing_date as IST wall clock and
+    # so compares against now+5:30 — hence 7 hours, not 2, for the near one.
+    soon = (NOW + timedelta(hours=7)).isoformat()
+    later = (NOW + timedelta(days=20)).isoformat()
+    add_tender(conn, "LATER", closing=later, next_capture_at=PAST)
+    add_tender(conn, "SOON", closing=soon, next_capture_at=None)
+    for t in ("LATER", "SOON"):
+        add_pending_doc(conn, t)
+    fake, calls = _fake_fetch({"LATER": lambda c: None, "SOON": lambda c: None})
+    monkeypatch.setattr("tenders.pipeline.fetch_and_store_detail", fake)
+
+    CR.run_due_captures(conn, object(), cfg, limit=1)
+    assert calls == ["SOON"], "the tender about to vanish must go first"
