@@ -57,6 +57,40 @@ def _parse(query: str) -> list[tuple[str, Term]]:
     return parts
 
 
+# A GePNIC tender id — "2026_PWD_693814_1" — and the bare numeric core of one.
+# Reference numbers are matched loosely: they are department-invented and vary
+# ("PWD/BCMC1/05-1/2026-27", "4735/A2/2026"), but a slash plus a digit is not
+# something a person types when they mean a keyword.
+_TENDER_ID_RE = re.compile(r"^\s*(\d{4}_[A-Za-z]+_\d+_\d+)\s*$")
+_ID_CORE_RE = re.compile(r"^\s*(\d{5,})\s*$")
+_REF_RE = re.compile(r"^\s*([\w.-]+/[\w./-]*\d[\w./-]*)\s*$")
+
+
+def identifier_filter(query: str) -> tuple[str, str] | None:
+    """Route an identifier-shaped query to the field that can actually match it.
+
+    ``tenders_fts`` declares ``tender_id UNINDEXED``, so the main search box —
+    which is a full-text MATCH — could never find a tender by its id. Pasting
+    "2026_PWD_693814_1" returned "0 found" on a tender that is sitting in the
+    archive, which reads as "you do not have this" rather than "you searched
+    the wrong field". The id is the single most natural thing to paste from a
+    portal page, a notice or one of this site's own share links.
+
+    Indexing the column instead would work, but an id is an exact key, not
+    prose: a LIKE against the column is precise, needs no reindex, and matches
+    the numeric core on its own so "693814" finds it too.
+
+    Returns (field, value) for the caller to pass as a filter, or None when the
+    query is ordinary text.
+    """
+    for rx, field in ((_TENDER_ID_RE, "tender_id"), (_ID_CORE_RE, "tender_id"),
+                      (_REF_RE, "ref_number")):
+        m = rx.match(query or "")
+        if m:
+            return field, m.group(1)
+    return None
+
+
 def build_match(query: str) -> str | None:
     """Turn free text into a safe FTS5 MATCH expression (implicit AND)."""
     parts = [fragment for fragment, _ in _parse(query)]
@@ -214,6 +248,117 @@ def _any_of(column: str, values: list[str]) -> str:
     return f"{column} IN ({','.join('?' * len(values))})"
 
 
+# ---------------------------------------------------------------------------
+# Status and sort
+# ---------------------------------------------------------------------------
+
+# SQLite's datetime('now') is UTC; the portal's dates are naive IST wall clock
+# (see util.parse_date). Comparing them directly mislabels every tender for the
+# 5.5 hours around its deadline, which is exactly the window a reader cares
+# about most. Shifting "now" into IST is the same correction dashboard.py makes
+# in Python.
+_IST_NOW = "datetime('now','+5 hours','+30 minutes')"
+
+# These MUST mirror dashboard.tender_state's precedence, because that function
+# paints the pill on the very card this filter selects. If they drift, the
+# archive filters to "Cancelled" and shows a row labelled "Awarded", and a
+# reader has no way to tell which of the two the site actually believes.
+#
+#   cancelled outranks everything, award included — a cancelled tender's
+#   closing date still arrives on schedule;
+#   awarded outranks every date-derived state — the award is a signed document,
+#   the dates are only a schedule.
+_NOT_SETTLED = "t.cancelled_at IS NULL AND t.awarded_at IS NULL"
+STATUS_FILTERS: dict[str, str] = {
+    "cancelled": "t.cancelled_at IS NOT NULL",
+    "awarded": "t.cancelled_at IS NULL AND t.awarded_at IS NOT NULL",
+    # "Live" here means live to a bidder: open now and accepting bids. It
+    # deliberately covers tender_state's "Closing today" too, which is a
+    # sub-case of live wearing an amber pill, not a separate state.
+    "live": (f"{_NOT_SETTLED} AND t.closing_date IS NOT NULL"
+             f" AND datetime(t.closing_date) > {_IST_NOW}"
+             f" AND (t.published_date IS NULL"
+             f"      OR datetime(t.published_date) <= {_IST_NOW})"),
+    "upcoming": (f"{_NOT_SETTLED} AND t.closing_date IS NOT NULL"
+                 f" AND datetime(t.closing_date) > {_IST_NOW}"
+                 f" AND t.published_date IS NOT NULL"
+                 f" AND datetime(t.published_date) > {_IST_NOW}"),
+    "closed": (f"{_NOT_SETTLED} AND t.closing_date IS NOT NULL"
+               f" AND datetime(t.closing_date) <= {_IST_NOW}"),
+    # Not a defect in the archive: the portal's status lists publish no dates at
+    # all, and tens of thousands of recovered tenders legitimately have none.
+    "undated": f"{_NOT_SETTLED} AND t.closing_date IS NULL",
+}
+
+# Ordering. Every one ends in tender_id because none of these columns is
+# unique — 4,079 tenders share a NULL closing_date and 337 share one timestamp
+# — and an ORDER BY with ties is not an order at all under LIMIT/OFFSET: the
+# sequence within a tie is whatever the plan emits, so an insert by the scraper
+# shifts rows under the offset and page 3 skips what page 2 never showed.
+#
+# NULLs are pushed last in every sort rather than being left to SQLite's
+# "NULLs first on ASC": a page of undated rows is a useless first page whichever
+# direction was asked for.
+SORTS: dict[str, str] = {
+    "closing_desc": "t.closing_date IS NULL, t.closing_date DESC, t.tender_id DESC",
+    "closing_asc": "t.closing_date IS NULL, t.closing_date ASC, t.tender_id ASC",
+    "published_desc": "t.published_date IS NULL, t.published_date DESC, t.tender_id DESC",
+    "published_asc": "t.published_date IS NULL, t.published_date ASC, t.tender_id ASC",
+    "value_desc": "t.tender_value_num IS NULL, t.tender_value_num DESC, t.tender_id DESC",
+    "value_asc": "t.tender_value_num IS NULL, t.tender_value_num ASC, t.tender_id ASC",
+    # Sorted on the title the reader is actually shown. COLLATE NOCASE so
+    # "Widening" and "widening" sit together instead of in two alphabets.
+    "name_asc": "t.title IS NULL, t.title COLLATE NOCASE ASC, t.tender_id ASC",
+    "name_desc": "t.title IS NULL, t.title COLLATE NOCASE DESC, t.tender_id DESC",
+}
+DEFAULT_SORT = "closing_desc"
+
+
+def _no_index(expr: str) -> str:
+    """Prefix each ordering column with `+` so SQLite will not use an index for it.
+
+    Explained at the ORDER BY in search_tenders_advanced: with a filter applied,
+    letting the planner satisfy the order from an index makes it walk the whole
+    index discarding non-matching rows, which costs 32 ms for a filter that
+    matches nothing and grows with the archive. Sorting the filtered set instead
+    is bounded by how much the filter kept.
+    """
+    return re.sub(r"\bt\.(\w+)", r"+t.\1", expr)
+
+# Shown in the sort menu, in this order.
+SORT_LABELS: tuple[tuple[str, str], ...] = (
+    ("relevance", "Best match"),
+    ("closing_desc", "Closing date — latest first"),
+    ("closing_asc", "Closing date — earliest first"),
+    ("published_desc", "Published — newest first"),
+    ("published_asc", "Published — oldest first"),
+    ("value_desc", "Value — highest first"),
+    ("value_asc", "Value — lowest first"),
+    ("name_asc", "Name — A to Z"),
+    ("name_desc", "Name — Z to A"),
+)
+# (value, label, css). The css is dashboard.tender_state's own class for that
+# state, so the filter chip is painted by the existing palette rather than a
+# parallel one — a filter that does not look like the pill it selects invites
+# the reader to wonder whether they are the same thing.
+STATUS_LABELS: tuple[tuple[str, str, str], ...] = (
+    ("live", "Live", "st-live"),
+    ("upcoming", "Not yet open", "st-pending"),
+    ("closed", "Closed", "st-closed"),
+    ("awarded", "Awarded", "st-awarded"),
+    ("cancelled", "Cancelled", "st-cancelled"),
+    ("undated", "No dates", "st-unknown"),
+)
+
+
+def status_clause(statuses: Sequence[str]) -> tuple[str, list]:
+    """SQL for a set of statuses, OR-ed together. Empty means no restriction."""
+    picked = [s for s in statuses if s in STATUS_FILTERS]
+    if not picked:
+        return "", []
+    return "(" + " OR ".join(f"({STATUS_FILTERS[s]})" for s in picked) + ")", []
+
+
 def search_tenders_advanced(conn, match: str | None,
                             org: str | Sequence[str] = "", date_from: str = "",
                             date_to: str = "", category: str | Sequence[str] = "",
@@ -225,6 +370,8 @@ def search_tenders_advanced(conn, match: str | None,
                             form_of_contract: str | Sequence[str] = "",
                             payment_mode: str | Sequence[str] = "",
                             criteria: tuple = (),
+                            status: str | Sequence[str] = "",
+                            sort: str = "",
                             limit: int = 25, offset: int = 0
                             ) -> tuple[list[dict], int]:
     """Search tenders by any combination of the GePNIC advanced-search fields we
@@ -306,6 +453,9 @@ def search_tenders_advanced(conn, match: str | None,
         json_key = CRITERIA.get(crit)
         if json_key:
             where.append(f"json_extract(t.raw_json, '$.\"{json_key}\"') = 'Yes'")
+    stat_sql, _ = status_clause(_many(status))
+    if stat_sql:
+        where.append(stat_sql)
     if captured == "yes":
         # Deliberately IN and not EXISTS: the list subquery is built once off
         # idx_docs_status, while the correlated EXISTS re-probes per tender
@@ -334,12 +484,20 @@ def search_tenders_advanced(conn, match: str | None,
     #   category=Goods           2.1 ms    1.2 ms
     #   criteria, 0 matches     32.5 ms   12.8 ms
     #   EMD-exempt, 2,297       8.9 ms    3.4 ms
-    if match:
+    #
+    # An explicit sort overrides all of that: the reader asked for an order, so
+    # they get it even where relevance would otherwise win. The `+` trick still
+    # applies whenever anything is filtered, for the same reason.
+    explicit = sort if sort in SORTS else None
+    if explicit:
+        expr = SORTS[explicit]
+        order = "ORDER BY " + (_no_index(expr) if where else expr)
+    elif match and sort != "closing_desc":
         order = "ORDER BY rank"
     elif where:
-        order = "ORDER BY +t.closing_date DESC, +t.tender_id DESC"
+        order = "ORDER BY " + _no_index(SORTS[DEFAULT_SORT])
     else:
-        order = "ORDER BY t.closing_date DESC, t.tender_id DESC"
+        order = "ORDER BY " + SORTS[DEFAULT_SORT]
 
     # A bare keyword search — no other filter — is the common case, and it is the
     # one FTS5 can rank and paginate entirely by itself. See _TENDER_HITS: doing
@@ -348,7 +506,7 @@ def search_tenders_advanced(conn, match: str | None,
     # touching `tenders` falls through to the general query below. Applying the
     # same shape to the filtered path measured *slower* (39 ms -> 63 ms at 10x):
     # SQLite re-runs the match to attach snippets instead of seeking by rowid.
-    if match and len(where) == 1:
+    if match and len(where) == 1 and not explicit:
         total = conn.execute(
             "SELECT count(*) FROM tenders_fts WHERE tenders_fts MATCH ?", (match,)
         ).fetchone()[0]

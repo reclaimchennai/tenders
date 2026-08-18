@@ -12,6 +12,11 @@
 <svg class="ic ic-px" viewBox="0 0 8 8" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="M0 0h6v1H0zM0 1h5v1H0zM0 2h4v1H0zM0 3h3v1H0zM0 4h2v1H0zM0 5h1v1H0zM0 6h1v1H0zM0 7h1v1H0z"/></svg>
 {%- elif name == 'alert' -%}
 <svg class="ic ic-px" viewBox="0 0 8 8" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="M3 0h2v1H3zM2 1h1v1H2zM5 1h1v1H5zM2 2h1v1H2zM5 2h1v1H5zM1 3h1v1H1zM3 3h2v1H3zM6 3h1v1H6zM1 4h1v1H1zM3 4h2v1H3zM6 4h1v1H6zM0 5h1v1H0zM7 5h1v1H7zM0 6h1v1H0zM3 6h2v1H3zM7 6h1v1H7zM0 7h8v1H0z"/></svg>
+{#- sort: two arrows on the same 8x8 cell grid as clock/flag/alert, one
+    pointing each way, so it reads as "order" rather than "filter" (which is
+    what `sliders` already means on this page, two controls apart). -#}
+{%- elif name == 'sort' -%}
+<svg class="ic ic-px" viewBox="0 0 8 8" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="M1 0h1v1H1zM0 1h1v1H0zM2 1h1v1H2zM1 2h1v1H1zM1 3h1v1H1zM1 4h1v1H1zM1 5h1v1H1zM1 6h1v1H1zM1 7h1v1H1zM6 0h1v1H6zM6 1h1v1H6zM6 2h1v1H6zM6 3h1v1H6zM6 4h1v1H6zM6 5h1v1H6zM5 6h1v1H5zM7 6h1v1H7zM6 7h1v1H6z"/></svg>
 {%- elif name == 'sliders' -%}
 <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
 {%- elif name == 'arrow' -%}

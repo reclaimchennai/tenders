@@ -1054,6 +1054,42 @@ html.dv-open{overflow:hidden}
    `anywhere` rather than break-all: it breaks a word only when the line would
    otherwise overflow, so ordinary prose still wraps at spaces. table-layout
    fixed stops the browser widening a column to fit content it cannot break. */
+/* ── Sort control and status filter ────────────────────────────────────────
+   Sort lives outside the Advanced disclosure: reordering an answer already on
+   screen is a different act from narrowing the question, and it has to be
+   findable without opening a panel. */
+.sortrow{display:flex;align-items:center;gap:9px;margin-top:11px;flex-wrap:wrap}
+.sortlbl{display:inline-flex;align-items:center;gap:6px;font-size:13px;
+  font-weight:600;color:var(--muted);white-space:nowrap}
+.sortsel{flex:1 1 210px;min-width:0;max-width:100%;padding:8px 11px;
+  font:inherit;font-size:13.5px;color:var(--text);background:var(--panel);
+  border:1px solid var(--line);border-radius:9px}
+.sortsel:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+
+.rf-status{grid-column:1/-1}
+.status-boxes{display:flex;flex-wrap:wrap;gap:7px;margin-top:5px}
+.statusbox{display:inline-flex;align-items:center;cursor:pointer}
+/* The native box is hidden but still focusable and still the thing screen
+   readers announce; the pill beside it is the visible control. */
+.statusbox input{position:absolute;opacity:0;width:0;height:0}
+/* Off is an outline, on is the card pill itself. The checked chip is painted
+   entirely by .card-state's existing tokens — same green, amber, red and grey
+   the result cards use — so a filter and the rows it selects are recognisably
+   the same object. Unchecked simply suppresses that palette.
+
+   Distinguishing the two by opacity alone was too weak on a phone: "awarded"
+   unchecked read much like "live" checked, because the two share a colour. */
+.statuspill{cursor:pointer;border:1px solid transparent;
+  transition:background .12s,color .12s,border-color .12s}
+.statusbox input:not(:checked) + .statuspill{
+  background:transparent;color:var(--muted);border-color:var(--line)}
+.statusbox input:not(:checked) + .statuspill::before{background:var(--line)}
+.statusbox:hover input:not(:checked) + .statuspill{border-color:var(--muted);
+  color:var(--text)}
+.statusbox input:checked + .statuspill{border-color:currentColor}
+.statusbox input:focus-visible + .statuspill{outline:2px solid var(--accent);
+  outline-offset:2px}
+
 .kv{width:100%;max-width:100%;table-layout:fixed;border-collapse:collapse;
   font-size:14.5px}
 .kv th{text-align:left;padding:9px 18px 9px 0;color:var(--muted);font-weight:500;

@@ -89,3 +89,29 @@
   }, { passive: true });
   window.addEventListener('pagehide', save);
 })();
+
+/* Sort applies on change.
+
+   The control is a plain <select name="sort"> inside the search form, so with
+   no JavaScript it still works — the reader picks an order and presses Search
+   (or the Apply button the <noscript> block adds). With JavaScript, waiting for
+   a second click to reorder results already on screen is a step nobody expects
+   from a sort control, so the form submits itself.
+
+   Submitted via requestSubmit() rather than submit(): submit() bypasses the
+   form's own submit handlers and validation, and this form is also the one the
+   watch button and the multiselect chips hang off. */
+(function () {
+  var sel = document.getElementById('f-sort');
+  if (!sel) return;
+  var form = sel.form;
+  if (!form) return;
+  sel.addEventListener('change', function () {
+    /* Back to page 1: the reader asked for a different order, and offset 50 of
+       the old order is a meaningless position in the new one. */
+    var page = form.querySelector('input[name="page"]');
+    if (page) page.value = '1';
+    if (form.requestSubmit) form.requestSubmit();
+    else form.submit();
+  });
+})();

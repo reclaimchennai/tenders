@@ -40,7 +40,13 @@ from .dates import closing_line, critical_dates, fmt_date, fmt_datetime, relativ
 from .docview import INLINE_MEDIA, build_preview, preview_kind
 from .sharecard import is_fresh, og_meta, og_path, og_token, render_og
 from .search import (
+    identifier_filter,
     CRITERIA,
+    DEFAULT_SORT,
+    SORTS,
+    SORT_LABELS,
+    STATUS_FILTERS,
+    STATUS_LABELS,
     build_match,
     distinct_values,
     organisation_options,
@@ -214,6 +220,8 @@ def browse(request: Request, q: str = "", scope: str = "all",
            form_of_contract: list[str] = Query(default=[]),
            payment_mode: list[str] = Query(default=[]),
            criteria: list[str] = Query(default=[]),
+           status: list[str] = Query(default=[]),
+           sort: str = "",
            page: int = Query(1, ge=1), partial: int = 0):
     """Search & browse: a keyword search with an expandable Advanced panel.
 
@@ -223,7 +231,12 @@ def browse(request: Request, q: str = "", scope: str = "all",
 
     ``partial=1`` returns only the tender-card fragment for one page (used by the
     infinite-scroll loader)."""
-    match = build_match(q)
+    # An id or reference number pasted into the keyword box is a lookup, not a
+    # phrase: tenders_fts declares tender_id UNINDEXED, so a MATCH can never
+    # find it and the page said "0 found" about a tender it holds. Route it to
+    # the field that can answer.
+    ident = identifier_filter(q)
+    match = None if ident else build_match(q)
     offset = (page - 1) * PAGE_SIZE
     # An empty string arrives from a dropdown left on "Any"; carrying it through
     # would put `org=` in every share link and make `advanced_open` true forever.
@@ -233,15 +246,25 @@ def browse(request: Request, q: str = "", scope: str = "all",
     filt = dict(org=picked(org), date_from=date_from, date_to=date_to,
                 category=picked(category),
                 captured=captured, tender_type=picked(tender_type),
-                product_category=picked(product_category), tender_id=tender_id,
-                ref_number=ref_number, pincode=pincode, value_min=value_min,
+                product_category=picked(product_category),
+                tender_id=ident[1] if ident and ident[0] == "tender_id" else tender_id,
+                ref_number=ident[1] if ident and ident[0] == "ref_number" else ref_number,
+                pincode=pincode, value_min=value_min,
                 value_max=value_max, form_of_contract=picked(form_of_contract),
-                payment_mode=picked(payment_mode))
+                payment_mode=picked(payment_mode),
+                status=[v for v in picked(status) if v in STATUS_FILTERS])
     criteria = [c for c in criteria if c in CRITERIA]
+    # Unrecognised values are dropped rather than 400-ed: these arrive from
+    # shared links and bookmarks, and a stale sort key should degrade to the
+    # default ordering, not to an error page.
+    sort = sort if sort in SORTS or sort == "relevance" else ""
     advanced_open = bool(any(filt.values()) or criteria or scope != "all")
     conn = _reader()
     tenders, total_t = search_tenders_advanced(
-        conn, match, limit=PAGE_SIZE, offset=offset, criteria=tuple(criteria), **filt)
+        conn, match, limit=PAGE_SIZE, offset=offset, criteria=tuple(criteria),
+        # "relevance" is the absence of an explicit order, not a SORTS key —
+        # only a keyword search can rank, so it has to fall back on its own.
+        sort="" if sort == "relevance" else sort, **filt)
 
     if partial:
         return templates.TemplateResponse(
@@ -257,7 +280,8 @@ def browse(request: Request, q: str = "", scope: str = "all",
     # doseq: the list-valued filters expand to repeated params, which is what
     # every link on the page (pager, infinite scroll, share) has to round-trip.
     qs = urlencode([("q", q), ("scope", scope), *filt.items(),
-                    *[("criteria", c) for c in criteria]], doseq=True)
+                    *[("criteria", c) for c in criteria],
+                    *([("sort", sort)] if sort else [])], doseq=True)
     ctx = {"q": q, "scope": scope, "match": match,
            "criteria_defs": CRITERIA, "criteria": set(criteria),
            "advanced_open": advanced_open,
@@ -266,6 +290,11 @@ def browse(request: Request, q: str = "", scope: str = "all",
            "searched": bool(q or advanced_open),
            "tenders": tenders, "docs": docs, "pag_t": pag_t, "pag_d": pag_d,
            "qs": qs, "page_size": PAGE_SIZE, "total_t": total_t,
+           # The effective sort, so the button can name the order on screen
+           # rather than showing a default the results are not actually in.
+           "sort": sort or ("relevance" if match else DEFAULT_SORT),
+           "sort_labels": SORT_LABELS, "status_labels": STATUS_LABELS,
+           "can_rank": bool(match),
            "stats": _stats()}
     ctx.update(_options())
     ctx.update(filt)
@@ -380,17 +409,34 @@ def download_doc(document_id: int, inline: int = 0, version: int = 0):
 
 
 @app.get("/view/{document_id}", response_class=HTMLResponse)
-def view_doc(request: Request, document_id: int, partial: int = 0):
+def view_doc(request: Request, document_id: int, partial: int = 0, version: int = 0):
     """In-app document viewer.
 
     ``partial=1`` returns just the preview body, which the in-page modal fetches;
-    the full page is the no-JavaScript fallback and renders the same fragment."""
+    the full page is the no-JavaScript fallback and renders the same fragment.
+
+    ``version`` previews a superseded copy. /doc has accepted it since versions
+    were introduced but /view did not, so a reader could download the file that
+    was replaced and the one that replaced it but could not *look* at either
+    without leaving the site — on the one feature whose entire purpose is
+    letting them compare the two.
+    """
     row = _doc_row(document_id)
-    path = PROJECT_ROOT / row["stored_path"] if row["stored_path"] else None
+    stored = row["stored_path"]
+    if version:
+        v = _reader().execute(
+            "SELECT filename, stored_path FROM document_versions"
+            " WHERE id=? AND document_id=?", (version, document_id)).fetchone()
+        if v is None:
+            raise HTTPException(404, "no such version of this document")
+        stored = v["stored_path"]
+        row = dict(row) | {"stored_path": stored, "filename": v["filename"]}
+    path = PROJECT_ROOT / stored if stored else None
     captured = row["status"] == "captured" and path is not None and path.exists()
     view = build_preview(path, row["filename"]) if captured \
         else {"kind": preview_kind(row["filename"]), "sheets": [], "text": "", "error": ""}
-    ctx = {"doc": dict(row), "view": view, "captured": captured}
+    ctx = {"doc": dict(row), "view": view, "captured": captured,
+           "version": version or None}
     return templates.TemplateResponse(
         request, "_docview.html" if partial else "viewer.html", ctx)
 

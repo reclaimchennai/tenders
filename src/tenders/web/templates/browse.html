@@ -84,12 +84,50 @@
       <button class="btn-primary" type="submit">Search</button>
     </div>
 
+    {# Sort sits outside Advanced on purpose: changing the order of an answer
+       you can already see is a different act from narrowing the question, and
+       burying it behind a disclosure makes it undiscoverable. A plain <select>
+       rather than a menu widget — it is one of the few controls a phone
+       renders better natively than anything this project could build, and it
+       keeps working with no JavaScript. #}
+    <div class="sortrow">
+      <label class="sortlbl" for="f-sort">{{ icon('sort') }} Sort</label>
+      <select id="f-sort" name="sort" class="sortsel">
+        {% for value, label in sort_labels %}
+          {# Relevance can only be computed for a keyword search; offering it on
+             an empty query would be a setting that silently does nothing. #}
+          {% if value != 'relevance' or can_rank %}
+          <option value="{{ value }}"{% if sort == value %} selected{% endif %}>{{ label }}</option>
+          {% endif %}
+        {% endfor %}
+      </select>
+      <noscript><button class="btn-secondary" type="submit">Apply</button></noscript>
+    </div>
+
     <details class="adv" {% if advanced_open %}open{% endif %}>
       <summary>
         <span class="adv-link">{{ icon('sliders') }} Advanced search</span>
         <span class="adv-caret">{{ icon('chevron') }}</span>
       </summary>
       <div class="refine">
+        {# Checkboxes, not the multiselect chips: there are six fixed values
+           with no need for a search box, and they are the filter a reader is
+           most likely to want at a glance. Values mirror
+           search.STATUS_FILTERS, which mirrors dashboard.tender_state — the
+           pill on the card and the filter that selected it have to agree. #}
+        <div class="rf rf-status">
+          <label>Status</label>
+          <div class="status-boxes">
+            {% for value, label, css in status_labels %}
+            <label class="statusbox">
+              <input type="checkbox" name="status" value="{{ value }}"
+                     {% if value in status %}checked{% endif %}>
+              <span class="statuspill card-state {{ css }}">{{ label }}</span>
+            </label>
+            {% endfor %}
+          </div>
+          <span class="ms-hint">Select none for any status</span>
+        </div>
         {{ msfilter('f-org', 'Organisation', 'org', orgs, org, 'All departments') }}
         {{ msfilter('f-type', 'Tender type', 'tender_type', tender_types, tender_type, 'Any type') }}
         {{ msfilter('f-cat', 'Category', 'category', categories, category, 'Any category') }}
