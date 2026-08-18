@@ -1,0 +1,28 @@
+[Unit]
+Description=Re-run the Award-of-Contract sweep for newly closed tenders
+
+[Timer]
+# The sweep is a queue-drainer: it probes every closed tender that has no
+# award_probed_at stamp and exits when the queue is empty. That is the right
+# shape for the job, but it left the unit finished forever — Restart=on-failure
+# does not fire on a clean exit, and nothing else probes awards.
+#
+# The first full sweep ended 2026-08-18 having probed 19,755 tenders and found
+# 18,185 awards. By that afternoon 1,134 closed tenders had never been probed,
+# 577 of them closed within the previous 30 days, and the backlog was growing
+# by roughly the number of tenders that close each day. An award is the one
+# fact that says who actually got the money, so letting it accrue unprobed
+# defeats the point of the archive.
+#
+# 05:45 keeps the quiet-hours ladder clear: captcha retrain 03:15, WAL
+# truncation and integrity check 04:30, this after both.
+OnCalendar=*-*-* 05:45:00
+
+# The sweep asks a past-tense question — "which closed tenders were awarded" —
+# and the answer does not expire. A missed run is still worth making up, the
+# same reasoning as tenders-dbmaint.timer.
+Persistent=true
+RandomizedDelaySec=900
+
+[Install]
+WantedBy=timers.target

@@ -195,11 +195,12 @@ enable them:
 cp deploy/*.service deploy/*.timer ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now tenders-web tenders-scraper tenders-extract \
-    tenders-watch.timer tenders-healthcheck.timer tenders-dbmaint.timer
+    tenders-watch.timer tenders-healthcheck.timer tenders-dbmaint.timer \
+    tenders-award-sweep.timer
 loginctl enable-linger "$USER"      # so they survive logout and reboot
 ```
 
-Two of those exist because of failures that actually happened:
+Three of those exist because of failures that actually happened:
 
 - **`tenders-healthcheck.timer`** probes the site every two minutes and restarts
   it if it has wedged. On 2026-08-15 the web process stopped answering entirely
@@ -209,6 +210,12 @@ Two of those exist because of failures that actually happened:
 - **`tenders-dbmaint.timer`** truncates the SQLite WAL nightly. An unchecked WAL
   reached **44 GB against a 1.9 GB database** and took the site down with it;
   SQLite reuses a WAL but never shrinks one on its own.
+- **`tenders-award-sweep.timer`** re-runs the award sweep daily. The sweep is a
+  queue-drainer that exits when every closed tender has been probed, so it
+  finished cleanly and then never ran again — `Restart=on-failure` does not fire
+  on success, and nothing else probes awards. Within a day of the first sweep
+  completing, 1,134 closed tenders had gone unprobed. The award is the one field
+  that records who actually received the money.
 
 Prefer containers? See [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md).
 
