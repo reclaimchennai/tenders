@@ -58,7 +58,8 @@ from bs4 import BeautifulSoup
 
 from .captcha import solve_image
 from .config import load_config
-from .db import connect, init_db
+from .db import init_db
+from .index_fts import begin_immediate, commit, open_writer
 from .http_client import HttpClient, RequestCapExceeded
 from .jsf import extract_form
 from .parse_listing import permalink, sp_token
@@ -247,6 +248,7 @@ def enumerate_window(conn, client: HttpClient, cfg, status: str,
         rows = parse_status_rows(html_text, cfg.host)
         pages += 1
         rows_seen += len(rows)
+        begin_immediate(conn)
         new_total += _record(conn, rows, label)
         conn.execute(
             "INSERT INTO crawl_state (listing, page, complete, updated_at) "
@@ -254,7 +256,7 @@ def enumerate_window(conn, client: HttpClient, cfg, status: str,
             "page = excluded.page, updated_at = excluded.updated_at",
             (key, pages, now_iso()),
         )
-        conn.commit()
+        commit(conn)
         if max_pages and pages >= max_pages:
             complete = False
             _p(f"    page cap ({max_pages}) reached for {label} {from_date}")
@@ -274,11 +276,12 @@ def enumerate_window(conn, client: HttpClient, cfg, status: str,
         html_text = resp.text
 
     if complete:
+        begin_immediate(conn)
         conn.execute(
             "UPDATE crawl_state SET complete = 1, updated_at = ? WHERE listing = ?",
             (now_iso(), key),
         )
-        conn.commit()
+        commit(conn)
     _p(f"    {label} {from_date}: {rows_seen} rows over {pages} pages, {new_total} new")
     return {"status": label, "rows": rows_seen, "new": new_total, "pages": pages,
             "total": total, "complete": complete}
@@ -312,7 +315,12 @@ def run_status(db_path=None, *, statuses: list[str] | None = None,
     db_path = db_path or cfg.db_path
     cfg.ensure_dirs()
     init_db(db_path)
-    conn = connect(db_path)
+    # open_writer, not connect: this runs for hours beside the live scraper,
+    # and a plain connection's deferred transaction cannot upgrade to a write
+    # under contention — busy_timeout does not cover that case, so a single
+    # passing scraper commit killed a whole month's walk after the rows had
+    # already been fetched (5,051 AOC records for June 2025, discarded).
+    conn = open_writer(db_path)
     client = HttpClient(cfg)
     statuses = statuses or list(STATUSES)
     today = date.today()
