@@ -578,8 +578,15 @@ section{margin:30px 0}
 .card{background:var(--panel);border:1px solid var(--line-soft);border-radius:var(--radius);
   padding:15px 17px;transition:border-color .15s,background .15s}
 .card:hover{border-color:var(--line);background:var(--elevated)}
-.card-title{display:inline-block;font-size:16px;font-weight:600;color:var(--text);
-  line-height:1.4}
+/* inline-block so the "download" link can sit beside it, but inline-block
+   sizes to its content — and a card title is often a portal filename with no
+   spaces in it, like FinalRFP_KadamburSupervisionConsultancy13082026.pdf. At
+   445px inside a 390px phone that one title set the page's minimum width and
+   pushed every other element off screen. max-width bounds the box;
+   overflow-wrap lets the only available break happen mid-word, which for a
+   filename is the sole option. */
+.card-title{display:inline-block;max-width:100%;font-size:16px;font-weight:600;
+  color:var(--text);line-height:1.4;overflow-wrap:anywhere}
 .card:hover .card-title{color:var(--accent)}
 .card-meta{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-top:9px;
   font-size:13px;color:var(--muted)}
@@ -1227,7 +1234,6 @@ html.dv-open{overflow:hidden}
    distinction the content already makes: a saved search shows its filters
    (.ss-filters below) where a saved tender shows a deadline. Same .card as
    everywhere else on the site. */
-.savedsearch .card-title{word-break:break-word}
 /* The filter summary: same chip language as an organisation breadcrumb
    (.orgchip/.orgsep, reused below) so a saved search reads as "these filters"
    rather than as the querystring that encodes them. flex:1 1 100% claims the
