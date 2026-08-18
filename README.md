@@ -76,8 +76,8 @@ Hands-on findings that shape the design:
 # Debian / Ubuntu. fonts-dejavu-core is not optional: the synthetic captcha
 # generator reconstructs the portal's own font, and without it a fresh install
 # cannot train a solver from scratch.
-sudo apt install tesseract-ocr poppler-utils fonts-dejavu-core
-# macOS: brew install tesseract poppler font-dejavu
+sudo apt install tesseract-ocr poppler-utils fonts-dejavu-core libarchive-tools
+# macOS: brew install tesseract poppler font-dejavu libarchive
 
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e .            # add ".[ml]" for the trained captcha solver
@@ -114,7 +114,25 @@ tenders-forward
 # Anytime:
 tenders-stats              # counts of tenders / captured vs lost docs
 tenders-index              # rebuild FTS indexes
+tenders-value-estimate     # recover contract values the portal published as "NA"
 ```
+
+### Values the portal publishes as "NA"
+
+30% of detailed tenders (14,337 of 47,426) carry no tender value — whole
+departments omit it as policy, TNPL Unit-2 on 1,458 of 1,462 tenders. Where the
+department printed the figure in the tender notice it uploaded,
+`tenders-value-estimate` reads it back out, anchored on the tender's own EMD
+because one notice PDF routinely covers several tenders at once.
+
+It is stored in **`value_estimated_num`, never in `tender_value_num`** — a figure
+this archive derived and a figure a department published are different claims,
+and every money total on the site sums the published one alone. Measured blind
+against the 5,984 tenders where the portal *did* publish a value and a notice was
+captured, it extracts 1,754 and 98.5% of those land within 1% of the portal's own
+figure. It declines the rest, including the 9,636 tenders whose only document is
+an award of contract: that states the accepted bid, which is a different number
+and already lives in `award_value_num`.
 
 ### Document-download captcha — a solver you train yourself
 
@@ -224,6 +242,9 @@ src/tenders/
   capture_retry.py     progressive re-probe (1m/5m/15m/30m/60m) for new tenders
   latest_active.py     newest-first poll — catches same-day open-and-close tenders
   redflags.py          short-bidding-window detection
+  value_estimate.py    reads a contract value out of the tender notice for the
+                       30% of tenders whose portal value is "NA" (stored in its
+                       own column — never merged with the published figure)
   watches.py           saved searches, bookmark alerts, Web Push
   stats.py             summary counts
   web/                 FastAPI + Jinja2 mirror site

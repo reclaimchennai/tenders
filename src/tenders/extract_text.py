@@ -359,10 +359,12 @@ def extract_one(path: Path, cfg) -> tuple[str, str]:
             # them; the row exists purely to retire the zip from the queue.
             return "", "zip-bundle"
         if ext == ".rar" or kind == "rar":
-            # No unrar/unar on the host and no pure-Python RAR5 decoder in the
-            # dependency set. Recorded explicitly so these three files show up
-            # as a known gap instead of being re-tried every cycle.
-            return "", "unsupported:rar"
+            # Same standing as a zip: download_docs.explode_bundle unpacks every
+            # member into its own captured document row via bsdtar, so the
+            # members are indexed individually and re-reading the archive here
+            # would only duplicate them. The row exists to retire the bundle
+            # from the queue.
+            return "", "rar-bundle"
     except ExtractTimeout:
         raise
     except Exception as exc:  # noqa: BLE001

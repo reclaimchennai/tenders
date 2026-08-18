@@ -48,6 +48,13 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
       # Python) would still work, but a scan has no text layer, which is
       # precisely why it needs OCR.
       poppler-utils \
+      # bsdtar, which download_docs shells out to for RAR bundles. The portal
+      # occasionally ships the actual bid volumes and drawing sets as RAR5, and
+      # no pure-Python decoder in the dependency set reads RAR5 — without this
+      # those members stay packed, so they are neither viewable in the browser
+      # nor reachable by search. libarchive rather than unrar/unar because it
+      # is in Ubuntu main with security updates.
+      libarchive-tools \
       # DejaVu Sans. This is the single most important line in the file and the
       # one most likely to be dropped by someone trimming the image.
       #

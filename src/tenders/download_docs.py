@@ -21,9 +21,11 @@ status filter skips already-captured files on re-runs.
 from __future__ import annotations
 
 import hashlib
+import io
 import logging
 import re
 import shutil
+import zipfile
 from pathlib import Path
 
 from .captcha import save_verified_label, solve_image
@@ -128,71 +130,145 @@ def _fresh_links(client: HttpClient, cfg, detail_url: str) -> dict[str, str]:
             for d in parsed["documents"] if d.get("download_url")}
 
 
-def explode_zip(conn, cfg, tender_id: str, zip_path: Path, dest_dir: Path,
-                progress=None) -> int:
-    """Unpack a captured zip bundle into individual captured document rows.
+# RAR bundles are RAR5, which no pure-Python decoder in the dependency set can
+# read, so this shells out to bsdtar (libarchive). libarchive was chosen over
+# unrar/unar because it is in Ubuntu main with security updates, and already
+# reads the zip and 7z cases if they are ever needed here.
+#
+# Small in number, large in content: only 32 RAR documents exist in the whole
+# archive and 27 were lost before capture, but the five held on disk contain 20
+# PDFs — 765 kV substation drawings, a geotechnical report, and the three bid
+# volumes of a live CMWSSB sewer contract. Left packed, none of that is
+# viewable in a browser or reachable by search.
+RAR_MAGIC = (b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00")
+_BSDTAR_TIMEOUT_S = 600
 
-    The 'Download as zip file' bundle contains the work-item files (BOQ, technical
-    docs) whose individual rows are otherwise 'lost'/'missing'. Each member is
-    written to disk and matched to its existing document row by filename (marking
-    it captured), or inserted as a new captured doc — so every file is
-    individually downloadable, viewable and text-indexed.
+
+def is_rar(path: Path) -> bool:
+    """True if this file is a RAR archive, by signature rather than suffix."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(8)
+    except OSError:
+        return False
+    return any(head.startswith(m) for m in RAR_MAGIC)
+
+
+def _rar_members(rar_path: Path):
+    """Yield ``(name, bytes)`` for each file in a RAR, or nothing if unreadable.
+
+    Extracted to a temporary directory in one pass rather than a call per
+    member: bsdtar has no random access into a solid archive, so per-member
+    extraction would re-scan the whole file each time.
     """
+    import shutil
+    import subprocess
+    import tempfile
+
+    if shutil.which("bsdtar") is None:
+        log.warning("bsdtar not installed; cannot unpack %s", rar_path.name)
+        return
+    with tempfile.TemporaryDirectory(prefix="tender-rar-") as tmp:
+        try:
+            res = subprocess.run(
+                ["bsdtar", "-xf", str(rar_path), "-C", tmp],
+                capture_output=True, timeout=_BSDTAR_TIMEOUT_S)
+        except (subprocess.SubprocessError, OSError) as exc:
+            log.warning("unpack rar %s failed: %s", rar_path, exc)
+            return
+        if res.returncode != 0:
+            log.warning("unpack rar %s failed: %s", rar_path,
+                        res.stderr[:200].decode("utf-8", "replace"))
+            return
+        for f in sorted(Path(tmp).rglob("*")):
+            if f.is_file():
+                try:
+                    yield f.name, f.read_bytes()
+                except OSError as exc:
+                    log.warning("rar member %s unreadable: %s", f.name, exc)
+
+
+def _zip_members(zip_path: Path):
+    """Yield ``(name, bytes)`` for each file in a zip, or nothing if unreadable."""
     import zipfile
 
-    _p = progress or (lambda msg: log.info(msg))
-    added = 0
     try:
         zf = zipfile.ZipFile(zip_path)
     except Exception as exc:  # noqa: BLE001 - a genuinely unreadable bundle
         log.warning("explode zip %s unreadable: %s", zip_path, exc)
-        return 0
+        return
     with zf:
-        members = [m for m in zf.infolist() if not m.is_dir()]
-        existing = {r["filename"]: r["id"] for r in conn.execute(
-            "SELECT id, filename FROM documents WHERE tender_id=?", (tender_id,))}
-        existing_lc = {k.lower(): v for k, v in existing.items()}
-        sub = dest_dir / "_unzipped"
-        sub.mkdir(parents=True, exist_ok=True)
-        for m in members:
+        for m in zf.infolist():
+            if m.is_dir():
+                continue
             inner = Path(m.filename).name
             if not inner:
                 continue
-            # Per-member isolation: one unreadable entry (or one locked write)
-            # must not abandon the remaining files. The old blanket try/except
-            # around the whole loop swallowed "database is locked" and dropped
-            # every member silently — irreplaceable data lost to a log line.
             try:
-                data = zf.read(m)
-                target = sub / safe_filename(inner)
-                doc_id = existing.get(inner) or existing_lc.get(inner.lower())
-                if doc_id is None:
-                    conn.execute(
-                        "INSERT OR IGNORE INTO documents (tender_id, filename, section,"
-                        " status, source, first_seen_at) VALUES (?, ?,"
-                        " 'Extracted from zip', 'pending', 'scraped', ?)",
-                        (tender_id, inner, now_iso()))
-                    got = conn.execute(
-                        "SELECT id FROM documents WHERE tender_id=? AND filename=?"
-                        " AND section='Extracted from zip'", (tender_id, inner)).fetchone()
-                    if got is None:
-                        continue
-                    doc_id = got["id"]
-                    existing[inner] = doc_id
-                store_document(conn, cfg, doc_id, target, data, None)
-                conn.commit()
-                added += 1
+                yield inner, zf.read(m)
             except Exception as exc:  # noqa: BLE001
-                log.warning("explode zip %s member %s failed: %s",
-                            zip_path, inner, exc)
-                _p(f"    ↳ ✗ {inner}: {exc}")
+                log.warning("zip member %s of %s unreadable: %s",
+                            inner, zip_path, exc)
+
+
+def explode_bundle(conn, cfg, tender_id: str, bundle_path: Path, dest_dir: Path,
+                   progress=None) -> int:
+    """Unpack a captured zip or RAR bundle into individual captured document rows.
+
+    The bundle contains the work-item files (BOQ, drawings, bid volumes) whose
+    individual rows are otherwise 'lost'/'missing'. Each member is written to
+    disk and matched to its existing document row by filename (marking it
+    captured), or inserted as a new captured doc — so every file is
+    individually downloadable, viewable and text-indexed.
+    """
+    _p = progress or (lambda msg: log.info(msg))
+    rar = is_rar(bundle_path)
+    members = _rar_members(bundle_path) if rar else _zip_members(bundle_path)
+    section = "Extracted from rar" if rar else "Extracted from zip"
+    added = 0
+    existing = {r["filename"]: r["id"] for r in conn.execute(
+        "SELECT id, filename FROM documents WHERE tender_id=?", (tender_id,))}
+    existing_lc = {k.lower(): v for k, v in existing.items()}
+    sub = dest_dir / "_unzipped"
+    sub.mkdir(parents=True, exist_ok=True)
+    for inner, data in members:
+        # Per-member isolation: one unreadable entry (or one locked write) must
+        # not abandon the remaining files. A blanket try/except around the whole
+        # loop once swallowed "database is locked" and dropped every member
+        # silently — irreplaceable data lost to a log line.
+        try:
+            target = sub / safe_filename(inner)
+            doc_id = existing.get(inner) or existing_lc.get(inner.lower())
+            if doc_id is None:
+                conn.execute(
+                    "INSERT OR IGNORE INTO documents (tender_id, filename, section,"
+                    " status, source, first_seen_at) VALUES (?, ?, ?,"
+                    " 'pending', 'scraped', ?)",
+                    (tender_id, inner, section, now_iso()))
+                got = conn.execute(
+                    "SELECT id FROM documents WHERE tender_id=? AND filename=?"
+                    " AND section=?", (tender_id, inner, section)).fetchone()
+                if got is None:
+                    continue
+                doc_id = got["id"]
+                existing[inner] = doc_id
+            store_document(conn, cfg, doc_id, target, data, None)
+            conn.commit()
+            added += 1
+        except Exception as exc:  # noqa: BLE001
+            log.warning("explode %s member %s failed: %s", bundle_path, inner, exc)
+            _p(f"    ↳ ✗ {inner}: {exc}")
     if added:
-        _p(f"    ↳ unzipped {added} file(s) from {zip_path.name}")
+        _p(f"    ↳ unpacked {added} file(s) from {bundle_path.name}")
     return added
 
 
+# The old name, kept because callers and tests use it.
+explode_zip = explode_bundle
+
+
 def explode_existing_zips(db_path=None, *, limit: int = 0) -> dict:
-    """Backfill: unpack every already-captured zip bundle into individual docs."""
+    """Backfill: unpack every already-captured zip or RAR bundle into docs."""
     from .config import load_config
     from .db import connect, init_db
 
@@ -204,13 +280,14 @@ def explode_existing_zips(db_path=None, *, limit: int = 0) -> dict:
     zips = files = 0
     try:
         sql = ("SELECT tender_id, stored_path FROM documents WHERE status='captured' "
-               "AND lower(filename) LIKE '%.zip' AND stored_path IS NOT NULL")
+               "AND (lower(filename) LIKE '%.zip' OR lower(filename) LIKE '%.rar') "
+               "AND stored_path IS NOT NULL")
         rows = conn.execute(sql + (f" LIMIT {int(limit)}" if limit else "")).fetchall()
         for r in rows:
             zp = root / r["stored_path"]
             if not zp.exists():
                 continue
-            n = explode_zip(conn, cfg, r["tender_id"], zp, zp.parent)
+            n = explode_bundle(conn, cfg, r["tender_id"], zp, zp.parent)
             if n:
                 zips += 1
                 files += n
@@ -333,9 +410,10 @@ def download_for_tender(conn, client: HttpClient, cfg, tender_id: str,
                 _p(f"    {fname}  ✓ {size_kb} KB")
             # A zip bundle holds the otherwise-missing work-item files; unpack it.
             # Unchanged bundles are skipped: their members cannot have changed.
-            if outcome != "unchanged" and (fname.lower().endswith(".zip")
-                                           or "zip" in (ctype or "").lower()):
-                captured += explode_zip(conn, cfg, tender_id, target, dest_dir, _p)
+            if outcome != "unchanged" and (fname.lower().endswith((".zip", ".rar"))
+                                           or "zip" in (ctype or "").lower()
+                                           or is_rar(target)):
+                captured += explode_bundle(conn, cfg, tender_id, target, dest_dir, _p)
         except Exception as exc:  # noqa: BLE001
             log.warning("download failed %s/%s: %s", tender_id, row["filename"], exc)
             _fail(conn, row, tender_id, str(exc)[:200])
@@ -398,6 +476,40 @@ def _preserve_previous(conn, cfg, row, doc_id: int) -> str | None:
     return old_sha
 
 
+def _archive_fingerprint(data: bytes) -> str | None:
+    """Content identity of a zip, ignoring when it was generated.
+
+    The portal's "download as zip" bundles are built server-side on demand and
+    embed the moment of generation in every member's header, so re-fetching an
+    unchanged bundle returns different bytes every time. Comparing raw sha256
+    therefore reported a re-publication on every freshness re-check: measured
+    across the archive, 495 of 498 preserved "versions" were this — same member
+    names, same sizes, same CRCs, a different timestamp. Zero zip versions had
+    genuinely different contents.
+
+    That noise is not merely untidy. The version chain exists to catch a
+    specification quietly edited mid-bid, which is among the most serious things
+    this archive can find; burying the real ones under hundreds of false ones
+    destroys the signal, and the page said "Replaced on the portal" about
+    tenders where nothing had been replaced.
+
+    So a zip is identified by what it contains — each member's name, size and
+    CRC-32 — and not by its bytes. Returns None for anything that is not a
+    readable zip, where the raw hash is the right answer.
+    """
+    if not data[:2] == b"PK":
+        return None
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            members = sorted((i.filename, i.file_size, i.CRC) for i in z.infolist())
+    except (zipfile.BadZipFile, OSError, RuntimeError):
+        return None
+    digest = hashlib.sha256()
+    for name, size, crc in members:
+        digest.update(f"{name}\x00{size}\x00{crc}\x00".encode("utf-8", "replace"))
+    return "zipc:" + digest.hexdigest()
+
+
 def store_document(conn, cfg, doc_id: int, target: Path, content: bytes,
                    content_type: str | None) -> str:
     """Write captured bytes for a document, versioning any predecessor.
@@ -413,8 +525,24 @@ def store_document(conn, cfg, doc_id: int, target: Path, content: bytes,
         " downloaded_at, status FROM documents WHERE id=?", (doc_id,)).fetchone()
     prev_sha = row["sha256"] if row else None
 
+    # A server-generated zip re-hashes differently every fetch; compare what it
+    # holds instead (see _archive_fingerprint). Falls back to the raw hash for
+    # everything else, and for a zip we cannot read.
+    same = prev_sha == sha
+    if not same and prev_sha and row and row["stored_path"]:
+        fp_new = _archive_fingerprint(content)
+        if fp_new is not None:
+            old_path = cfg.db_path.parent.parent / row["stored_path"]
+            try:
+                same = fp_new == _archive_fingerprint(old_path.read_bytes())
+            except OSError:
+                same = False
+            if same:
+                log.debug("%s: zip re-generated with identical contents; "
+                          "not a new version", row["filename"])
+
     outcome = "new"
-    if prev_sha and prev_sha == sha:
+    if prev_sha and same:
         outcome = "unchanged"
     elif prev_sha:
         _preserve_previous(conn, cfg, row, doc_id)
