@@ -440,6 +440,99 @@ def await_recovery(url: str, *, timeout_s: float = RECOVERY_TIMEOUT_S,
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# Stale-code guard
+#
+# The second failure this file exists for, found 2026-08-19. A search recall
+# complaint traced back to a fix in capture_retry.py written on 17 August that
+# had never taken effect: tenders-scraper had been running continuously since
+# 16 August, so the daemon was executing code a day older than the checkout.
+# Nothing was broken, nothing exited, no probe failed — the box was serving the
+# previous version and looked perfectly healthy doing it. It cost 12.8 hours of
+# capture latency on a live tender.
+#
+# Editing a file does not deploy it, and there was no signal anywhere that said
+# so. This is the signal.
+#
+# It reports rather than restarts. A restart here would be acting on a file
+# mtime, which changes for reasons that have nothing to do with a release — an
+# editor writing a buffer, a checkout, a rebase — and bouncing the scraper
+# mid-cycle to pick up a half-saved file is a worse outcome than running one
+# version behind. The message names the units and the command, which is all a
+# human needs.
+STALE_UNITS = ("tenders-scraper.service", "tenders-extract.service",
+               "tenders-web.service")
+
+# Only source old enough to have settled counts. Anything newer is likely still
+# being edited, and warning about a file saved thirty seconds ago is noise.
+STALE_SETTLE_S = 15 * 60
+
+
+def _unit_started_at(unit: str) -> datetime | None:
+    """When systemd last started ``unit``, or None if it cannot be determined."""
+    try:
+        proc = subprocess.run(
+            ["systemctl", "--user", "show", unit, "-p",
+             "ActiveEnterTimestampMonotonic", "--value"],
+            capture_output=True, text=True, timeout=10)
+    except (subprocess.SubprocessError, OSError):
+        return None
+    raw = (proc.stdout or "").strip()
+    if not raw.isdigit() or raw == "0":
+        return None
+    # Monotonic microseconds since boot; convert via uptime so the answer does
+    # not move when the wall clock is stepped by NTP.
+    try:
+        with open("/proc/uptime") as fh:
+            uptime_s = float(fh.read().split()[0])
+    except (OSError, ValueError):
+        return None
+    started_ago_s = uptime_s - (int(raw) / 1_000_000)
+    return datetime.now(timezone.utc) - timedelta(seconds=started_ago_s)
+
+
+def _newest_source_mtime(root: Path) -> tuple[datetime, Path] | None:
+    """Most recently modified .py under the package, with its path."""
+    newest: tuple[float, Path] | None = None
+    try:
+        for f in (root / "src" / "tenders").rglob("*.py"):
+            if "__pycache__" in f.parts:
+                continue
+            m = f.stat().st_mtime
+            if newest is None or m > newest[0]:
+                newest = (m, f)
+    except OSError:
+        return None
+    if newest is None:
+        return None
+    return datetime.fromtimestamp(newest[0], timezone.utc), newest[1]
+
+
+def report_stale_units(root: Path | None = None) -> list[str]:
+    """Log any unit running code older than the checkout. Returns their names."""
+    root = root or Path(__file__).resolve().parent.parent
+    newest = _newest_source_mtime(root)
+    if newest is None:
+        return []
+    changed_at, changed_file = newest
+    now = datetime.now(timezone.utc)
+    if (now - changed_at).total_seconds() < STALE_SETTLE_S:
+        return []
+    stale = []
+    for unit in STALE_UNITS:
+        started = _unit_started_at(unit)
+        if started is not None and started < changed_at:
+            stale.append(unit)
+            log.warning(
+                "STALE CODE: %s started %s but %s was modified %s — the running"
+                " process is executing an older version. Editing a file does not"
+                " deploy it. Run: systemctl --user restart %s",
+                unit, started.isoformat(timespec="seconds"),
+                changed_file.relative_to(root),
+                changed_at.isoformat(timespec="seconds"), unit)
+    return stale
+
+
 def main() -> int:
     try:
         from tenders.config import setup_logging
@@ -461,6 +554,10 @@ def main() -> int:
         log.info("note: config.toml [web].port=%s but the unit binds %s; probing"
                  " %s (the port that is actually listening)",
                  configured, probed_port, probed_port)
+
+    # Checked on every pass, healthy or not: a stale daemon does not fail a
+    # probe, which is exactly why it went unnoticed for two days.
+    report_stale_units()
 
     results = check_health(url)
     if results and results[-1].ok:
