@@ -127,6 +127,27 @@ def status_backfill_cmd() -> None:
                                 progress=print), indent=2))
 
 
+def stage_summary_cmd() -> None:
+    p = _common_parser("Capture the portal's Tender Summary Reports page "
+                       "(bids, evaluation committees, AOC) for closed tenders")
+    p.add_argument("--limit", type=int, default=50)
+    p.add_argument("--tender-id", default=None, help="probe one tender and stop")
+    p.add_argument("--resweep", action="store_true",
+                   help="re-read tenders whose summary is stale rather than "
+                        "un-probed ones (stages move: a bid rejected today can "
+                        "be the accepted bid months later)")
+    p.add_argument("--no-documents", action="store_true",
+                   help="record the summary but skip the stage documents")
+    args = p.parse_args()
+    setup_logging(logging.DEBUG if args.verbose else logging.INFO)
+    from .stage_summary import run_stage_sweep
+
+    print(json.dumps(run_stage_sweep(
+        args.db, limit=args.limit, tender_id=args.tender_id,
+        resweep=args.resweep, documents=not args.no_documents,
+        progress=print), indent=2))
+
+
 def cancelled_cmd() -> None:
     p = _common_parser("Enumerate + capture Cancelled/Retendered tenders")
     p.add_argument("--no-download", action="store_true",

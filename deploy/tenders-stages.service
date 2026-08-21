@@ -1,0 +1,25 @@
+[Unit]
+Description=TN Tenders — Tender Summary Reports sweep (bids, evaluation, award)
+After=network.target
+# In [Unit], where systemd actually reads them. They were silently ignored in
+# [Service] on the award sweep for weeks; the same mistake here would leave a
+# broken sweep restarting forever and looking like it was working.
+StartLimitIntervalSec=1h
+StartLimitBurst=10
+
+[Service]
+Type=simple
+WorkingDirectory=%h/projects/tender
+# --limit 0 is not offered: the queue is 134,694 tenders and each costs two
+# requests plus its stage documents. Batches of 200 keep one run bounded and
+# let the timer pace the portal instead of hammering it.
+ExecStart=%h/projects/tender/.venv/bin/tenders-stages --limit 200
+Restart=on-failure
+RestartSec=180
+Nice=10
+IOSchedulingClass=idle
+MemoryHigh=1G
+MemoryMax=2G
+
+[Install]
+WantedBy=default.target

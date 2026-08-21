@@ -340,6 +340,58 @@
   </div>
   {% else %}<p class="empty">No documents recorded.</p>{% endif %}
 
+  {# ---- Who bid, and what happened to each ----
+     The portal's own Tender Summary Reports page, mirrored. Nothing else in
+     this archive says how many firms competed or why the others were refused,
+     and the portal serves it only while it chooses to. #}
+  {% if bids %}
+  <h2>Bidders <span class="count">{{ bids|length }} bid{{ '' if bids|length == 1 else 's' }}</span></h2>
+  <div class="tablewrap">
+  <table class="docs bids">
+    <thead><tr><th scope="col">Rank</th><th scope="col">Bidder</th>
+               <th scope="col">Quoted</th><th scope="col">Outcome</th></tr></thead>
+    <tbody>
+    {% for b in bids %}
+      <tr>
+        <td class="bid-rank">{% if b.rank %}<span class="rankpill{{ ' rank-l1' if b.rank|upper == 'L1' }}">{{ b.rank }}</span>{% else %}—{% endif %}</td>
+        <td class="bid-name">{{ b.bidder or 'Not named' }}
+          {% if b.submitted_at %}<span class="bid-when">bid {{ b.submitted_at }}</span>{% endif %}</td>
+        <td class="bid-val">{% if b.awarded_value_num %}{{ b.awarded_value_num|inr }}
+            <span class="bid-awarded">awarded</span>
+          {% elif b.value_num %}{{ b.value_num|inr }}{% else %}—{% endif %}</td>
+        <td class="bid-out">
+          {% if b.status %}<span class="bid-status{{ ' is-in' if 'Accepted' in b.status }}{{ ' is-out' if 'Rejected' in b.status }}">{{ b.status }}</span>{% endif %}
+          {# The department's own words for why. Often the only stated reason
+             a bid was thrown out, and it exists nowhere else. #}
+          {% if b.remarks %}<span class="bid-remarks">{{ b.remarks }}</span>{% endif %}
+          {% if b.status_updated_at %}<span class="bid-when">recorded {{ b.status_updated_at }}</span>{% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+
+  {# ---- The evaluation record ----
+     Who sat on each committee, who entered the verdict, and when. "Recorded"
+     is deliberately not called a decision date: it is when the result was
+     typed into the portal, which the archive has measured at up to eleven
+     months after the contract date the same page states. #}
+  {% if stages %}
+  <h2>Evaluation record</h2>
+  <ol class="stages">
+    {% for st in stages %}
+    <li class="stage">
+      <div class="stage-head">{{ st.label }}</div>
+      <table class="kv stage-kv">
+        {% for k, v in st.fields %}<tr><th>{{ k }}</th><td>{{ v }}</td></tr>{% endfor %}
+      </table>
+    </li>
+    {% endfor %}
+  </ol>
+  {% endif %}
+
   <h2>Details</h2>
   <table class="kv">
     {% for label, value in t.raw.items() %}

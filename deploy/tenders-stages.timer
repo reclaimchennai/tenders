@@ -1,0 +1,14 @@
+[Unit]
+Description=Sweep the Tender Summary Reports page for newly closed tenders
+
+[Timer]
+# Every two hours rather than daily. This surface changes *within* a tender's
+# life — a bid sits at Rejected-Technical for weeks and then becomes the
+# accepted bid — so unlike the award sweep, which asks a question whose answer
+# never changes once true, this one has to keep looking.
+OnCalendar=*-*-* 00/2:20:00
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target

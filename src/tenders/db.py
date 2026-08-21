@@ -107,6 +107,45 @@ CREATE TABLE IF NOT EXISTS document_versions (
 );
 CREATE INDEX IF NOT EXISTS idx_docver_doc ON document_versions(document_id);
 
+-- One row per bidder per tender, from the portal's Tender Summary Reports page
+-- (see stage_summary.py). This is the record of *competition*: how many firms
+-- actually bid, what each quoted, who was rejected and on what stated ground,
+-- and the minute each verdict was entered.
+--
+-- Deliberately normalised rather than left inside the summary JSON. The
+-- questions people bring to this archive are about bidders across tenders —
+-- "what else has this firm won", "who else bid against them", "which
+-- department rejects everyone but one" — and none of those can be asked of a
+-- JSON blob per tender.
+--
+-- The three portal lists are merged onto one row keyed by bid number: the Bids
+-- List supplies status/remarks/timestamps, the Financial Evaluation Bid List
+-- supplies value and rank, the Awarded Bids List supplies what was actually
+-- awarded. A bid can appear in some and not others.
+CREATE TABLE IF NOT EXISTS tender_bids (
+    tender_id         TEXT NOT NULL,
+    bid_number        TEXT NOT NULL,
+    bidder            TEXT,
+    submitted_at      TEXT,          -- when the firm submitted its bid
+    status            TEXT,          -- Accepted-AOC, Rejected-Technical, ...
+    remarks           TEXT,          -- the department's own one-line reason
+    status_updated_at TEXT,          -- when that verdict was *entered*
+    value_num         REAL,          -- quoted value, financial evaluation
+    value_raw         TEXT,
+    rank              TEXT,          -- L1, L2, ...
+    awarded_value_num REAL,          -- what was actually awarded, if awarded
+    awarded_value_raw TEXT,
+    currency          TEXT,
+    first_seen_at     TEXT,
+    last_updated_at   TEXT,
+    PRIMARY KEY (tender_id, bid_number)
+);
+CREATE INDEX IF NOT EXISTS idx_bids_tender ON tender_bids(tender_id);
+-- Bidder lookups are the point of the table; NOCASE because the portal spells
+-- the same firm several ways across tenders.
+CREATE INDEX IF NOT EXISTS idx_bids_bidder ON tender_bids(bidder COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS idx_bids_rank ON tender_bids(rank);
+
 -- Append-only capture-lifecycle log. Only *transitions* are written (never a
 -- row per observation), because the point is to make answerable a question the
 -- current schema throws away: how long after a tender is published do its
@@ -395,6 +434,13 @@ _MIGRATIONS: dict[str, dict[str, str]] = {
         "award_ref": "TEXT",            # the AOC document's published filename
         "award_signatory": "TEXT",      # officer who digitally signed the award
         "award_bidders_json": "TEXT",   # full comparative statement, nested
+        # The Tender Summary Reports page, verbatim (see stage_summary.py).
+        # Kept alongside the normalised tender_bids rows rather than instead of
+        # them: the evaluation sections name committee chairs and members, and
+        # those are free-text fields with no fixed shape worth a column each.
+        "stage_summary_json": "TEXT",
+        "stage_summary_at": "TEXT",     # when the summary was last read
+        "stage_probed_at": "TEXT",      # stamped hit or miss, so a sweep resumes
         # Set on every probe, hit or miss, so a sweep is resumable and a tender
         # with no award document is not re-asked for one every run.
         "award_probed_at": "TEXT",
@@ -407,6 +453,29 @@ _MIGRATIONS: dict[str, dict[str, str]] = {
         # asking" — so a completed tender costs nothing to re-check for.
         "capture_attempts": "INTEGER NOT NULL DEFAULT 0",
         "next_capture_at": "TEXT",
+        # The contract value read back out of the tender's own notice for the
+        # 30% of detailed tenders (14,337 of 47,426) whose "Tender Value in ₹"
+        # the portal publishes as the literal string "NA" — see
+        # value_estimate.py. Separate from tender_value_num for the same reason
+        # award_value_num is: this is a figure the archive derived, that one is
+        # a figure the department published, and a reader has to be able to tell
+        # them apart. Nothing may copy one into the other. Every aggregate that
+        # sums money (the dashboard's "live tenders worth Rs N Cr", the value
+        # range filter) reads tender_value_num alone and must keep doing so, or
+        # a derived number silently becomes an official total.
+        "value_estimated_num": "REAL",
+        # Which document it was read from, as '<method>:<filename>' — the point
+        # of an archive is that a claim can be checked against the file it came
+        # from, and the file is on disk under data/docs/<tender_id>/.
+        "value_estimated_source": "TEXT",
+        # 'derived' — deliberately a word and not a score. Measured against the
+        # 5,984 tenders where the portal published a value and a notice was
+        # captured, the notice reader extracted 1,754 and 1,728 of them were
+        # within 1% of the portal's own figure (98.5%). That is one number for
+        # one method, and inventing per-row confidence tiers out of it would
+        # imply a precision this module has not measured.
+        "value_estimated_confidence": "TEXT",
+        "value_estimated_at": "TEXT",
     },
     "documents": {
         # Bounded retry bookkeeping for documents we have not captured yet.

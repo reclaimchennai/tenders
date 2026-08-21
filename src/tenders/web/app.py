@@ -308,6 +308,50 @@ def search_redirect(request: Request):
     return RedirectResponse("/browse" + (f"?{qs}" if qs else ""), status_code=307)
 
 
+def _bids(conn, tender_id: str) -> list[dict]:
+    """Every firm that bid, best rank first.
+
+    Ordered by rank with the unranked last: a bid thrown out at the technical
+    stage never gets one, and it still belongs on the page — how many firms
+    were excluded before the money was compared is the question a reader is
+    usually asking.
+    """
+    rows = conn.execute(
+        "SELECT * FROM tender_bids WHERE tender_id=? ORDER BY"
+        " (rank IS NULL), CAST(replace(upper(rank),'L','') AS INTEGER),"
+        " bid_number", (tender_id,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _stages(tender: dict) -> list[dict]:
+    """The evaluation record, in the order it happened.
+
+    Rendered from the stored summary rather than columns because these are the
+    department's own free-text fields — committee names, the reason a bid was
+    refused — and the next department will phrase them differently.
+    """
+    import json as _json
+
+    raw = tender.get("stage_summary_json")
+    if not raw:
+        return []
+    try:
+        data = _json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    order = [("bid_opening", "Bid opening"),
+             ("technical_evaluation", "Technical evaluation"),
+             ("finance_evaluation", "Financial evaluation"),
+             ("aoc", "Award of contract")]
+    out = []
+    for key, label in order:
+        fields = (data.get("stages") or {}).get(key)
+        if fields:
+            out.append({"key": key, "label": label,
+                        "fields": [(k, v) for k, v in fields.items() if v]})
+    return out
+
+
 def _corrigenda(tender: dict) -> list[dict]:
     """The tender's amendment history, newest last, as the portal listed it.
 
@@ -363,6 +407,7 @@ def tender_detail(request: Request, tender_id: str):
         {"t": tender, "docs": docs, "flag_hours": flag_hours,
          "limited_kind": limited_kind,
          "corrigenda": _corrigenda(tender), "award": award_panel(tender, docs),
+         "bids": _bids(conn, tender_id), "stages": _stages(tender),
          # Computed here and not in the template: it reads raw_json, which this
          # handler has already parsed, and no list page may ever import it.
          "crit_dates": critical_dates(tender),
