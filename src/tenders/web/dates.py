@@ -19,6 +19,7 @@ Two rules the format follows, both learned from misreadings:
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -193,17 +194,35 @@ def _portal(raw: object, key: str) -> str | None:
     return parse_date(raw.get(key))
 
 
+# Already normalised: yyyy-mm-dd, whatever follows it.
+_ISO_PREFIX = re.compile(r"^\d{4}-\d{2}-\d{2}")
+
+
 def _sortable(stamp: str | None) -> str | None:
     """An ISO-ish string for ordering the timeline, or None if undatable.
 
-    Ordering only; never displayed, never compared for equality with anything
-    the portal wrote. parse_date already normalises the portal's several date
-    spellings, so this just declines to guess when it fails.
+    Ordering only; never displayed.
+
+    An already-ISO value is returned untouched, and that is the whole point of
+    this function rather than a bare parse_date call. parse_date runs dateutil
+    with dayfirst=True, which is right for the portal's "07-Sep-2026" and
+    actively destructive when applied to its own output: dayfirst wins even on
+    a year-first string, so '2026-09-07' comes back as '2026-07-09'. Since
+    _portal() already returns ISO, feeding it back through parse_date silently
+    swapped day and month for every date whose day is 12 or lower — which put
+    a tender published on 21 August below its own bid opening on 8 September.
+
+    Only the sort key was affected; the dates on screen are formatted from the
+    same ISO values and were always right. That is exactly what made it hard to
+    see: the timeline showed correct dates in an impossible order.
     """
     if not stamp:
         return None
+    text = str(stamp)
+    if _ISO_PREFIX.match(text):
+        return text
     try:
-        parsed = parse_date(str(stamp))
+        parsed = parse_date(text)
     except Exception:  # noqa: BLE001 - an undatable row simply sorts last
         return None
     return parsed or None

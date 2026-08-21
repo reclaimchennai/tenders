@@ -249,3 +249,49 @@ def test_dated_rows_are_done_once_their_moment_has_passed():
     by = {r["label"]: r for r in got}
     assert by["Published"]["done"] is True          # 31-Jul, NOW is later
     assert by["Bid opening"]["done"] is False       # 19-Aug, still ahead
+
+
+# ---------------------------------------------------------------------------
+# The sort key must not re-parse a normalised date
+#
+# parse_date runs dateutil with dayfirst=True, which is right for the portal's
+# "07-Sep-2026" and destructive when applied to its own output: dayfirst wins
+# even on a year-first string, so '2026-09-07' comes back as '2026-07-09'.
+# _portal() already returns ISO, so feeding it back through parse_date swapped
+# day and month for every date whose day is 12 or lower — putting a tender
+# published on 21 August below its own bid opening on 8 September.
+#
+# Only the sort key was wrong; the dates on screen come from the same ISO
+# values and were always right, which is what made it hard to see. The symptom
+# was correct dates in an impossible order.
+# ---------------------------------------------------------------------------
+
+def test_an_iso_value_is_never_re_parsed():
+    from tenders.util import parse_date
+    from tenders.web.dates import _sortable
+
+    iso = "2026-09-07T15:00:00"
+    assert parse_date(iso) == "2026-07-09T15:00:00", \
+        "if this ever stops swapping, the guard below can go"
+    assert _sortable(iso) == iso
+
+
+def test_the_portal_spelling_is_still_parsed():
+    from tenders.web.dates import _sortable
+
+    assert _sortable("07-Sep-2026 03:00 PM") == "2026-09-07T15:00:00"
+    assert _sortable("21-Aug-2026 06:55 PM") == "2026-08-21T18:55:00"
+    assert _sortable("NA") is None
+    assert _sortable(None) is None
+
+
+def test_publication_sorts_above_a_later_bid_opening():
+    """The live regression: a tender published 21-Aug with bidding to 07-Sep
+    and opening 08-Sep listed Published last."""
+    t = {"raw": {"Published Date": "21-Aug-2026 06:55 PM",
+                 "Bid Submission Start Date": "21-Aug-2026 06:55 PM",
+                 "Bid Submission End Date": "07-Sep-2026 03:00 PM",
+                 "Bid Opening Date": "08-Sep-2026 03:30 PM"}}
+    labels = [r["label"] for r in critical_dates(t, NOW)]
+    assert labels[0] == "Published", labels
+    assert labels.index("Bid submission") < labels.index("Bid opening"), labels
