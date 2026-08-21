@@ -395,16 +395,28 @@ def store_summary(conn, tender_id: str, summary: dict, *, now: str) -> int:
     return n
 
 
-# Probed in this order. Recently closed first for the same reason the award
-# sweep uses it: those are the tenders someone is asking about today. Tenders
-# with no closing date are still swept, just last.
+# Already-awarded tenders first, then the rest by how recently they closed.
+#
+# This is not the award sweep's ordering, and the difference is measured. That
+# sweep asks a question whose answer never changes, so recency is all that
+# matters. This one asks for a record that only *fills in* as a tender
+# progresses: a tender that closed this morning has no bids opened, no
+# committee, no award, and probing it returns an empty page that has to be
+# probed again later anyway. Measured on the first run: 17 tenders probed
+# newest-closing-first yielded 2 lifecycle records.
+#
+# An awarded tender, by contrast, has the complete and final record — every
+# bid, both evaluation committees, the contract — and there are 78,964 of them
+# waiting. Highest information per request, and they are also what people come
+# here to research: who got the contract, and who lost.
 _QUEUE_SQL = """
     SELECT tender_id, sp_token FROM tenders
     WHERE stage_probed_at IS NULL
       AND sp_token IS NOT NULL
       AND (closing_date IS NULL
            OR datetime(closing_date) < datetime('now', '+5 hours', '+30 minutes'))
-    ORDER BY (closing_date IS NULL), closing_date DESC, tender_id
+    ORDER BY (awarded_at IS NULL),
+             (closing_date IS NULL), closing_date DESC, tender_id
     LIMIT ?
 """
 
