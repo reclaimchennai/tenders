@@ -235,3 +235,112 @@ def test_every_section_the_portal_emits_has_a_home():
     assert set(SECTIONS.values()) == {
         "bids", "bid_opening", "technical_evaluation", "financial_evaluation",
         "finance_evaluation", "aoc", "awarded"}
+
+
+# ---------------------------------------------------------------------------
+# The BOQ comparative chart
+#
+# The chart is published when financial bids are opened; the page's own
+# Financial Evaluation section appears later. For a tender mid-evaluation the
+# workbook is the only place the ranking exists — measured on the THAIMAMAN
+# gold-ring tender, where eleven jewellers all sat at "Admitted-Finance" with
+# no rank on the page while the chart already gave L1..L11.
+# ---------------------------------------------------------------------------
+
+def _chart_workbook(rows):
+    """A workbook shaped like the portal's, written by openpyxl."""
+    import io
+
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "BOQ Summary"
+    ws.append(["BOQ Summary Details\nTender ID: X"])
+    ws.append(["Sheet Name", "Sl.No", "Bidder Name", "Amount", "Bid Rank"])
+    for i, (name, amount, rank) in enumerate(rows, start=1):
+        ws.append(["BoQ1", float(i), name, amount, rank])
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
+
+
+def test_the_chart_yields_bidder_rank_and_amount():
+    from tenders.stage_summary import parse_comparative_chart
+
+    rows = parse_comparative_chart(_chart_workbook([
+        ("JOYALUKKAS INDIA LIMITED (BID ID -1717562)", 0.01, "L1"),
+        ("GRT JEWELLERS INDIA PVT LTD (BID ID -1713773)", 410.97, "L2"),
+    ]))
+    assert rows == [
+        {"bid_number": "1717562", "bidder": "JOYALUKKAS INDIA LIMITED",
+         "value_num": 0.01, "rank": "L1"},
+        {"bid_number": "1713773", "bidder": "GRT JEWELLERS INDIA PVT LTD",
+         "value_num": 410.97, "rank": "L2"},
+    ]
+
+
+def test_a_one_paise_quote_survives_as_itself():
+    """0.01 is a real quote and the most newsworthy number on that tender.
+    Anything that rounds it, or treats a falsy amount as missing, erases it."""
+    from tenders.stage_summary import parse_comparative_chart
+
+    rows = parse_comparative_chart(_chart_workbook([("X (BID ID -1)", 0.01, "L1")]))
+    assert rows[0]["value_num"] == 0.01
+
+
+def test_the_serial_number_is_not_mistaken_for_the_amount():
+    """The Sl.No column is numeric too, and sits left of the amount."""
+    from tenders.stage_summary import parse_comparative_chart
+
+    rows = parse_comparative_chart(_chart_workbook([
+        ("A (BID ID -11)", 5.0, "L1"), ("B (BID ID -12)", 6.0, "L2")]))
+    assert [r["value_num"] for r in rows] == [5.0, 6.0]
+
+
+def test_the_chart_fills_ranks_without_overwriting_the_page(conn, summary):
+    """The page is the portal's final word; the chart is the earliest sighting
+    of the same fact. Where both exist they agree, so the page wins."""
+    from tenders.stage_summary import apply_chart
+
+    store_summary(conn, "2026_WRD_686373_1", summary, now="2026-08-21T00:00:00+00:00")
+    apply_chart(conn, "2026_WRD_686373_1",
+                [{"bid_number": "1692891", "bidder": "Palani",
+                  "value_num": 999.0, "rank": "L9"}],
+                now="2026-08-22T00:00:00+00:00")
+    row = conn.execute("SELECT rank, value_num FROM tender_bids"
+                       " WHERE bid_number='1692891'").fetchone()
+    assert row["rank"] == "L1", "the page's rank must not be overwritten"
+    assert row["value_num"] == pytest.approx(45572.99)
+
+
+def test_the_chart_can_rank_a_bid_the_page_has_not_ranked(conn):
+    """The case that matters: the page lists the bidder but gives no rank."""
+    from tenders.stage_summary import apply_chart
+
+    store_summary(conn, "2026_WRD_686373_1",
+                  {"bids": [{"bid_number": "7", "bidder": "Waiting Co",
+                             "status": "Admitted-Finance"}],
+                   "financial_evaluation": [], "awarded": [], "stages": {}},
+                  now="2026-08-21T00:00:00+00:00")
+    apply_chart(conn, "2026_WRD_686373_1",
+                [{"bid_number": "7", "bidder": "Waiting Co",
+                  "value_num": 0.01, "rank": "L1"}],
+                now="2026-08-21T00:00:00+00:00")
+    row = conn.execute("SELECT rank, value_num, status FROM tender_bids"
+                       " WHERE bid_number='7'").fetchone()
+    assert row["rank"] == "L1" and row["value_num"] == 0.01
+    assert row["status"] == "Admitted-Finance", "the page's status is untouched"
+
+
+def test_the_extension_comes_from_the_bytes_not_a_guess():
+    """"BOQ Comparative Chart" is a label with no filename. Assuming .pdf put
+    an Excel workbook on disk named .pdf, which the viewer then refused to
+    preview because it keys off the extension."""
+    from tenders.stage_summary import _extension_for
+
+    assert _extension_for(b"PK\x03\x04zip") == ".xlsx"
+    assert _extension_for(b"%PDF-1.7") == ".pdf"
+    assert _extension_for(b"\xd0\xcf\x11\xe0ole2") == ".xls"
+    assert _extension_for(b"unknown") == ".pdf"

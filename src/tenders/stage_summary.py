@@ -46,6 +46,7 @@ neither evaluation block.
 
 from __future__ import annotations
 
+import io
 import logging
 import re
 import urllib.parse
@@ -466,7 +467,7 @@ def _download_stage_documents(conn, cfg, client, tender_id: str,
             continue
         name = safe_filename(doc["name"])
         if "." not in name:
-            name += ".pdf"
+            name += _extension_for(content)
         # Match on filename alone first. The AOC document is published on both
         # this page and under ResultOfTenders, so keying on (filename, section)
         # listed the same paper twice on the tender page — once as an award
@@ -487,11 +488,51 @@ def _download_stage_documents(conn, cfg, client, tender_id: str,
             if row is None:
                 continue
         dest.mkdir(parents=True, exist_ok=True)
-        store_document(conn, cfg, row["id"], dest / name, content,
+        target = dest / name
+        store_document(conn, cfg, row["id"], target, content,
                        resp.headers.get("Content-Type"))
         added += 1
         progress(f"    ↳ stage doc {doc['name']} ({len(content)//1024} KB)")
+        # The comparative chart carries the ranking before the page itself
+        # does, so read it the moment it lands rather than waiting for the
+        # portal to publish a Financial Evaluation section.
+        if _extension_for(content) in (".xlsx", ".xls"):
+            try:
+                # From the bytes, not the path: an existing document row keeps
+                # its original stored_path, so the file on disk may still carry
+                # whatever extension an earlier capture gave it.
+                chart = parse_comparative_chart(io.BytesIO(content))
+            except Exception as exc:  # noqa: BLE001 - a chart we cannot read
+                log.warning("comparative chart %s unreadable: %s", target.name, exc)
+                chart = []
+            if chart:
+                from .util import now_iso
+
+                n = apply_chart(conn, tender_id, chart, now=now_iso())
+                progress(f"    ↳ ranked {n} bid(s) from the comparative chart")
     return added
+
+
+# Some stage links carry no filename at all — "BOQ Comparative Chart" is a
+# label, not a file — and the portal serves them as text/plain regardless of
+# what they are. Guessing .pdf put an Excel workbook on disk named .pdf, which
+# the viewer then refused to preview because it keys off the extension. The
+# bytes decide.
+_MAGIC = (
+    (b"PK\x03\x04", ".xlsx"),   # OOXML; the comparative chart is a workbook
+    (b"%PDF", ".pdf"),
+    (b"\xd0\xcf\x11\xe0", ".xls"),   # legacy OLE2 compound document
+    (b"Rar!\x1a\x07", ".rar"),
+    (b"\x1f\x8b", ".gz"),
+)
+
+
+def _extension_for(content: bytes) -> str:
+    """Extension implied by the file's own magic bytes, defaulting to .pdf."""
+    for magic, ext in _MAGIC:
+        if content.startswith(magic):
+            return ext
+    return ".pdf"
 
 
 def run_stage_sweep(db_path=None, *, limit: int = 50, tender_id: str | None = None,
@@ -567,3 +608,107 @@ def run_stage_sweep(db_path=None, *, limit: int = 50, tender_id: str | None = No
         conn.close()
     stats["requests"] = client.request_count
     return stats
+
+
+# ---------------------------------------------------------------------------
+# The BOQ comparative chart
+# ---------------------------------------------------------------------------
+
+_BID_ID = re.compile(r"\(\s*BID\s*ID\s*-?\s*(\d+)\s*\)", re.I)
+_RANK = re.compile(r"^L\s*(\d+)$", re.I)
+
+
+def parse_comparative_chart(path) -> list[dict]:
+    """Bidder, amount and rank from the portal's BOQ Comparative Chart workbook.
+
+    Worth parsing separately from the page's own Financial Evaluation Bid List
+    because the chart appears *first*. The portal publishes the comparative
+    chart as soon as financial bids are opened, and only adds the Financial
+    Evaluation section later — so for a tender mid-evaluation this workbook is
+    the only place the ranking exists. Measured on 2026_TNMSC_685559_1: eleven
+    bidders all sitting at "Admitted-Finance" with no rank on the page, while
+    the chart already gave the full L1..L11 order.
+
+    The "BOQ Summary" sheet is the one to read. The BoQ sheets beside it are
+    the item-by-item rate tables, one column pair per bidder, and reading a
+    ranking out of those means re-deriving what this sheet already states.
+    """
+    import openpyxl
+
+    # Not read_only: the portal writes these with Apache POI, which omits the
+    # sheet dimension record, and openpyxl's read-only reader trusts it and
+    # returns the first row alone. The files are a few KB, so the ordinary
+    # reader costs nothing.
+    wb = openpyxl.load_workbook(path, data_only=True)
+    try:
+        sheet = None
+        for ws in wb.worksheets:
+            if "summary" in (ws.title or "").lower():
+                sheet = ws
+                break
+        if sheet is None:
+            return []
+        out: list[dict] = []
+        header_seen = False
+        for row in sheet.iter_rows(values_only=True):
+            cells = [("" if c is None else str(c).strip()) for c in row]
+            joined = [c for c in cells if c]
+            if not joined:
+                continue
+            if not header_seen:
+                # "Sheet Name | Sl.No | Bidder Name | Amount | Bid Rank"
+                if any(c.lower() == "bidder name" for c in joined):
+                    header_seen = True
+                continue
+            rank = next((c for c in joined if _RANK.match(c)), None)
+            if not rank:
+                continue
+            name = next((c for c in joined if _BID_ID.search(c)), None)
+            if not name:
+                continue
+            amount = None
+            for c in joined:
+                if c is name or c == rank:
+                    continue
+                v = _num(c)
+                # The serial number column is also numeric; the amount is the
+                # one that is not the row's own index.
+                if v is not None and not re.fullmatch(r"\d+\.0", c):
+                    amount = v
+            m = _BID_ID.search(name)
+            out.append({
+                "bid_number": m.group(1),
+                "bidder": _clean(_BID_ID.sub("", name)).rstrip("(,").strip(),
+                "value_num": amount,
+                "rank": "L" + _RANK.match(rank).group(1)})
+        return out
+    finally:
+        wb.close()
+
+
+def apply_chart(conn, tender_id: str, rows: Iterable[dict], *, now: str) -> int:
+    """Fill in rank and quoted value from the comparative chart.
+
+    COALESCE keeps whatever the summary page already stated: the page is the
+    portal's own final word, the chart is the earliest sighting of the same
+    fact, and where both exist they agree.
+    """
+    n = 0
+    for r in rows:
+        if not r.get("bid_number"):
+            continue
+        conn.execute(
+            """
+            INSERT INTO tender_bids (tender_id, bid_number, bidder, rank,
+                value_num, first_seen_at, last_updated_at)
+            VALUES (:tid, :bid, :bidder, :rank, :val, :now, :now)
+            ON CONFLICT(tender_id, bid_number) DO UPDATE SET
+                bidder    = COALESCE(tender_bids.bidder, excluded.bidder),
+                rank      = COALESCE(tender_bids.rank, excluded.rank),
+                value_num = COALESCE(tender_bids.value_num, excluded.value_num),
+                last_updated_at = excluded.last_updated_at
+            """,
+            {"tid": tender_id, "bid": r["bid_number"], "bidder": r.get("bidder"),
+             "rank": r.get("rank"), "val": r.get("value_num"), "now": now})
+        n += 1
+    return n
