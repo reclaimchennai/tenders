@@ -326,7 +326,19 @@ _QUEUE_SQL = """
       AND cancelled_at IS NULL
       AND (closing_date IS NULL
            OR datetime(closing_date) < datetime('now', '+5 hours', '+30 minutes'))
-    ORDER BY (closing_date IS NOT NULL), closing_date DESC, tender_id
+    -- Recently closed first, then the undated backfill rows.
+    --
+    -- (closing_date IS NOT NULL) sorted ASC put NULL *first*, so the 8,247
+    -- dateless rows recovered from the status lists were probed ahead of every
+    -- dated one. A tender that closed three days ago — the kind someone is
+    -- asking about because it is in the news — sat behind all of them, and the
+    -- yield did not justify the wait: one sweep probed 14,374 of those rows and
+    -- found 2 awards.
+    --
+    -- The dateless rows are still in the queue, and still worth probing; they
+    -- are simply not the ones anybody is waiting on. An award published years
+    -- ago will still be there next week.
+    ORDER BY (closing_date IS NULL), closing_date DESC, tender_id
 """
 
 
