@@ -51,7 +51,21 @@ class _RateLimiter:
 
 
 class HttpClient:
-    def __init__(self, cfg: Config):
+    def __init__(self, cfg: Config, *, min_interval: float | None = None,
+                 jitter: float | None = None):
+        """``min_interval``/``jitter`` override config.toml's pacing.
+
+        Each client owns its own limiter, so a pool of N clients issues roughly
+        N requests per interval rather than sharing one budget. That is the
+        point: the archive's default 4-7s spacing is right for the continuous
+        scraper, which runs forever and has all the time in the world, and
+        wrong for a one-off backfill of 134,694 tenders, which at that pace
+        takes five weeks.
+
+        A pool is also the only shape the stage-summary chain can take. Its
+        second hop is a session-bound link minted by the first, so workers
+        cannot share a session even if they wanted to.
+        """
         self.cfg = cfg
         s = cfg.scrape
         self.timeout = int(s["timeout_s"])
@@ -59,7 +73,9 @@ class HttpClient:
         self.max_requests = int(s.get("max_requests_per_run", 0))
         self._count = 0
         self._lock = threading.Lock()
-        self._limiter = _RateLimiter(float(s["min_interval_s"]), float(s["jitter_s"]))
+        self._limiter = _RateLimiter(
+            float(s["min_interval_s"] if min_interval is None else min_interval),
+            float(s["jitter_s"] if jitter is None else jitter))
         self.session = requests.Session()
         self.session.headers.update(
             {

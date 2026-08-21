@@ -138,10 +138,25 @@ def stage_summary_cmd() -> None:
                         "be the accepted bid months later)")
     p.add_argument("--no-documents", action="store_true",
                    help="record the summary but skip the stage documents")
+    p.add_argument("--workers", type=int, default=1,
+                   help="parallel fetchers, each with its own session and rate "
+                        "limiter; 1 (the default) uses the serial path")
+    p.add_argument("--interval", type=float, default=1.0,
+                   help="seconds between requests PER WORKER (default 1.0); the "
+                        "pool's rate is roughly workers/interval per second")
+    p.add_argument("--jitter", type=float, default=0.5,
+                   help="random extra delay added to --interval")
     args = p.parse_args()
     setup_logging(logging.DEBUG if args.verbose else logging.INFO)
-    from .stage_summary import run_stage_sweep
+    from .stage_summary import run_stage_sweep, run_stage_sweep_parallel
 
+    if args.workers > 1 and not args.tender_id:
+        print(json.dumps(run_stage_sweep_parallel(
+            args.db, limit=args.limit, workers=args.workers,
+            interval=args.interval, jitter=args.jitter,
+            resweep=args.resweep, documents=not args.no_documents,
+            progress=print), indent=2))
+        return
     print(json.dumps(run_stage_sweep(
         args.db, limit=args.limit, tender_id=args.tender_id,
         resweep=args.resweep, documents=not args.no_documents,

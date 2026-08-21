@@ -712,3 +712,231 @@ def apply_chart(conn, tender_id: str, rows: Iterable[dict], *, now: str) -> int:
              "rank": r.get("rank"), "val": r.get("value_num"), "now": now})
         n += 1
     return n
+
+
+# ---------------------------------------------------------------------------
+# Parallel backfill
+# ---------------------------------------------------------------------------
+#
+# Shape: N fetcher threads, one writer thread.
+#
+# The fetchers are entirely network-bound — two HTTP hops, a parse, and the
+# stage documents — so threads are the right primitive and the GIL costs
+# nothing. Each owns its own HttpClient, which means its own session and its
+# own rate limiter; that is not an optimisation but a requirement, because the
+# summary link is minted per session and a shared session would have workers
+# following each other's links.
+#
+# Every database write goes through one writer thread. SQLite admits a single
+# writer regardless, so fanning writes out across threads converts parallelism
+# into lock contention and "database is locked" retries — the failure this
+# project has already hit three times. One writer, one transaction per tender,
+# and the fetchers never touch the database at all.
+#
+# Resumability is unchanged: stage_probed_at is stamped hit or miss, so an
+# interrupted run costs at most the tenders in flight.
+
+# Abort a run when this fraction of the last ERROR_WINDOW tenders failed.
+ERROR_WINDOW = 40
+ERROR_ABORT_RATE = 0.5
+
+
+def _fetch_one(client, cfg, tender_id: str, sp_token: str, *, documents: bool):
+    """One tender's whole chain, in this worker's session. Never raises.
+
+    Returns the parsed summary plus the stage documents' bytes, because the
+    links that produced them die with the session — the writer thread cannot go
+    back for them later.
+    """
+    try:
+        html, _status = fetch_summary(client, cfg, sp_token)
+    except Exception as exc:  # noqa: BLE001
+        return {"tender_id": tender_id, "error": str(exc)[:200]}
+    if html is None:
+        return {"tender_id": tender_id, "summary": None}
+    summary = parse_summary(html)
+    blobs: list[tuple[str, bytes, str | None]] = []
+    if documents:
+        for doc in summary.get("documents") or []:
+            href = doc["href"]
+            url = href if href.startswith("http") else cfg.host + href
+            try:
+                resp = client.get(url)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("stage doc %s for %s failed: %s",
+                            doc["name"], tender_id, exc)
+                continue
+            if resp.content and len(resp.content) >= 64:
+                blobs.append((doc["name"], resp.content,
+                              resp.headers.get("Content-Type")))
+    return {"tender_id": tender_id, "summary": summary, "blobs": blobs}
+
+
+def _store_result(conn, cfg, result: dict, *, now: str, progress) -> dict:
+    """Write one fetched tender. Runs only on the writer thread."""
+    from .download_docs import safe_filename, store_document
+    from .index_fts import begin_immediate, commit
+
+    tid = result["tender_id"]
+    counts = {"bids": 0, "documents": 0}
+    begin_immediate(conn)
+    try:
+        if result.get("error") or result.get("summary") is None:
+            conn.execute("UPDATE tenders SET stage_probed_at=? WHERE tender_id=?",
+                         (now, tid))
+            commit(conn)
+            return counts
+        summary = result["summary"]
+        counts["bids"] = store_summary(conn, tid, summary, now=now)
+        dest = cfg.docs_dir / tid / "stages"
+        for name, content, ctype in result.get("blobs") or []:
+            fname = safe_filename(name)
+            if "." not in fname:
+                fname += _extension_for(content)
+            row = conn.execute(
+                "SELECT id FROM documents WHERE tender_id=? AND filename=?"
+                " ORDER BY (section=?) DESC LIMIT 1",
+                (tid, name, STAGE_SECTION)).fetchone()
+            if row is None:
+                conn.execute(
+                    "INSERT OR IGNORE INTO documents (tender_id, filename, section,"
+                    " status, source, first_seen_at) VALUES (?, ?, ?, 'pending',"
+                    " 'scraped', ?)", (tid, name, STAGE_SECTION, now))
+                row = conn.execute(
+                    "SELECT id FROM documents WHERE tender_id=? AND filename=?"
+                    " AND section=?", (tid, name, STAGE_SECTION)).fetchone()
+                if row is None:
+                    continue
+            dest.mkdir(parents=True, exist_ok=True)
+            store_document(conn, cfg, row["id"], dest / fname, content, ctype)
+            counts["documents"] += 1
+            if _extension_for(content) in (".xlsx", ".xls"):
+                try:
+                    chart = parse_comparative_chart(io.BytesIO(content))
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("comparative chart for %s unreadable: %s", tid, exc)
+                    chart = []
+                if chart:
+                    apply_chart(conn, tid, chart, now=now)
+        commit(conn)
+    except Exception:
+        conn.rollback()
+        raise
+    return counts
+
+
+def run_stage_sweep_parallel(db_path=None, *, limit: int = 5000, workers: int = 6,
+                             interval: float = 1.0, jitter: float = 0.5,
+                             resweep: bool = False, documents: bool = True,
+                             progress=None) -> dict:
+    """Backfill the lifecycle record with a pool of fetchers and one writer.
+
+    ``interval`` is per worker, so the pool's request rate is roughly
+    ``workers / interval`` per second. Raising workers and lowering interval
+    both make it faster; they are separate knobs because they fail differently
+    — too many workers exhausts sockets locally, too short an interval is what
+    a server notices.
+    """
+    import queue
+    import threading
+
+    from .config import load_config
+    from .db import init_db
+    from .http_client import HttpClient
+    from .index_fts import open_writer
+    from .util import now_iso
+
+    _p = progress or (lambda m: log.info("%s", m))
+    cfg = load_config()
+    db_path = db_path or cfg.db_path
+    init_db(db_path)
+
+    reader = open_writer(db_path)
+    try:
+        rows = reader.execute(_RESWEEP_SQL if resweep else _QUEUE_SQL,
+                              (limit,)).fetchall()
+        todo = [(r["tender_id"], r["sp_token"]) for r in rows]
+    finally:
+        reader.close()
+    if not todo:
+        return {"probed": 0, "summaries": 0, "bids": 0, "documents": 0,
+                "no_summary": 0, "errors": 0, "workers": workers}
+
+    _p(f"stage sweep: {len(todo)} tender(s), {workers} worker(s) at "
+       f"{interval}s+{jitter}s each (~{workers / max(interval, .01):.1f} req/s)")
+
+    work: queue.Queue = queue.Queue()
+    results: queue.Queue = queue.Queue(maxsize=workers * 4)
+    for item in todo:
+        work.put(item)
+    stats = {"probed": 0, "summaries": 0, "bids": 0, "documents": 0,
+             "no_summary": 0, "errors": 0, "workers": workers, "aborted": False}
+    stop = threading.Event()
+    # Circuit breaker. A run this long is unattended, and the failure mode that
+    # matters is not a slow portal but a portal that has started refusing us —
+    # at which point continuing is both useless and the surest way to be
+    # blocked outright. Errors are counted over a moving window rather than in
+    # total, so a bad patch early on cannot poison a run that has recovered.
+    window: list[bool] = []
+
+    def fetcher() -> None:
+        client = HttpClient(cfg, min_interval=interval, jitter=jitter)
+        while not stop.is_set():
+            try:
+                tid, sp = work.get_nowait()
+            except queue.Empty:
+                return
+            results.put(_fetch_one(client, cfg, tid, sp, documents=documents))
+
+    threads = [threading.Thread(target=fetcher, daemon=True, name=f"stage-{i}")
+               for i in range(workers)]
+    for t in threads:
+        t.start()
+
+    conn = open_writer(db_path)
+    done = 0
+    try:
+        while done < len(todo):
+            if not any(t.is_alive() for t in threads) and results.empty():
+                break
+            try:
+                res = results.get(timeout=5)
+            except queue.Empty:
+                continue
+            done += 1
+            stats["probed"] += 1
+            window.append(bool(res.get("error")))
+            if len(window) > ERROR_WINDOW:
+                window.pop(0)
+            if (len(window) == ERROR_WINDOW
+                    and sum(window) / ERROR_WINDOW > ERROR_ABORT_RATE):
+                stats["aborted"] = True
+                _p(f"ABORTING: {sum(window)} of the last {ERROR_WINDOW} tenders"
+                   f" failed. The portal is refusing or failing; continuing"
+                   f" would not collect anything and risks being blocked."
+                   f" {done} tenders were stored. Re-run to resume.")
+                break
+            if res.get("error"):
+                stats["errors"] += 1
+            elif res.get("summary") is None:
+                stats["no_summary"] += 1
+            else:
+                stats["summaries"] += 1
+            try:
+                counts = _store_result(conn, cfg, res, now=now_iso(), progress=_p)
+            except Exception as exc:  # noqa: BLE001 - one bad tender, not the run
+                log.warning("storing %s failed: %s", res["tender_id"], exc)
+                stats["errors"] += 1
+                continue
+            stats["bids"] += counts["bids"]
+            stats["documents"] += counts["documents"]
+            if done % 50 == 0 or done == len(todo):
+                _p(f"  {done}/{len(todo)} probed | {stats['summaries']} summaries,"
+                   f" {stats['bids']} bids, {stats['documents']} docs,"
+                   f" {stats['errors']} errors")
+    except KeyboardInterrupt:
+        _p("interrupted; finishing the tender in hand")
+    finally:
+        stop.set()
+        conn.close()
+    return stats
