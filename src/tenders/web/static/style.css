@@ -824,10 +824,30 @@ a.dl-icon:hover{color:var(--accent-hover)}
 .ver-head{margin:0 0 8px;font-size:12.5px;font-weight:650;color:var(--warn)}
 .ver-head .ic{width:14px;height:14px;vertical-align:-2px;margin-right:5px}
 .vers{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:5px}
-.vers li{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:12.5px}
-.ver-when{color:var(--text);min-width:112px}
+/* The metadata may wrap; the two action icons may not. Before this the row
+   was one flat flex line, so a long date plus a size plus a 12-character hash
+   pushed the download icon onto a line of its own, orphaned from the version
+   it acts on — which is what made this block look like it had escaped the
+   table above it.
+
+   The actions are pushed to the right edge so they line up with the View and
+   Download columns of the documents table this block sits inside, instead of
+   floating wherever the text happens to end. */
+.vers li{display:flex;gap:6px 10px;align-items:center;flex-wrap:wrap;
+  font-size:12.5px;min-width:0}
+.ver-actions{margin-left:auto;display:inline-flex;align-items:center;gap:10px;
+  flex:none}
+.ver-when{color:var(--text)}
 .ver-current .ver-when{color:var(--ok);font-weight:650}
-.ver-hash{font-family:ui-monospace,monospace;font-size:11.5px;color:var(--faint)}
+/* Allowed to shrink and clip rather than force a wrap: the first characters
+   are what identify a file, and the full value is in the title attribute. */
+/* The flexible element in the row. It takes whatever is left and ellipsises,
+   which keeps the date, the size and the two actions on one line at 360px;
+   the leading characters are what identify a file and the full value is in the
+   title attribute. Everything else is fixed-width, so this is the only thing
+   that can give. */
+.ver-hash{font-family:ui-monospace,monospace;font-size:11.5px;color:var(--faint);
+  flex:1 1 4ch;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 @media (max-width:560px){
   .seal{padding:12px 13px;gap:11px}
@@ -835,6 +855,9 @@ a.dl-icon:hover{color:var(--accent-hover)}
   .seal-stamp .ic{width:12px;height:12px;margin-right:5px}
   .seal-body p{font-size:13.5px}
   .ver-when{min-width:0}
+  /* Narrow phones: size and hash are supporting detail, the date and the two
+     actions are what the row is for. */
+  .vers li{gap:4px 8px}
   /* Two figures side by side stop being comparable below ~360px of column, so
      they stack — but they stack as a pair, never with one of them dropped. */
   .aw-money{gap:9px}
@@ -1054,6 +1077,14 @@ html.dv-open{overflow:hidden}
    `anywhere` rather than break-all: it breaks a word only when the line would
    otherwise overflow, so ordinary prose still wraps at spaces. table-layout
    fixed stops the browser widening a column to fit content it cannot break. */
+/* Bundle contents. Same table furniture as the spreadsheet preview so a zip
+   and a BoQ look like one viewer, not two. */
+.dv-bundle{padding:14px 16px}
+.dv-members{font-size:13.5px}
+.dv-members td:nth-child(2),.dv-members th:nth-child(2){white-space:nowrap;text-align:right}
+.dv-members code{font-size:12px;color:var(--muted)}
+.dv-members td:first-child{overflow-wrap:anywhere}
+
 /* ── Sort control and status filter ────────────────────────────────────────
    Sort lives outside the Advanced disclosure: reordering an answer already on
    screen is a different act from narrowing the question, and it has to be

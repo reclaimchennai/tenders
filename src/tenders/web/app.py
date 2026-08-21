@@ -434,7 +434,8 @@ def view_doc(request: Request, document_id: int, partial: int = 0, version: int 
     path = PROJECT_ROOT / stored if stored else None
     captured = row["status"] == "captured" and path is not None and path.exists()
     view = build_preview(path, row["filename"]) if captured \
-        else {"kind": preview_kind(row["filename"]), "sheets": [], "text": "", "error": ""}
+        else {"kind": preview_kind(row["filename"]), "sheets": [], "text": "",
+              "error": "", "members": []}
     ctx = {"doc": dict(row), "view": view, "captured": captured,
            "version": version or None}
     return templates.TemplateResponse(

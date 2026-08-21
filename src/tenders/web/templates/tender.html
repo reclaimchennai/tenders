@@ -299,14 +299,37 @@
               <span class="ver-when">{% if v.superseded_at %}replaced {{ v.superseded_at|day }}{% else %}earlier{% endif %}</span>
               <span class="muted">{{ v.byte_size|filesize }}</span>
               <code class="ver-hash" title="SHA-256 of the superseded file">{{ (v.sha256 or '')[:12] }}</code>
+              {# Both actions on both rows. The point of keeping a superseded
+                 copy is to let someone compare it with what replaced it, and
+                 until now the old one offered only a download and the current
+                 one offered nothing at all — so the comparison could not be
+                 made without leaving the site. #}
+              {# The pair is one unit: wrapping between them left a lone
+                 download icon stranded on its own line, detached from the row
+                 it belongs to. #}
+              <span class="ver-actions">
+              {% if d.kind %}<a class="dl-icon" href="/view/{{ d.id }}?version={{ v.id }}"
+                 data-view data-kind="{{ d.kind }}"
+                 data-name="{{ d.filename }} — replaced {{ v.superseded_at|day if v.superseded_at else 'earlier' }}"
+                 data-download="/doc/{{ d.id }}?version={{ v.id }}"
+                 title="View the version replaced on {{ v.superseded_at|day if v.superseded_at else 'an earlier date' }}"
+                 aria-label="View superseded version of {{ d.filename }}">{{ icon('view') }}</a>{% endif %}
               <a class="dl-icon" href="/doc/{{ d.id }}?version={{ v.id }}"
                  title="Download the version replaced on {{ v.superseded_at|day if v.superseded_at else 'an earlier date' }}"
                  aria-label="Download superseded version of {{ d.filename }}">{{ icon('download') }}</a>
+              </span>
             </li>
             {% endfor %}
             <li class="ver-current"><span class="ver-when">current</span>
               <span class="muted">{{ d.byte_size|filesize(d.declared_size) }}</span>
-              <code class="ver-hash">{{ (d.sha256 or '')[:12] }}</code></li>
+              <code class="ver-hash">{{ (d.sha256 or '')[:12] }}</code>
+              <span class="ver-actions">
+              {% if d.kind %}<a class="dl-icon" href="/view/{{ d.id }}" data-view data-kind="{{ d.kind }}"
+                 data-name="{{ d.filename }} — current" data-download="/doc/{{ d.id }}"
+                 title="View the current version" aria-label="View current version of {{ d.filename }}">{{ icon('view') }}</a>{% endif %}
+              <a class="dl-icon" href="/doc/{{ d.id }}" title="Download the current version"
+                 aria-label="Download current version of {{ d.filename }}">{{ icon('download') }}</a>
+              </span></li>
           </ol>
         </td>
       </tr>

@@ -74,6 +74,30 @@
     </div>
     {%- endfor %}
   </div>
+{%- elif view.kind == 'bundle' %}
+  {# A bundle cannot be rendered, but what it holds is exactly what a reader
+     needs — especially when comparing a superseded bundle against the one that
+     replaced it. The CRC is shown because it is the only field that survives a
+     server-side regeneration: the container re-hashes on every fetch while the
+     members stay identical. #}
+  <div class="dv-bundle">
+    <p class="dv-note">{{ icon('tray') }} Archive containing {{ view.members|length }}
+       file{{ '' if view.members|length == 1 else 's' }}.
+       <a href="/doc/{{ doc.id }}{{ "?version=" ~ version if version }}">Download the archive</a>
+       to open them.</p>
+    <div class="dv-tablewrap" tabindex="0">
+      <table class="dv-table dv-members">
+        <thead><tr><th scope="col">File</th><th scope="col">Size</th>
+                   <th scope="col">Checksum</th></tr></thead>
+        <tbody>
+        {%- for m in view.members %}
+          <tr><td>{{ m.name }}</td><td>{{ m.size|filesize }}</td>
+              <td><code>{{ m.crc }}</code></td></tr>
+        {%- endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
 {%- elif view.kind == 'text' %}
   {%- if view.truncated_text %}
   <p class="dv-note">{{ icon('alert') }} Long file — showing the beginning only.

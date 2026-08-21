@@ -45,6 +45,15 @@ MAX_TEXT_CHARS = 200_000
 SCAN_COLS = 400
 
 
+# A bundle cannot be rendered, but its *contents list* can, and that is the
+# thing a reader actually needs. Before this, a zip offered a Download and
+# nothing else — so the one document that most often gets quietly re-published
+# mid-bid was also the one you could not inspect without leaving the site, and
+# comparing a superseded bundle against the one that replaced it meant
+# downloading both and unpacking them by hand.
+BUNDLE_EXT = {".zip", ".rar"}
+
+
 def preview_kind(filename: str) -> str | None:
     """Which preview a filename can get, or None if it is download-only."""
     ext = Path(filename or "").suffix.lower()
@@ -56,7 +65,62 @@ def preview_kind(filename: str) -> str | None:
         return "sheet"
     if ext in TEXT_EXT:
         return "text"
+    if ext in BUNDLE_EXT:
+        return "bundle"
     return None
+
+
+def _read_bundle(path: Path) -> list[dict]:
+    """List a zip or RAR's members: name, size, and CRC.
+
+    The CRC is carried because it is what makes two bundles comparable. A
+    server-regenerated zip re-hashes differently on every fetch while holding
+    exactly the same files, so the container's SHA-256 says nothing; per-member
+    name/size/CRC is the same evidence download_docs._archive_fingerprint uses
+    to decide whether a re-publication was real.
+    """
+    import zipfile
+
+    ext = path.suffix.lower()
+    if ext == ".rar" or _sniff_rar(path):
+        return _read_rar(path)
+    with zipfile.ZipFile(path) as z:
+        return [{"name": i.filename, "size": i.file_size, "crc": f"{i.CRC:08x}"}
+                for i in z.infolist() if not i.is_dir()]
+
+
+def _sniff_rar(path: Path) -> bool:
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(8).startswith((b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00"))
+    except OSError:
+        return False
+
+
+def _read_rar(path: Path) -> list[dict]:
+    """RAR members via bsdtar. No CRC — libarchive's listing does not expose one
+    without extracting, and the member names and sizes already carry the
+    comparison."""
+    import shutil
+    import subprocess
+
+    if shutil.which("bsdtar") is None:
+        raise RuntimeError("bsdtar is not installed")
+    res = subprocess.run(["bsdtar", "-tvf", str(path)],
+                         capture_output=True, text=True, timeout=120)
+    if res.returncode != 0:
+        raise RuntimeError(res.stderr[:120] or "bsdtar failed")
+    out = []
+    for line in res.stdout.splitlines():
+        parts = line.split(None, 8)
+        if len(parts) < 9 or line.startswith("d"):
+            continue
+        try:
+            size = int(parts[4])
+        except ValueError:
+            continue
+        out.append({"name": parts[8], "size": size, "crc": ""})
+    return out
 
 
 def _cell(value) -> str:
@@ -207,7 +271,8 @@ def build_preview(path: Path, filename: str) -> dict:
     problem, not a page problem, so it degrades to an error note beside a
     working download link rather than a 500."""
     kind = preview_kind(filename)
-    view: dict = {"kind": kind, "sheets": [], "text": "", "error": ""}
+    view: dict = {"kind": kind, "sheets": [], "text": "", "error": "",
+                  "members": []}
     if kind == "sheet":
         reader = _READERS.get(Path(filename).suffix.lower())
         try:
@@ -220,6 +285,15 @@ def build_preview(path: Path, filename: str) -> dict:
         # A .csv that isn't really tabular still reads fine as plain text.
         if view["error"] and Path(filename).suffix.lower() == ".csv":
             view["kind"] = kind = "text"
+    if kind == "bundle":
+        try:
+            view["members"] = _read_bundle(path)
+        except Exception as exc:  # noqa: BLE001 - a corrupt bundle is a preview problem
+            view["members"] = []
+            view["error"] = f"This archive could not be read ({type(exc).__name__})."
+        else:
+            if not view["members"]:
+                view["error"] = "This archive contains no files."
     if kind == "text":
         try:
             text = _decode(path)
