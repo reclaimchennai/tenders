@@ -537,3 +537,117 @@ def test_endpoints_are_never_logged(conn, cfg, monkeypatch, caplog):
         W.run_watches(cfg.db_path, cfg=cfg, now=NOW)
     assert "SECRET-TOKEN" not in caplog.text
     assert "push.example" in caplog.text  # the provider host still is, on purpose
+
+
+# ---------------------------------------------------------------------------
+# Lifecycle stages as an alert trigger
+#
+# Watching awarded_at alone was not enough, and a real subscriber found out the
+# hard way. awarded_at comes from the AOC *document* under ResultOfTenders,
+# which a department publishes days or weeks after it records the outcome on
+# the status page. On the THAIMAMAN gold-ring rate contract the work order was
+# reported in the press while this archive — watching only for an AOC document
+# — had nothing to announce to someone who had explicitly asked to be told.
+# ---------------------------------------------------------------------------
+
+def _stages_json(*keys):
+    import json
+    return json.dumps({"stages": {k: {"Updated On": "x"} for k in keys}})
+
+
+def test_stage_keys_are_extracted_and_comparable():
+    from tenders.watches import _stage_keys
+
+    assert _stage_keys(_stages_json("aoc", "technical_evaluation")) == \
+        "aoc,technical_evaluation"
+    assert _stage_keys(None) == ""
+    assert _stage_keys("not json at all") == ""
+
+
+def test_a_published_award_stage_fires_before_any_aoc_document(tmp_path):
+    """The case that failed: the portal records the result on its status page,
+    and no AOC document exists yet."""
+    import sqlite3
+
+    from tenders.db import init_db
+    from tenders.watches import detect_changes
+
+    db = tmp_path / "t.db"
+    init_db(db)
+    c = sqlite3.connect(db)
+    c.row_factory = sqlite3.Row
+    c.execute("INSERT INTO tenders (tender_id, title, status, source,"
+              " stage_summary_json, first_seen_at, last_updated_at)"
+              " VALUES ('T','T','detailed','scraped',?,"
+              " '2026-01-01T00:00:00+00:00','2026-01-01T00:00:00+00:00')",
+              (_stages_json("technical_evaluation", "financial_evaluation", "aoc"),))
+    c.commit()
+    alert = {"tender_id": "T", "registered_at": "2026-01-01T00:00:00+00:00",
+             "baseline_at": "2026-01-01T00:00:00+00:00", "base_status": "detailed",
+             "base_corrigendum_count": 0, "base_cancelled_at": None,
+             "base_awarded_at": None, "base_award_value": None,
+             "base_closing_date": None, "base_doc_versions": 0,
+             "base_stages": "technical_evaluation"}
+    events, baseline = detect_changes(c, alert)
+    assert any("Contract awarded" in e for e in events), events
+    assert any("Financial bids evaluated" in e for e in events), events
+    # And the new state is carried forward, or it would fire again every pass.
+    assert baseline["base_stages"] == "aoc,financial_evaluation,technical_evaluation"
+    c.close()
+
+
+def test_procedural_stages_are_not_announced(tmp_path):
+    """Bid opening and technical evaluation happen to every tender on schedule.
+    Announcing them would train subscribers to ignore the alerts that matter."""
+    import sqlite3
+
+    from tenders.db import init_db
+    from tenders.watches import detect_changes
+
+    db = tmp_path / "t.db"
+    init_db(db)
+    c = sqlite3.connect(db)
+    c.row_factory = sqlite3.Row
+    c.execute("INSERT INTO tenders (tender_id, title, status, source,"
+              " stage_summary_json, first_seen_at, last_updated_at)"
+              " VALUES ('T','T','detailed','scraped',?,"
+              " '2026-01-01T00:00:00+00:00','2026-01-01T00:00:00+00:00')",
+              (_stages_json("bid_opening", "technical_evaluation"),))
+    c.commit()
+    alert = {"tender_id": "T", "registered_at": "2026-01-01T00:00:00+00:00",
+             "baseline_at": "2026-01-01T00:00:00+00:00", "base_status": "detailed",
+             "base_corrigendum_count": 0, "base_cancelled_at": None,
+             "base_awarded_at": None, "base_award_value": None,
+             "base_closing_date": None, "base_doc_versions": 0, "base_stages": ""}
+    events, _ = detect_changes(c, alert)
+    assert events == [], events
+    c.close()
+
+
+def test_a_stage_never_un_happens(tmp_path):
+    """A summary the archive failed to read once must not read as a step being
+    withdrawn — that would announce a retraction the portal never made."""
+    import sqlite3
+
+    from tenders.db import init_db
+    from tenders.watches import detect_changes
+
+    db = tmp_path / "t.db"
+    init_db(db)
+    c = sqlite3.connect(db)
+    c.row_factory = sqlite3.Row
+    c.execute("INSERT INTO tenders (tender_id, title, status, source,"
+              " stage_summary_json, first_seen_at, last_updated_at)"
+              " VALUES ('T','T','detailed','scraped',?,"
+              " '2026-01-01T00:00:00+00:00','2026-01-01T00:00:00+00:00')",
+              (_stages_json("technical_evaluation"),))
+    c.commit()
+    alert = {"tender_id": "T", "registered_at": "2026-01-01T00:00:00+00:00",
+             "baseline_at": "2026-01-01T00:00:00+00:00", "base_status": "detailed",
+             "base_corrigendum_count": 0, "base_cancelled_at": None,
+             "base_awarded_at": None, "base_award_value": None,
+             "base_closing_date": None, "base_doc_versions": 0,
+             "base_stages": "aoc,financial_evaluation,technical_evaluation"}
+    events, _ = detect_changes(c, alert)
+    assert events == [], events
+    c.close()

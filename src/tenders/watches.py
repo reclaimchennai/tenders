@@ -337,14 +337,42 @@ def _snapshot(conn, tender_id: str) -> dict | None:
     row = conn.execute(
         "SELECT tender_id, status, corrigendum_count, corrigenda_json,"
         " cancelled_at, awarded_at, awarded_to, award_value_num, closing_date,"
-        " title, short_name FROM tenders WHERE tender_id=?", (tender_id,)).fetchone()
+        " title, short_name, stage_summary_json"
+        " FROM tenders WHERE tender_id=?", (tender_id,)).fetchone()
     if row is None:
         return None
     state = dict(row)
     state["doc_versions"] = conn.execute(
         "SELECT COALESCE(sum(version_count), 0) FROM documents WHERE tender_id=?",
         (tender_id,)).fetchone()[0]
+    # The lifecycle stages, as the portal's own summary page reports them.
+    #
+    # Watching awarded_at alone was not enough. That field comes from the AOC
+    # *document* under ResultOfTenders, which a department publishes days or
+    # weeks after it records the result on the status page — and the status
+    # page is where the outcome actually appears first. A subscriber to the
+    # THAIMAMAN gold-ring contract saw the work order reported in the press
+    # while this archive, watching only for an AOC document, had nothing to
+    # announce. The stages are what change first, so they are what to watch.
+    state["stages"] = _stage_keys(state.get("stage_summary_json"))
     return state
+
+
+def _stage_keys(stage_summary_json: str | None) -> str:
+    """Sorted stage names from a stored summary, as a comparable string.
+
+    A string rather than a set so it stores in one column and compares with
+    ``!=``; the names are short and there are at most four.
+    """
+    import json as _json
+
+    if not stage_summary_json:
+        return ""
+    try:
+        stages = (_json.loads(stage_summary_json) or {}).get("stages") or {}
+    except (TypeError, ValueError):
+        return ""
+    return ",".join(sorted(stages))
 
 
 def _baseline_from(state: dict) -> dict:
@@ -356,6 +384,7 @@ def _baseline_from(state: dict) -> dict:
         "base_award_value": state.get("award_value_num"),
         "base_closing_date": state.get("closing_date"),
         "base_doc_versions": state.get("doc_versions") or 0,
+        "base_stages": state.get("stages") or "",
     }
 
 
@@ -409,6 +438,18 @@ def detect_changes(conn, alert: dict, *, now: datetime | None = None,
           and state["award_value_num"] != alert["base_award_value"]):
         events.append("Award value revised")
 
+    # A stage appearing on the summary page is the earliest honest signal that
+    # something has been decided. Only additions are announced: a stage never
+    # un-happens, and a summary the archive failed to read once must not read
+    # as a step being withdrawn.
+    base_stages = alert.get("base_stages")
+    if base_stages is not None and state.get("stages"):
+        was = {x for x in (base_stages or "").split(",") if x}
+        now_have = {x for x in state["stages"].split(",") if x}
+        for key in ("financial_evaluation", "aoc"):
+            if key in now_have and key not in was:
+                events.append(_STAGE_EVENTS[key])
+
     base_close = alert.get("base_closing_date")
     if base_close and state.get("closing_date") and state["closing_date"] != base_close:
         moved = "extended" if state["closing_date"] > base_close else "brought forward"
@@ -423,6 +464,16 @@ def detect_changes(conn, alert: dict, *, now: datetime | None = None,
         events.append(f"{republished} {noun} re-published with different content")
 
     return events, _baseline_from(state)
+
+
+# Only the two that mean a decision has been taken. "Bid opening" and
+# "technical evaluation" are procedural steps that happen to every tender on
+# schedule, and announcing them would train subscribers to ignore the alerts
+# that matter.
+_STAGE_EVENTS = {
+    "financial_evaluation": "Financial bids evaluated — ranking published",
+    "aoc": "Contract awarded — result published on the portal",
+}
 
 
 def _corrigendum_kinds(corrigenda_json: str | None, skip: int) -> list[str]:
@@ -500,13 +551,15 @@ def add_alert(conn, sub_id: int, tender_id: str) -> dict | None:
     conn.execute(
         "INSERT INTO tender_alerts (subscription_id, tender_id, registered_at,"
         " baseline_at, base_status, base_corrigendum_count, base_cancelled_at,"
-        " base_awarded_at, base_award_value, base_closing_date, base_doc_versions)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?)"
+        " base_awarded_at, base_award_value, base_closing_date, base_doc_versions,"
+        " base_stages)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
         " ON CONFLICT(subscription_id, tender_id) DO UPDATE SET active=1",
         (sub_id, tender_id, now_utc, now_utc, base["base_status"],
          base["base_corrigendum_count"], base["base_cancelled_at"],
          base["base_awarded_at"], base["base_award_value"],
-         base["base_closing_date"], base["base_doc_versions"]))
+         base["base_closing_date"], base["base_doc_versions"],
+         base["base_stages"]))
     conn.commit()
     row = conn.execute(
         "SELECT * FROM tender_alerts WHERE subscription_id=? AND tender_id=?",

@@ -405,6 +405,13 @@ class ThreadLocalReader:
 # schema change SQLite applies in place, and it is a no-op-safe operation as
 # long as we check first — so migration is just "add what is missing".
 _MIGRATIONS: dict[str, dict[str, str]] = {
+    # The lifecycle stages a per-tender alert last saw. Watching awarded_at
+    # alone missed the case that matters: the portal records the result on its
+    # status page days before it publishes an AOC document, so a subscriber got
+    # nothing while the award was already public.
+    "tender_alerts": {
+        "base_stages": "TEXT",
+    },
     "tenders": {
         "short_name": "TEXT",
         # Set from a 'Cancellation of Tender' corrigendum on the detail page.
