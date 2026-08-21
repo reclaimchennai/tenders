@@ -193,6 +193,74 @@ def _portal(raw: object, key: str) -> str | None:
     return parse_date(raw.get(key))
 
 
+def _sortable(stamp: str | None) -> str | None:
+    """An ISO-ish string for ordering the timeline, or None if undatable.
+
+    Ordering only; never displayed, never compared for equality with anything
+    the portal wrote. parse_date already normalises the portal's several date
+    spellings, so this just declines to guess when it fails.
+    """
+    if not stamp:
+        return None
+    try:
+        parsed = parse_date(str(stamp))
+    except Exception:  # noqa: BLE001 - an undatable row simply sorts last
+        return None
+    return parsed or None
+
+
+# What still has to happen after bidding closes, in the order the portal works
+# through it. Shown even when they have not happened yet, because the absence of
+# a result is itself the answer to the question most readers arrive with — "who
+# got this?" — and a timeline that simply stops at bid opening implies the story
+# ended there. It has not: the tender is sitting in evaluation, and saying so is
+# more honest than silence.
+#
+# Each maps to the section of the portal's own Tender Summary Reports page that
+# proves it happened (see stage_summary.py), so "done" is never inferred from
+# the calendar.
+_LIFECYCLE: tuple[tuple[str, str], ...] = (
+    ("Technical evaluation", "technical_evaluation"),
+    ("Financial evaluation", "finance_evaluation"),
+    ("Award of contract", "aoc"),
+)
+
+
+def _lifecycle_steps(tender: dict, existing: list[dict]) -> list[dict]:
+    """The post-bidding steps, each marked done or still pending.
+
+    Nothing is emitted for a tender the archive has not yet read a summary for:
+    an unknown state must not be drawn as "pending", which would assert that
+    the step has *not* happened.
+    """
+    import json as _json
+
+    raw = tender.get("stage_summary_json")
+    if not raw:
+        return []
+    try:
+        stages = (_json.loads(raw) or {}).get("stages") or {}
+    except (TypeError, ValueError):
+        return []
+    # A cancelled tender is not waiting for anything.
+    if tender.get("cancelled_at"):
+        return []
+    seen = {r["label"] for r in existing}
+    out = []
+    for label, key in _LIFECYCLE:
+        if label in seen:
+            continue
+        fields = stages.get(key) or {}
+        when = fields.get("Updated On") or fields.get("Updated on") \
+            or fields.get("Contract Date")
+        done = bool(fields)
+        out.append({"label": label, "start": when if done else "",
+                    "end": "", "note": "", "rel": "", "minor": False,
+                    "past": done, "done": done, "pending": not done,
+                    "_at": None})
+    return out
+
+
 def critical_dates(tender: dict, now: datetime | None = None) -> list[dict]:
     """The tender's date set, ready to print — never a row we cannot fill.
 
@@ -233,7 +301,16 @@ def critical_dates(tender: dict, now: datetime | None = None) -> list[dict]:
         # is a statement about.
         rows.append({"label": label, "start": shown_start, "end": shown_end,
                      "note": note, "rel": rel, "minor": minor,
-                     "past": gone(end or start)})
+                     "past": gone(end or start),
+                     # done: this step has demonstrably happened. Dated rows
+                     # earn it by the clock; the lifecycle steps below earn it
+                     # from the portal's own record that they occurred.
+                     "done": gone(end or start), "pending": False,
+                     # Kept unformatted purely to order the timeline. The row
+                     # leads with its deadline, so it sorts on the same value
+                     # `past` is judged against, and the sequence on screen
+                     # matches the sequence of dates the reader can see.
+                     "_at": _sortable(end or start)})
 
     for label, start_key, end_key in _STAGES:
         start = _portal(raw, start_key)
@@ -275,4 +352,17 @@ def critical_dates(tender: dict, now: datetime | None = None) -> list[dict]:
         if end is not None and (start, end) == bid:
             continue
         add(label, start, end, minor=True)
+
+    # Chronological, always. The rows were emitted in three groups — the main
+    # stages, then the award, then the "context" windows — and printed in that
+    # order regardless of date, which put a pre-bid meeting held on 24 July at
+    # the bottom of a timeline whose row above it was the bid opening on 18
+    # August. A timeline that is not in time order is not a timeline; it is a
+    # list that looks like one, which is worse.
+    #
+    # Rows the portal dated as NA never got here, and a row with no parseable
+    # date sorts last rather than first: an unknown date is not the beginning
+    # of the story.
+    rows.sort(key=lambda r: (r["_at"] is None, r["_at"] or ""))
+    rows.extend(_lifecycle_steps(tender, rows))
     return rows

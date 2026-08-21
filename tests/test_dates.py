@@ -107,16 +107,39 @@ def test_an_awarded_tender_stops_hedging_about_bid_opening():
 # The set itself
 # ---------------------------------------------------------------------------
 
-def test_the_live_tender_set_is_present_and_first():
+def test_the_live_tender_set_is_present():
     """Published, bid submission open, bid submission close — the three the
     block exists to stop burying."""
     got = critical_dates({"raw": DETAIL}, NOW)
-    assert [r["label"] for r in got][:3] == [
-        "Published", "Bid submission", "Bid opening"]
+    labels = [r["label"] for r in got]
+    assert {"Published", "Bid submission", "Bid opening"} <= set(labels)
     by = {r["label"]: r for r in got}
     assert by["Published"]["start"] == "31-July-2025 · 16:30"
     assert by["Bid submission"]["start"] == "06-August-2025 · 10:00"
     assert by["Bid submission"]["end"] == "18-August-2025 · 15:00"
+
+
+def test_the_timeline_is_in_time_order():
+    """The rows used to be emitted in three groups — main stages, award, then
+    the "context" windows — and printed in that order whatever their dates,
+    which put a pre-bid meeting held on 24 July below a bid opening on 18
+    August. A timeline that is not in time order is a list that looks like one.
+    """
+    got = critical_dates({"raw": DETAIL}, NOW)
+    stamps = [r["_at"] for r in got if r["_at"]]
+    assert stamps == sorted(stamps), [r["label"] for r in got]
+    # And specifically: the document-download window closes the same minute
+    # bidding does, so it belongs above the bid opening a day later.
+    labels = [r["label"] for r in got]
+    assert labels.index("Document download / sale") < labels.index("Bid opening")
+
+
+def test_a_dateless_row_sorts_last_not_first():
+    """An unknown date is not the beginning of the story."""
+    got = critical_dates({"raw": DETAIL}, NOW)
+    dated = [i for i, r in enumerate(got) if r["_at"]]
+    undated = [i for i, r in enumerate(got) if not r["_at"]]
+    assert not undated or min(undated) > max(dated)
 
 
 def test_the_relative_phrase_rides_on_the_closing_end_only():
@@ -170,3 +193,59 @@ def test_a_context_window_identical_to_the_bid_window_is_not_repeated():
     # One hour earlier is a different fact, so it survives.
     early = dict(same, **{"Document Download / Sale End Date": "18-Aug-2025 02:00 PM"})
     assert "Document download / sale" in rows({"raw": early})
+
+
+# ---------------------------------------------------------------------------
+# Progress: what has happened, and what has not
+# ---------------------------------------------------------------------------
+
+import json as _json  # noqa: E402
+
+
+def _with_stages(stages: dict) -> dict:
+    return {"raw": DETAIL,
+            "stage_summary_json": _json.dumps({"stages": stages})}
+
+
+def test_the_steps_still_to_come_are_shown_as_pending():
+    """A timeline that stops at bid opening implies the story ended there. It
+    has not — the tender is sitting in evaluation, and saying so answers the
+    question most readers arrive with."""
+    got = critical_dates(_with_stages({"technical_evaluation": {"Updated On": "x"}}), NOW)
+    by = {r["label"]: r for r in got}
+    assert by["Technical evaluation"]["done"] is True
+    assert by["Financial evaluation"]["pending"] is True
+    assert by["Award of contract"]["pending"] is True
+
+
+def test_a_completed_step_is_done_and_carries_its_date():
+    got = critical_dates(_with_stages({
+        "technical_evaluation": {"Updated On": "19-Aug-2026 04:07 PM"},
+        "finance_evaluation": {"Updated on": "20-Aug-2026 11:00 AM"},
+        "aoc": {"Contract Date": "21-Aug-2026"}}), NOW)
+    by = {r["label"]: r for r in got}
+    assert [by[k]["done"] for k in
+            ("Technical evaluation", "Financial evaluation", "Award of contract")] == [True] * 3
+    assert by["Award of contract"]["start"] == "21-Aug-2026"
+    assert not any(r["pending"] for r in got)
+
+
+def test_nothing_is_asserted_about_a_tender_we_have_not_read():
+    """Absence of a summary is not evidence the steps have not happened.
+    Drawing them as "pending" would claim knowledge the archive lacks."""
+    got = critical_dates({"raw": DETAIL}, NOW)
+    assert not any(r["label"] == "Award of contract" for r in got)
+
+
+def test_a_cancelled_tender_is_not_waiting_for_anything():
+    got = critical_dates(
+        {"raw": DETAIL, "cancelled_at": "2025-09-01T00:00:00+00:00",
+         "stage_summary_json": _json.dumps({"stages": {}})}, NOW)
+    assert not any(r["pending"] for r in got)
+
+
+def test_dated_rows_are_done_once_their_moment_has_passed():
+    got = critical_dates({"raw": DETAIL}, NOW)
+    by = {r["label"]: r for r in got}
+    assert by["Published"]["done"] is True          # 31-Jul, NOW is later
+    assert by["Bid opening"]["done"] is False       # 19-Aug, still ahead

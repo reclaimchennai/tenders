@@ -17,17 +17,39 @@ from .dates import fmt_date, fmt_datetime, ist as _ist, relative_short
 
 
 def _fmt_inr(n: float | None) -> str:
-    """Indian-style short currency: ₹1.2 Cr / ₹3.4 L / ₹500."""
-    if not n:
+    """Indian-style short currency: ₹1.2 Cr / ₹3.4 L / ₹500 / ₹0.01.
+
+    Abbreviating is fine at crore and lakh scale, where two decimal places of a
+    crore is already ten thousand rupees and nobody reads the paise. It is not
+    fine at the bottom of the scale, and the old ``f"₹{n:.0f}"`` tail rounded
+    every small amount to whole rupees.
+
+    That produced ₹0 for the single most consequential number this archive has
+    published: JOYALUKKAS quoted **0.01** — one paise — for making, hallmarking,
+    packing, insurance and transport per ring on the THAIMAMAN gold-ring rate
+    contract, and won L1 on it. Rendering a real bid as ₹0 does not merely lose
+    precision, it denies the bid was made. It was also quietly turning ₹410.97
+    into ₹411, in a table whose whole purpose is to compare bids that are
+    decided by exactly those paise.
+
+    So: never abbreviate a non-zero amount to zero, and keep the paise whenever
+    a value carries them below the ₹1,000 mark.
+    """
+    if n is None:
         return "₹0"
     n = float(n)
+    if n == 0:
+        return "₹0"
     if n >= 1e7:
         return f"₹{n / 1e7:.2f} Cr"
     if n >= 1e5:
         return f"₹{n / 1e5:.2f} L"
     if n >= 1e3:
         return f"₹{n / 1e3:.0f}K"
-    return f"₹{n:.0f}"
+    if n == int(n):
+        return f"₹{int(n)}"
+    # Two decimals, trailing zeros trimmed: ₹0.01, ₹410.97, ₹12.5.
+    return "₹" + f"{n:.2f}".rstrip("0").rstrip(".")
 
 
 def _inr_exact(n: float) -> str:
@@ -37,6 +59,8 @@ def _inr_exact(n: float) -> str:
     magnitude to anyone used to lakhs and crores, and this pair of numbers is
     read precisely to be compared.
     """
+    if n is None:
+        return "0.00"
     whole, _, frac = f"{float(n):.2f}".partition(".")
     sign, whole = ("-", whole[1:]) if whole.startswith("-") else ("", whole)
     if len(whole) > 3:

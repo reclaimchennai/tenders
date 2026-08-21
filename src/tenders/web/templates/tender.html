@@ -121,7 +121,12 @@
       {%- elif 'open' in l %}{% set mark = 'calendar' %}
       {%- elif 'result' in l or 'award' in l %}{% set mark = 'flag' %}
       {%- else %}{% set mark = 'clock' %}{% endif -%}
-      <li class="cd-item{{ ' cd-minor' if d.minor }}">
+      {# done / pending drive the colour: green for a step that has demonstrably
+         happened, amber for one still to come. A reader who sees amber
+         understands without being told that the tender is not finished, which
+         is what the standing caveat under "Bid opening" used to try to say in
+         a sentence nobody opened. #}
+      <li class="cd-item{{ ' cd-minor' if d.minor }}{{ ' cd-done' if d.done }}{{ ' cd-pending' if d.pending }}">
         <span class="cd-mark" aria-hidden="true">{{ icon(mark) }}</span>
         {# Past tense once the date has gone by. "Bid submission ends" on a
            tender that closed eight months ago describes a deadline the reader
@@ -129,10 +134,9 @@
            should read as history. #}
         <span class="cd-label">{{ d.label }}{% if d.end %}{{ ' ended' if d.past else ' ends' }}{% endif %}</span>
         <span class="cd-when">
-          <span class="cd-date">{{ d.end or d.start }}</span>
+          <span class="cd-date">{% if d.pending %}<span class="cd-await">not yet recorded</span>{% else %}{{ d.end or d.start }}{% endif %}</span>
           {%- if d.end and d.start %}<span class="cd-sub">opened {{ d.start }}</span>{% endif %}
           {%- if d.rel %}<span class="cd-rel">{{ d.rel }}</span>{% endif %}
-          {%- if d.note %}<span class="cd-note">{{ d.note }}</span>{% endif %}
         </span>
       </li>
       {% endfor %}
@@ -356,9 +360,13 @@
         <td class="bid-rank">{% if b.rank %}<span class="rankpill{{ ' rank-l1' if b.rank|upper == 'L1' }}">{{ b.rank }}</span>{% else %}—{% endif %}</td>
         <td class="bid-name">{{ b.bidder or 'Not named' }}
           {% if b.submitted_at %}<span class="bid-when">bid {{ b.submitted_at }}</span>{% endif %}</td>
-        <td class="bid-val">{% if b.awarded_value_num %}{{ b.awarded_value_num|inr }}
+        {# Exact, never abbreviated. This column exists to be compared down,
+           and the ranks are decided by the paise: L1 and L2 on the gold-ring
+           rate contract are ₹0.01 and ₹410.97. "₹15K" beside "₹0.01" would be
+           a comparison the reader cannot actually make. #}
+        <td class="bid-val">{% if b.awarded_value_num is not none %}₹{{ b.awarded_value_num|inr_exact }}
             <span class="bid-awarded">awarded</span>
-          {% elif b.value_num %}{{ b.value_num|inr }}{% else %}—{% endif %}</td>
+          {% elif b.value_num is not none %}₹{{ b.value_num|inr_exact }}{% else %}—{% endif %}</td>
         <td class="bid-out">
           {% if b.status %}<span class="bid-status{{ ' is-in' if 'Accepted' in b.status }}{{ ' is-out' if 'Rejected' in b.status }}">{{ b.status }}</span>{% endif %}
           {# The department's own words for why. Often the only stated reason

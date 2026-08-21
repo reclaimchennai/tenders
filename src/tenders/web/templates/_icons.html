@@ -15,6 +15,11 @@
 {#- sort: two arrows on the same 8x8 cell grid as clock/flag/alert, one
     pointing each way, so it reads as "order" rather than "filter" (which is
     what `sliders` already means on this page, two controls apart). -#}
+{#- info: a lower-case i in a ring, on the same 8x8 cell grid as clock/flag.
+    An eye reads as "reveal something hidden"; these notes are standing
+    explanation, and an i is what a reader already knows to press for it. -#}
+{%- elif name == 'info' -%}
+<svg class="ic ic-px" viewBox="0 0 8 8" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="M3 0h2v1H3zM1 1h2v1H1zM5 1h2v1H5zM0 2h1v1H0zM7 2h1v1H7zM0 3h1v1H0zM3 3h2v1H3zM7 3h1v1H7zM0 4h1v1H0zM3 4h2v1H3zM7 4h1v1H7zM0 5h1v1H0zM3 5h2v1H3zM7 5h1v1H7zM1 6h2v1H1zM5 6h2v1H5zM3 7h2v1H3z"/></svg>
 {%- elif name == 'sort' -%}
 <svg class="ic ic-px" viewBox="0 0 8 8" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="M1 0h1v1H1zM0 1h1v1H0zM2 1h1v1H2zM1 2h1v1H1zM1 3h1v1H1zM1 4h1v1H1zM1 5h1v1H1zM1 6h1v1H1zM1 7h1v1H1zM6 0h1v1H6zM6 1h1v1H6zM6 2h1v1H6zM6 3h1v1H6zM6 4h1v1H6zM6 5h1v1H6zM5 6h1v1H5zM7 6h1v1H7zM6 7h1v1H6z"/></svg>
 {%- elif name == 'sliders' -%}

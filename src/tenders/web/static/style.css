@@ -1077,6 +1077,20 @@ html.dv-open{overflow:hidden}
    `anywhere` rather than break-all: it breaks a word only when the line would
    otherwise overflow, so ordinary prose still wraps at spaces. table-layout
    fixed stops the browser widening a column to fit content it cannot break. */
+/* Timeline progress. Green is a step that has happened, amber one still to
+   come — the state a reader most wants and the archive can now actually prove,
+   because the lifecycle sections come from the portal's own record rather than
+   being inferred from the calendar.
+
+   The marker is the only thing that carries colour. Tinting the label as well
+   made the completed rows read as five separate alerts. */
+.cd-item.cd-done .cd-mark{color:var(--ok);
+  background:color-mix(in srgb,var(--ok) 15%,transparent)}
+.cd-item.cd-pending .cd-mark{color:var(--warn);
+  background:color-mix(in srgb,var(--warn) 18%,transparent)}
+.cd-item.cd-pending .cd-label{color:var(--muted)}
+.cd-await{color:var(--warn);font-weight:650;font-size:13px}
+
 /* ── Bidders and the evaluation record ─────────────────────────────────────
    The competition, which nothing else in the archive shows. Built on .docs so
    it inherits the mobile table treatment already proven there. */
