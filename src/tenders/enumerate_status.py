@@ -426,6 +426,10 @@ def run_status_parallel(db_path=None, *, statuses: list[str] | None = None,
                     with lock:
                         summary["errors"] += 1
                     continue
+                # Same courtesy the stage sweep pays: a window is thousands
+                # of pages, and the readers come first.
+                from .site_guard import wait_until_healthy
+                wait_until_healthy(progress=_p)
                 with lock:
                     if res.get("skipped"):
                         summary["skipped"] += 1

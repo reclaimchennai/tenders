@@ -519,20 +519,36 @@ def _download_stage_documents(conn, cfg, client, tender_id: str,
 # the viewer then refused to preview because it keys off the extension. The
 # bytes decide.
 _MAGIC = (
-    (b"PK\x03\x04", ".xlsx"),   # OOXML; the comparative chart is a workbook
-    (b"%PDF", ".pdf"),
-    (b"\xd0\xcf\x11\xe0", ".xls"),   # legacy OLE2 compound document
-    (b"Rar!\x1a\x07", ".rar"),
-    (b"\x1f\x8b", ".gz"),
+    (b"PK\x03\x04", ".xlsx", "application/vnd.openxmlformats-officedocument"
+                              ".spreadsheetml.sheet"),
+    (b"%PDF", ".pdf", "application/pdf"),
+    (b"\xd0\xcf\x11\xe0", ".xls", "application/vnd.ms-excel"),
+    (b"Rar!\x1a\x07", ".rar", "application/vnd.rar"),
+    (b"\x1f\x8b", ".gz", "application/gzip"),
 )
 
 
 def _extension_for(content: bytes) -> str:
     """Extension implied by the file's own magic bytes, defaulting to .pdf."""
-    for magic, ext in _MAGIC:
+    for magic, ext, _ctype in _MAGIC:
         if content.startswith(magic):
             return ext
     return ".pdf"
+
+
+def content_type_for(content: bytes, declared: str | None = None) -> str | None:
+    """What the file actually is, in preference to what the portal called it.
+
+    The portal serves every stage document as ``text/plain;charset=ISO-8859-1``
+    whatever it holds. Stored verbatim, that made the browser render 7 KB of
+    binary spreadsheet inline instead of saving it — which is what "download
+    does nothing" looked like from the outside. The bytes are the authority;
+    the declared type is kept only when they say nothing.
+    """
+    for magic, _ext, ctype in _MAGIC:
+        if content.startswith(magic):
+            return ctype
+    return declared
 
 
 def run_stage_sweep(db_path=None, *, limit: int = 50, tender_id: str | None = None,
@@ -790,25 +806,34 @@ def _store_result(conn, cfg, result: dict, *, now: str, progress) -> dict:
         counts["bids"] = store_summary(conn, tid, summary, now=now)
         dest = cfg.docs_dir / tid / "stages"
         for name, content, ctype in result.get("blobs") or []:
+            # The *recorded filename* gets the extension too, not just the
+            # path. "BOQ Comparative Chart" is a label with no suffix, and the
+            # viewer decides what it can preview from the filename — so a row
+            # named without one gets no View button at all, however readable
+            # the file is.
             fname = safe_filename(name)
             if "." not in fname:
                 fname += _extension_for(content)
             row = conn.execute(
-                "SELECT id FROM documents WHERE tender_id=? AND filename=?"
+                "SELECT id FROM documents WHERE tender_id=? AND filename IN (?, ?)"
                 " ORDER BY (section=?) DESC LIMIT 1",
-                (tid, name, STAGE_SECTION)).fetchone()
+                (tid, name, fname, STAGE_SECTION)).fetchone()
             if row is None:
                 conn.execute(
                     "INSERT OR IGNORE INTO documents (tender_id, filename, section,"
                     " status, source, first_seen_at) VALUES (?, ?, ?, 'pending',"
-                    " 'scraped', ?)", (tid, name, STAGE_SECTION, now))
+                    " 'scraped', ?)", (tid, fname, STAGE_SECTION, now))
                 row = conn.execute(
                     "SELECT id FROM documents WHERE tender_id=? AND filename=?"
-                    " AND section=?", (tid, name, STAGE_SECTION)).fetchone()
+                    " AND section=?", (tid, fname, STAGE_SECTION)).fetchone()
                 if row is None:
                     continue
+            else:
+                conn.execute("UPDATE documents SET filename=? WHERE id=?",
+                             (fname, row["id"]))
             dest.mkdir(parents=True, exist_ok=True)
-            store_document(conn, cfg, row["id"], dest / fname, content, ctype)
+            store_document(conn, cfg, row["id"], dest / fname, content,
+                           content_type_for(content, ctype))
             counts["documents"] += 1
             if _extension_for(content) in (".xlsx", ".xls"):
                 try:
@@ -828,7 +853,7 @@ def _store_result(conn, cfg, result: dict, *, now: str, progress) -> dict:
 def run_stage_sweep_parallel(db_path=None, *, limit: int = 5000, workers: int = 6,
                              interval: float = 1.0, jitter: float = 0.5,
                              resweep: bool = False, documents: bool = True,
-                             progress=None) -> dict:
+                             yield_to_site: bool = True, progress=None) -> dict:
     """Backfill the lifecycle record with a pool of fetchers and one writer.
 
     ``interval`` is per worker, so the pool's request rate is roughly
@@ -844,6 +869,7 @@ def run_stage_sweep_parallel(db_path=None, *, limit: int = 5000, workers: int = 
     from .db import init_db
     from .http_client import HttpClient
     from .index_fts import open_writer
+    from .site_guard import wait_until_healthy
     from .util import now_iso
 
     _p = progress or (lambda m: log.info("%s", m))
@@ -934,6 +960,13 @@ def run_stage_sweep_parallel(db_path=None, *, limit: int = 5000, workers: int = 
                 _p(f"  {done}/{len(todo)} probed | {stats['summaries']} summaries,"
                    f" {stats['bids']} bids, {stats['documents']} docs,"
                    f" {stats['errors']} errors")
+                # Yield to the readers. This sweep once drove the public site
+                # to a 30-second timeout while every service still reported
+                # itself active — not a crash, just starvation behind the
+                # writes. The archive can finish a day later; a reader who
+                # finds the site down does not come back.
+                if yield_to_site:
+                    wait_until_healthy(progress=_p)
     except KeyboardInterrupt:
         _p("interrupted; finishing the tender in hand")
     finally:
