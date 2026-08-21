@@ -350,3 +350,103 @@ def run_status(db_path=None, *, statuses: list[str] | None = None,
         conn.close()
     summary["requests"] = client.request_count
     return summary
+
+
+# ---------------------------------------------------------------------------
+# Parallel window walking
+# ---------------------------------------------------------------------------
+#
+# A single window cannot be parallelised: the pager is an offset cursor held in
+# the session, so a window has to be walked start-to-finish by one worker. But
+# windows are independent of each other, and there are nine statuses across
+# every month of the archive's history — hundreds of them. That is the axis.
+#
+# Each worker owns its HttpClient (own session, own captcha unlock, own cursor)
+# and its own database connection. Writes are not funnelled through one thread
+# here, unlike the stage sweep: enumerate_window commits once per page of ~50
+# rows, so contention is occasional rather than constant, and begin_immediate
+# with its retry already handles it. Restructuring for a writer thread would
+# mean threading a queue through a function that also has to stay usable
+# serially.
+
+
+def run_status_parallel(db_path=None, *, statuses: list[str] | None = None,
+                        start: str | None = None, end: str | None = None,
+                        workers: int = 4, interval: float = 1.0,
+                        jitter: float = 0.5, max_pages_per_window: int = 0,
+                        progress=None) -> dict:
+    """Walk every (status, month) window in the range, several at a time.
+
+    Windows already marked complete are skipped by ``enumerate_window`` itself,
+    so this is resumable: re-running after an interruption costs only the
+    windows that were mid-flight.
+    """
+    import queue
+    import threading
+
+    _p = progress or (lambda m: log.info(m))
+    cfg = load_config()
+    db_path = db_path or cfg.db_path
+    cfg.ensure_dirs()
+    init_db(db_path)
+    statuses = statuses or list(STATUSES)
+    today = date.today()
+    start = start or f"{today.year - 1}-{today.month:02d}"
+    end = end or f"{today.year}-{today.month:02d}"
+
+    jobs: queue.Queue = queue.Queue()
+    for from_date, to_date in month_windows(start, end):
+        for status in statuses:
+            jobs.put((status, from_date, to_date))
+    total = jobs.qsize()
+    _p(f"status backfill: {total} window(s) over {workers} worker(s)")
+
+    lock = threading.Lock()
+    summary = {"windows": 0, "rows": 0, "new": 0, "skipped": 0,
+               "incomplete": [], "errors": 0}
+
+    def walk() -> None:
+        conn = open_writer(db_path)
+        client = HttpClient(cfg, min_interval=interval, jitter=jitter)
+        try:
+            while True:
+                try:
+                    status, from_date, to_date = jobs.get_nowait()
+                except queue.Empty:
+                    return
+                try:
+                    res = enumerate_window(conn, client, cfg, status, from_date,
+                                           to_date, max_pages=max_pages_per_window,
+                                           progress=_p)
+                except RequestCapExceeded:
+                    _p("  request cap reached; worker stopping")
+                    return
+                except Exception as exc:  # noqa: BLE001 - one window, not the run
+                    log.warning("window %s %s failed: %s", status, from_date, exc)
+                    with lock:
+                        summary["errors"] += 1
+                    continue
+                with lock:
+                    if res.get("skipped"):
+                        summary["skipped"] += 1
+                        continue
+                    summary["windows"] += 1
+                    summary["rows"] += res["rows"]
+                    summary["new"] += res["new"]
+                    if not res.get("complete"):
+                        summary["incomplete"].append(
+                            f"{STATUSES.get(status, status)} {from_date}")
+                    done = summary["windows"] + summary["skipped"]
+                    _p(f"  [{done}/{total}] {STATUSES.get(status, status)}"
+                       f" {from_date}: +{res['new']} new"
+                       f" (running total {summary['new']:,})")
+        finally:
+            conn.close()
+
+    threads = [threading.Thread(target=walk, daemon=True, name=f"status-{i}")
+               for i in range(workers)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return summary

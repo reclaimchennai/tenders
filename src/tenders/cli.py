@@ -112,6 +112,13 @@ def status_backfill_cmd() -> None:
     p.add_argument("--end", default=None, help="last closing month, YYYY-MM")
     p.add_argument("--max-pages", type=int, default=0,
                    help="cap pages per (status, month) window; 0 = exhaust it")
+    p.add_argument("--workers", type=int, default=1,
+                   help="walk this many (status, month) windows at once, each "
+                        "in its own session; a single window cannot be split "
+                        "because its pager is a session-held cursor")
+    p.add_argument("--interval", type=float, default=1.0,
+                   help="seconds between requests per worker")
+    p.add_argument("--jitter", type=float, default=0.5)
     args = p.parse_args()
     setup_logging(logging.DEBUG if args.verbose else logging.INFO)
     from .enumerate_status import STATUSES, run_status
@@ -121,6 +128,14 @@ def status_backfill_cmd() -> None:
     unknown = [s for s in statuses if s not in STATUSES]
     if unknown:
         p.error(f"unknown tenderStatus code(s): {', '.join(unknown)}")
+    if args.workers > 1:
+        from .enumerate_status import run_status_parallel
+
+        print(json.dumps(run_status_parallel(
+            args.db, statuses=statuses, start=args.start, end=args.end,
+            workers=args.workers, interval=args.interval, jitter=args.jitter,
+            max_pages_per_window=args.max_pages, progress=print), indent=2))
+        return
     print(json.dumps(run_status(args.db, statuses=statuses, start=args.start,
                                 end=args.end,
                                 max_pages_per_window=args.max_pages,
