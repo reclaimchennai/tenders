@@ -6,6 +6,8 @@ writes). Server-rendered with Jinja2 — no client framework, for longevity.
 
 from __future__ import annotations
 
+import logging
+
 import json
 from pathlib import Path
 from urllib.parse import urlencode
@@ -17,10 +19,13 @@ from fastapi.responses import (
     JSONResponse,
     PlainTextResponse,
     RedirectResponse,
+    StreamingResponse,
 )
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.background import BackgroundTask
 
+from .. import objstore
 from ..config import load_config
 from ..db import ThreadLocalReader, init_db
 from ..redflags import limited_tender, short_window
@@ -58,6 +63,11 @@ from .search import (
 
 cfg = load_config()
 PROJECT_ROOT = cfg.db_path.parent.parent
+log = logging.getLogger("web")
+# Which documents the bucket holds. Unbounded on purpose: one boolean per
+# document path, and the whole archive is 279k entries — a few MB — against a
+# process that already holds a 2.9 GB database open.
+_OBJ_PRESENT: dict[str, bool] = {}
 HERE = Path(__file__).parent
 
 
@@ -443,14 +453,39 @@ def download_doc(document_id: int, inline: int = 0, version: int = 0):
     elif row["status"] != "captured" or not row["stored_path"]:
         raise HTTPException(410, "Document was deleted by the source before it could be captured")
     path = PROJECT_ROOT / row["stored_path"]
-    if not path.exists():
-        raise HTTPException(410, "File missing on disk")
     ext = Path(row["filename"]).suffix.lower()
     media = (row["content_type"] if not inline else None) or INLINE_MEDIA.get(ext) \
         or row["content_type"] or "application/octet-stream"
-    return FileResponse(
-        path, filename=row["filename"], media_type=media,
-        content_disposition_type="inline" if inline else "attachment")
+    disposition = "inline" if inline else "attachment"
+    if path.exists():
+        return FileResponse(path, filename=row["filename"], media_type=media,
+                            content_disposition_type=disposition)
+    # Local first, object store second. The archive outgrew its disk, so
+    # documents are migrating to R2 and the local copy of any one of them may
+    # already be gone. Falling through rather than 410-ing is what lets the
+    # migration proceed a file at a time with no window in which a document is
+    # unreachable.
+    remote = objstore.open_stream(row["stored_path"])
+    if remote is None:
+        raise HTTPException(410, "File missing on disk")
+    # Streamed, not buffered: the largest captured document is 39 MB and the
+    # web process is already the memory-sensitive one on this box.
+    headers = {"Content-Disposition":
+               f'{disposition}; filename="{row["filename"]}"'}
+    length = remote.headers.get("Content-Length")
+    if length:
+        headers["Content-Length"] = length
+    return StreamingResponse(
+        _stream(remote), media_type=media, headers=headers,
+        background=BackgroundTask(remote.close))
+
+
+def _stream(response, chunk: int = 65536):
+    """Yield an upstream response body, closing it when the client goes away."""
+    try:
+        yield from response.iter_content(chunk_size=chunk)
+    finally:
+        response.close()
 
 
 @app.get("/view/{document_id}", response_class=HTMLResponse)
@@ -477,14 +512,71 @@ def view_doc(request: Request, document_id: int, partial: int = 0, version: int 
         stored = v["stored_path"]
         row = dict(row) | {"stored_path": stored, "filename": v["filename"]}
     path = PROJECT_ROOT / stored if stored else None
-    captured = row["status"] == "captured" and path is not None and path.exists()
-    view = build_preview(path, row["filename"]) if captured \
-        else {"kind": preview_kind(row["filename"]), "sheets": [], "text": "",
-              "error": "", "members": []}
+    kind = preview_kind(row["filename"])
+    blank = {"kind": kind, "sheets": [], "text": "", "error": "", "members": []}
+    local = path is not None and path.exists()
+    captured = row["status"] == "captured" and (local or _in_objstore(stored))
+    if not captured:
+        view = blank
+    elif local:
+        view = build_preview(path, row["filename"])
+    else:
+        # The local copy has been migrated away. A PDF or an image needs no
+        # server-side parsing at all — the browser fetches it from /doc, which
+        # falls back to the object store — so only the kinds this process must
+        # actually read are pulled back, and those are the small ones: a BoQ is
+        # a few hundred KB against a 39 MB drawing set.
+        view = _preview_from_objstore(stored, row["filename"]) if kind in (
+            "sheet", "text", "bundle") else blank
     ctx = {"doc": dict(row), "view": view, "captured": captured,
            "version": version or None}
     return templates.TemplateResponse(
         request, "_docview.html" if partial else "viewer.html", ctx)
+
+
+def _in_objstore(stored_path: str | None) -> bool:
+    """Whether the object store holds this document.
+
+    Cached per path for the process lifetime: /view and /doc ask about the same
+    document within milliseconds of each other, and a document does not stop
+    existing in the bucket.
+    """
+    if not stored_path or not objstore.configured():
+        return False
+    hit = _OBJ_PRESENT.get(stored_path)
+    if hit is None:
+        hit = objstore.head(stored_path) is not None
+        _OBJ_PRESENT[stored_path] = hit
+    return hit
+
+
+def _preview_from_objstore(stored_path: str, filename: str) -> dict:
+    """Build a preview for a document that now lives only in the bucket.
+
+    Written to a temporary file rather than handed round as bytes because every
+    reader in docview takes a path, and they are the tested code. The file is
+    small by construction — see the caller — and is removed immediately, which
+    matters on the filesystem that ran out of space and caused this migration.
+    """
+    import tempfile
+
+    blank = {"kind": preview_kind(filename), "sheets": [], "text": "",
+             "error": "", "members": []}
+    resp = objstore.open_stream(stored_path)
+    if resp is None:
+        return blank
+    try:
+        suffix = Path(filename).suffix
+        with tempfile.NamedTemporaryFile(suffix=suffix) as tmp:
+            for chunk in resp.iter_content(chunk_size=65536):
+                tmp.write(chunk)
+            tmp.flush()
+            return build_preview(Path(tmp.name), filename)
+    except OSError as exc:
+        log.warning("preview from object store failed for %s: %s", stored_path, exc)
+        return blank
+    finally:
+        resp.close()
 
 
 @app.get("/sw.js", include_in_schema=False)

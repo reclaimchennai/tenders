@@ -1,0 +1,126 @@
+"""Reading documents back from the object store, and reclaiming local disk.
+
+The archive outgrew its filesystem: 279,311 captured documents are 142.5 GiB,
+the lifecycle backfill projects ~203 GB more, and the host hit 100% with 799 MB
+free while the scrapers were still writing. Documents move to R2, and these are
+the two paths that make that safe — serving a document whose local copy is
+gone, and deleting a local copy only once its bytes are provably elsewhere.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+
+import pytest
+
+from tenders import objstore
+from tenders.db import init_db
+
+
+def test_the_object_key_drops_the_local_data_prefix():
+    """The uploader and the reader must agree exactly; a mismatch is invisible
+    until a document 404s."""
+    assert objstore.object_key("data/docs/2026_X_1/a.pdf") == "docs/2026_X_1/a.pdf"
+    assert objstore.object_key("/data/docs/2026_X_1/a.pdf") == "docs/2026_X_1/a.pdf"
+    # Already a key: left alone rather than mangled.
+    assert objstore.object_key("docs/2026_X_1/a.pdf") == "docs/2026_X_1/a.pdf"
+    assert objstore.object_key("") == ""
+
+
+def test_signing_encodes_each_path_segment_but_not_the_separators():
+    """A key with a space in it — "BOQ Comparative Chart.xlsx", of which this
+    archive holds thousands — signs wrong and 403s if the whole path is quoted
+    as one string."""
+    cfg = {"endpoint": "https://acct.r2.cloudflarestorage.com", "key": "AK",
+           "secret": "SK", "region": "auto"}
+    url, headers = objstore._sign(cfg, "GET", "docs/T/BOQ Comparative Chart.xlsx")
+    assert url.endswith("/tenders/docs/T/BOQ%20Comparative%20Chart.xlsx")
+    assert "/docs/T/" in url, "separators must stay separators"
+    assert headers["Authorization"].startswith("AWS4-HMAC-SHA256 Credential=AK/")
+    assert "SignedHeaders=host;x-amz-content-sha256;x-amz-date" in headers["Authorization"]
+
+
+def test_an_unconfigured_box_is_not_an_error(monkeypatch):
+    """Every document local is a valid state. Object storage being absent must
+    never break a path that can still answer from disk."""
+    monkeypatch.setattr(objstore, "_conf", {})
+    assert objstore.configured() is False
+    assert objstore.open_stream("data/docs/x/y.pdf") is None
+    assert objstore.head("data/docs/x/y.pdf") is None
+
+
+# ---------------------------------------------------------------------------
+# Reclaiming
+# ---------------------------------------------------------------------------
+
+@pytest.fixture()
+def archive(tmp_path, monkeypatch):
+    """A tiny archive: one document, on disk, recorded in the database."""
+    from tenders.config import Config
+
+    root = tmp_path
+    (root / "data" / "docs" / "T").mkdir(parents=True)
+    doc = root / "data" / "docs" / "T" / "a.pdf"
+    doc.write_bytes(b"%PDF-1.4 hello")
+    db = root / "data" / "t.db"
+    init_db(db)
+    c = sqlite3.connect(db)
+    c.execute("INSERT INTO documents (tender_id, filename, section, status,"
+              " source, stored_path, byte_size, downloaded_at, first_seen_at)"
+              " VALUES ('T','a.pdf','N','captured','scraped',"
+              " 'data/docs/T/a.pdf', ?, '2026-01-01T00:00:00+00:00',"
+              " '2026-01-01T00:00:00+00:00')", (doc.stat().st_size,))
+    c.commit(); c.close()
+    cfg = Config(raw={"site": {}, "scrape": {}, "forward": {}, "ocr": {}, "web": {},
+                      "paths": {"db": str(db), "docs": str(root / "data" / "docs"),
+                                "html": str(root / "html"),
+                                "captcha": str(root / "cap")}})
+    monkeypatch.setattr("tenders.config.load_config", lambda *a, **k: cfg)
+    monkeypatch.setattr(objstore, "configured", lambda: True)
+    return {"root": root, "db": db, "doc": doc}
+
+
+def test_a_document_the_bucket_does_not_have_is_never_deleted(archive, monkeypatch):
+    """The property that matters most. A document this archive cannot re-fetch
+    is one the portal has usually already deleted."""
+    monkeypatch.setattr(objstore, "head", lambda p, **k: None)
+    stats = objstore.reclaim(archive["db"], dry_run=False)
+    assert stats["removed"] == 0
+    assert stats["missing_remote"] == 1
+    assert archive["doc"].exists(), "the only copy must survive"
+
+
+def test_a_size_disagreement_is_never_deleted(archive, monkeypatch):
+    """A truncated upload is exactly what a size check is for."""
+    monkeypatch.setattr(objstore, "head", lambda p, **k: {"size": 3, "etag": "x"})
+    stats = objstore.reclaim(archive["db"], dry_run=False)
+    assert stats["removed"] == 0 and stats["size_mismatch"] == 1
+    assert archive["doc"].exists()
+
+
+def test_a_verified_document_is_removed_and_the_space_counted(archive, monkeypatch):
+    size = archive["doc"].stat().st_size
+    monkeypatch.setattr(objstore, "head",
+                        lambda p, **k: {"size": size, "etag": "x"})
+    stats = objstore.reclaim(archive["db"], dry_run=False)
+    assert stats["removed"] == 1
+    assert stats["freed_bytes"] == size
+    assert not archive["doc"].exists()
+
+
+def test_dry_run_is_the_default_and_deletes_nothing(archive, monkeypatch):
+    """Freeing disk is never urgent enough to justify deleting by accident."""
+    size = archive["doc"].stat().st_size
+    monkeypatch.setattr(objstore, "head",
+                        lambda p, **k: {"size": size, "etag": "x"})
+    stats = objstore.reclaim(archive["db"])
+    assert stats["dry_run"] is True
+    assert stats["removed"] == 1, "it still reports what it would free"
+    assert archive["doc"].exists(), "but nothing is actually removed"
+
+
+def test_reclaim_is_a_no_op_without_an_object_store(archive, monkeypatch):
+    monkeypatch.setattr(objstore, "configured", lambda: False)
+    stats = objstore.reclaim(archive["db"], dry_run=False)
+    assert stats["removed"] == 0 and stats["examined"] == 0
+    assert archive["doc"].exists()

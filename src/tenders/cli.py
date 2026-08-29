@@ -161,6 +161,10 @@ def stage_summary_cmd() -> None:
                         "pool's rate is roughly workers/interval per second")
     p.add_argument("--jitter", type=float, default=0.5,
                    help="random extra delay added to --interval")
+    p.add_argument("--no-yield", action="store_true",
+                   help="do not pause when the public site is slow; for a "
+                        "catch-up run where the owner has accepted a degraded "
+                        "site until the backlog is cleared")
     args = p.parse_args()
     setup_logging(logging.DEBUG if args.verbose else logging.INFO)
     from .stage_summary import run_stage_sweep, run_stage_sweep_parallel
@@ -170,12 +174,30 @@ def stage_summary_cmd() -> None:
             args.db, limit=args.limit, workers=args.workers,
             interval=args.interval, jitter=args.jitter,
             resweep=args.resweep, documents=not args.no_documents,
+            yield_to_site=not args.no_yield,
             progress=print), indent=2))
         return
     print(json.dumps(run_stage_sweep(
         args.db, limit=args.limit, tender_id=args.tender_id,
         resweep=args.resweep, documents=not args.no_documents,
         progress=print), indent=2))
+
+
+def reclaim_cmd() -> None:
+    p = _common_parser("Delete local document copies that are verified present "
+                       "in the object store")
+    p.add_argument("--limit", type=int, default=0)
+    p.add_argument("--min-age-days", type=int, default=0,
+                   help="only consider documents captured at least this long ago")
+    p.add_argument("--apply", action="store_true",
+                   help="actually delete; without this it only reports")
+    args = p.parse_args()
+    setup_logging(logging.DEBUG if args.verbose else logging.INFO)
+    from .objstore import reclaim
+
+    print(json.dumps(reclaim(args.db, limit=args.limit,
+                             min_age_days=args.min_age_days,
+                             dry_run=not args.apply, progress=print), indent=2))
 
 
 def cancelled_cmd() -> None:
