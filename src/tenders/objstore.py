@@ -257,7 +257,11 @@ def reclaim(db_path=None, *, limit: int = 0, min_age_days: int = 0,
                " WHERE status='captured' AND stored_path IS NOT NULL")
         if min_age_days:
             sql += (f" AND downloaded_at < datetime('now','-{int(min_age_days)} days')")
-        sql += " ORDER BY id"
+        # By stored_path, matching the order the uploader walks the tree.
+        # The migration is alphabetical, so verified files are contiguous at
+        # the front; examining by id spends a HEAD request per not-yet-
+        # uploaded document and frees nothing for hours.
+        sql += " ORDER BY stored_path"
         if limit:
             sql += f" LIMIT {int(limit)}"
         for row in conn.execute(sql).fetchall():
