@@ -25,6 +25,7 @@ health the readers are not getting.
 from __future__ import annotations
 
 import logging
+import pathlib
 import time
 import urllib.error
 import urllib.request
@@ -56,6 +57,55 @@ def probe(url: str = HEALTH_URL, timeout: float = 10.0) -> float | None:
     except (urllib.error.URLError, OSError, ValueError):
         return None
     return time.monotonic() - started
+
+
+# WAL growth ceiling. On 2026-08-29 a full-throttle backfill wrote faster than
+# SQLite's nightly checkpoint could drain, growing the WAL to 13.6 GB against a
+# 2.9 GB database and taking the disk from comfortable to 799 MB free in under
+# an hour — the same failure mode as the 44 GB WAL that caused the 2026-08-15
+# outage. tenders-dbmaint only checkpoints once a day at 04:30, which is fine
+# at normal write rates and was nowhere near fine at backfill rates.
+#
+# Rather than trust a nightly timer to keep pace with however fast a backfill
+# happens to be running, the backfill checks its own WAL and truncates it
+# itself, at the same cadence it already checks site health.
+WAL_CEILING_MB = 500.0
+
+
+def checkpoint_if_large(db_path, *, ceiling_mb: float = WAL_CEILING_MB,
+                        progress=None) -> bool:
+    """Truncate the WAL if it has grown past ``ceiling_mb``. Never raises.
+
+    TRUNCATE requires no other connection to be mid-transaction; if one is, it
+    checkpoints what it can and leaves the rest for next time rather than
+    blocking the caller. That is what "never raises" is protecting: a
+    checkpoint failing must not be the reason a backfill stops.
+    """
+    import sqlite3
+
+    _p = progress or (lambda m: log.info("%s", m))
+    wal = pathlib.Path(str(db_path) + "-wal")
+    try:
+        size_mb = wal.stat().st_size / 2**20
+    except OSError:
+        return False
+    if size_mb < ceiling_mb:
+        return False
+    try:
+        conn = sqlite3.connect(str(db_path), timeout=30)
+        conn.execute("PRAGMA busy_timeout = 30000")
+        result = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        conn.close()
+    except sqlite3.Error as exc:
+        _p(f"  WAL checkpoint failed (will retry next pass): {exc}")
+        return False
+    busy, checkpointed, total = result
+    if busy:
+        _p(f"  WAL was {size_mb:.0f} MB; checkpointed {checkpointed}/{total} "
+           f"pages, a writer was mid-transaction so it could not fully truncate")
+    else:
+        _p(f"  WAL was {size_mb:.0f} MB; checkpointed and truncated")
+    return True
 
 
 def wait_until_healthy(*, slow_s: float = SLOW_S, backoff_s: float = BACKOFF_S,

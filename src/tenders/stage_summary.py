@@ -869,7 +869,7 @@ def run_stage_sweep_parallel(db_path=None, *, limit: int = 5000, workers: int = 
     from .db import init_db
     from .http_client import HttpClient
     from .index_fts import open_writer
-    from .site_guard import wait_until_healthy
+    from .site_guard import checkpoint_if_large, wait_until_healthy
     from .util import now_iso
 
     _p = progress or (lambda m: log.info("%s", m))
@@ -967,6 +967,7 @@ def run_stage_sweep_parallel(db_path=None, *, limit: int = 5000, workers: int = 
                 # finds the site down does not come back.
                 if yield_to_site:
                     wait_until_healthy(progress=_p)
+                checkpoint_if_large(db_path, progress=_p)
     except KeyboardInterrupt:
         _p("interrupted; finishing the tender in hand")
     finally:
