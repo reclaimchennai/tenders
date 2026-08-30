@@ -403,13 +403,24 @@ def run_status_parallel(db_path=None, *, statuses: list[str] | None = None,
 
     lock = threading.Lock()
     summary = {"windows": 0, "rows": 0, "new": 0, "skipped": 0,
-               "incomplete": [], "errors": 0}
+               "incomplete": [], "errors": 0, "aborted": False}
+    stop = threading.Event()
 
     def walk() -> None:
+        from .site_guard import disk_ok
+
         conn = open_writer(db_path)
         client = HttpClient(cfg, min_interval=interval, jitter=jitter)
         try:
-            while True:
+            while not stop.is_set():
+                if not disk_ok():
+                    with lock:
+                        if not summary["aborted"]:
+                            summary["aborted"] = True
+                            _p("  disk below the safety floor; stopping the"
+                               " backfill cleanly (resume when space frees up)")
+                    stop.set()
+                    return
                 try:
                     status, from_date, to_date = jobs.get_nowait()
                 except queue.Empty:

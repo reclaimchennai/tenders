@@ -72,6 +72,28 @@ def probe(url: str = HEALTH_URL, timeout: float = 10.0) -> float | None:
 WAL_CEILING_MB = 500.0
 
 
+# 2026-08-29: ENOSPC crashed the stage sweep on every single tender once the
+# disk hit zero, tripped systemd's restart-storm limit within four minutes, and
+# left the unit dead (not paused, not retrying — dead) for twelve hours until a
+# human restarted it by hand. wait_until_healthy and checkpoint_if_large guard
+# against the write pressure that leads to a full disk; this guards against the
+# disk actually being full, which is a different failure and needs its own
+# check — a slow site or a large WAL do not necessarily mean no space is left,
+# and no space left crashes every writer regardless of how healthy the site is.
+MIN_FREE_MB = 500.0
+
+
+def disk_ok(path=".", *, min_free_mb: float = MIN_FREE_MB) -> bool:
+    """False if the filesystem holding ``path`` is below the free-space floor."""
+    import shutil
+
+    try:
+        free = shutil.disk_usage(path).free
+    except OSError:
+        return True  # cannot check -> do not block a sweep on that basis
+    return free / 2**20 >= min_free_mb
+
+
 def checkpoint_if_large(db_path, *, ceiling_mb: float = WAL_CEILING_MB,
                         progress=None) -> bool:
     """Truncate the WAL if it has grown past ``ceiling_mb``. Never raises.

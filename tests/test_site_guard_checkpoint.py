@@ -70,3 +70,32 @@ def test_reports_what_it_did(tmp_path):
     finally:
         conn.close()
     assert any("checkpoint" in m.lower() for m in msgs), msgs
+
+
+# ---------------------------------------------------------------------------
+# disk_ok — the guard checkpoint_if_large and wait_until_healthy do not cover
+#
+# On 2026-08-29 ENOSPC crashed the stage sweep on every single tender once the
+# disk hit zero, tripped systemd's restart-storm limit within four minutes, and
+# left the unit dead for twelve hours until a human restarted it by hand. A
+# slow site or a large WAL do not necessarily mean the disk is full; a full
+# disk needs its own check.
+# ---------------------------------------------------------------------------
+
+def test_disk_ok_true_with_room_to_spare(tmp_path):
+    from tenders.site_guard import disk_ok
+
+    assert disk_ok(tmp_path, min_free_mb=0.001) is True
+
+
+def test_disk_ok_false_below_the_floor(tmp_path):
+    from tenders.site_guard import disk_ok
+
+    # No real filesystem is this full; ask for far more than exists instead.
+    assert disk_ok(tmp_path, min_free_mb=10**12) is False
+
+
+def test_disk_ok_does_not_raise_on_an_unreadable_path():
+    from tenders.site_guard import disk_ok
+
+    assert disk_ok("/no/such/path/at/all") is True
