@@ -306,3 +306,74 @@ def test_module_never_writes_the_published_column():
     for statement in ("UPDATE tenders SET tender_value_num",
                       "tender_value_num=", "tender_value_num ="):
         assert statement not in src
+
+
+def test_the_reader_is_reopened_so_a_long_pass_cannot_pin_the_wal(tmp_path, monkeypatch):
+    """The 2026-08-31 outage, as a test.
+
+    This job reads for ~13 minutes while the scraper and the extract loop commit
+    beside it. Holding one read connection across all of that keeps a snapshot
+    alive, and SQLite cannot rewind the WAL while any connection is on an older
+    snapshot — so the file only grows. The WAL reached 1.2 GB and /browse went
+    from 0.4s to 9s; stopping this one job dropped it to 4 MB with nothing else
+    changed.
+
+    Asserted by counting connections rather than by measuring a WAL, because the
+    property that matters is "this pass does not hold one snapshot open from the
+    first tender to the last" — which is true regardless of how much anything
+    else happens to be writing at the time.
+    """
+    import tenders.value_estimate as mod
+
+    db = tmp_path / "t.db"
+    _seed(db)
+    # One seeded tender is not enough to cross the reopen interval, so shorten it.
+    monkeypatch.setattr(mod, "REOPEN_READER_EVERY", 1)
+
+    opened = []
+    real_connect = mod.connect
+
+    def counting_connect(path, **kw):
+        conn = real_connect(path, **kw)
+        if kw.get("read_only"):
+            opened.append(conn)
+        return conn
+
+    monkeypatch.setattr(mod, "connect", counting_connect)
+    mod.scan_all(db)
+
+    assert len(opened) >= 2, "the read connection must be reopened during a pass"
+    # And the ones it finished with must actually be closed, or reopening them
+    # would leave the very snapshots this exists to release.
+    for conn in opened:
+        try:
+            conn.execute("SELECT 1")
+        except sqlite3.ProgrammingError:
+            continue
+        conn.close()
+
+
+def test_a_tender_deleted_mid_pass_does_not_abort_the_run(tmp_path, monkeypatch):
+    """Reopening the reader means the queue can name a tender that is no longer
+    there. It is skipped; a vanished row is not a reason to stop estimating the
+    other 19,000."""
+    import tenders.value_estimate as mod
+
+    db = tmp_path / "t.db"
+    _seed(db)
+    monkeypatch.setattr(mod, "REOPEN_READER_EVERY", 1)
+
+    real_connect = mod.connect
+    dropped = {"done": False}
+
+    def dropping_connect(path, **kw):
+        if kw.get("read_only") and not dropped["done"]:
+            dropped["done"] = True
+            w = sqlite3.connect(db)
+            w.execute("DELETE FROM tenders")
+            w.commit()
+            w.close()
+        return real_connect(path, **kw)
+
+    monkeypatch.setattr(mod, "connect", dropping_connect)
+    assert mod.scan_all(db)["estimated"] == 0

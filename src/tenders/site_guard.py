@@ -121,10 +121,18 @@ def checkpoint_if_large(db_path, *, ceiling_mb: float = WAL_CEILING_MB,
     except sqlite3.Error as exc:
         _p(f"  WAL checkpoint failed (will retry next pass): {exc}")
         return False
-    busy, checkpointed, total = result
+    # (busy, total_frames_in_wal, frames_checkpointed) — that is the order
+    # SQLite documents, and the two trailing values were previously read the
+    # other way round. It logged "checkpointed 57432/57432" during the
+    # 2026-08-31 incident, which read as "everything is fine, it just could not
+    # truncate" — in fact both numbers being equal was the tell that the frames
+    # were all written back and something was holding the file open anyway.
+    # Naming them correctly is what makes the difference visible next time.
+    busy, wal_frames, checkpointed = result
     if busy:
-        _p(f"  WAL was {size_mb:.0f} MB; checkpointed {checkpointed}/{total} "
-           f"pages, a writer was mid-transaction so it could not fully truncate")
+        _p(f"  WAL was {size_mb:.0f} MB; wrote back {checkpointed}/{wal_frames} "
+           f"frames but could not truncate — another connection is still on an "
+           f"older snapshot, so the file cannot be reused yet")
     else:
         _p(f"  WAL was {size_mb:.0f} MB; checkpointed and truncated")
     return True

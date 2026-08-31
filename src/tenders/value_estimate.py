@@ -105,6 +105,7 @@ import re
 from .config import load_config
 from .db import connect, init_db
 from .index_fts import begin_immediate, commit, open_writer
+from .site_guard import checkpoint_if_large
 from .util import now_iso, parse_money
 
 log = logging.getLogger("value_estimate")
@@ -373,6 +374,30 @@ BATCH = 200
 # nothing to write, so it costs no lock at all on the long barren stretches.
 COMMIT_EVERY_EXAMINED = 1000
 
+# How often the read connection is closed and reopened.
+#
+# This is not a tuning knob, it is the fix for an outage this module caused on
+# 2026-08-31. In WAL mode a checkpoint can copy frames back into the database
+# while readers are active, but it can only *reset* the WAL — rewind it and
+# reuse the file from the start — when no connection is still on an older
+# snapshot. A connection held open across a long batch keeps one alive, so the
+# WAL can never rewind and simply grows.
+#
+# This job reads for ~13 minutes while the scraper and the extract loop commit
+# continuously beside it, and that is exactly what happened: the WAL reached
+# 1.2 GB, every checkpoint reported all 57,432 frames written back but "a
+# writer was mid-transaction so it could not fully truncate", and /browse went
+# from 0.4s to 9s. Stopping this one job dropped the WAL to 4 MB on its own,
+# with nothing else changed — the frames had always been checkpointed, this
+# connection was the only reason the space could not be reused.
+#
+# Reopening bounds how long any snapshot this job holds can outlive a
+# checkpoint. It is safe precisely because the work is per-tender and
+# order-independent: each tender is read, decided and written on its own, so a
+# reader that sees a slightly newer database halfway through a pass changes
+# nothing about the tender in front of it.
+REOPEN_READER_EVERY = 500
+
 
 def scan_all(db_path=None, *, limit: int = 0, refresh: bool = False) -> dict:
     """Estimate a value for every detailed tender the portal left blank.
@@ -400,12 +425,30 @@ def scan_all(db_path=None, *, limit: int = 0, refresh: bool = False) -> dict:
         sql += " ORDER BY tender_id"
         if limit:
             sql += f" LIMIT {int(limit)}"
-        rows = reader.execute(sql).fetchall()
-        log.info("value estimate: %d tender(s) queued", len(rows))
+        # Only the identifiers are carried across the pass. The original held
+        # every queued row — 19,000 of them, each with raw_json — for the whole
+        # run, which is both the memory cost and, more importantly, a reason to
+        # keep one connection alive from the first read to the last.
+        queued = [r["tender_id"] for r in reader.execute(sql).fetchall()]
+        log.info("value estimate: %d tender(s) queued", len(queued))
 
         pending: list[tuple] = []
-        for row in rows:
+        for tender_id in queued:
             examined += 1
+            if examined % REOPEN_READER_EVERY == 0:
+                # Flush before dropping the snapshot so the pending writes and
+                # the reads that justified them belong to the same view of the
+                # database, then let the WAL rewind — see REOPEN_READER_EVERY.
+                _flush(writer, pending)
+                reader.close()
+                reader = connect(db_path, read_only=True)
+                checkpoint_if_large(db_path, progress=log.info)
+            row = reader.execute(
+                "SELECT tender_id, title, work_description, emd_raw, raw_json,"
+                " tender_value_num, value_estimated_num FROM tenders"
+                " WHERE tender_id=?", (tender_id,)).fetchone()
+            if row is None:
+                continue
             # Sections are filtered in SQL, not in estimate(), because the
             # rejected ones are the bulky ones: 9,636 of these tenders have an
             # Award of Contract document and nothing else, and pulling those
