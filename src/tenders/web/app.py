@@ -381,6 +381,64 @@ def _corrigenda(tender: dict) -> list[dict]:
             for e in entries if isinstance(e, dict) and (e.get("type") or e.get("title"))]
 
 
+# A corrigendum type mapped to the document it plausibly amends. Only entries
+# where the portal's own naming makes the link unambiguous.
+_CORRIGENDUM_DOC_HINTS = {
+    "boq": ("boq",),
+    "pre bid": ("prebid", "pre_bid", "pre-bid"),
+    "prebid": ("prebid", "pre_bid", "pre-bid"),
+}
+
+
+def _link_corrigenda(corrigenda: list[dict], docs: list[dict]) -> None:
+    """Attach ``doc_id`` to each corrigendum whose document we can identify.
+
+    The portal does not say which document a corrigendum produced — the
+    amendment list carries a title and a type and nothing else. Across the
+    whole archive there is no corrigendum document *section* at all, and 132
+    filenames out of more than 650,000 contain "corrig". So most amendments
+    genuinely have no document to point at, and the honest result is a card
+    that simply is not a link.
+
+    Two signals are trusted, both of them the department's own naming rather
+    than our inference:
+
+      * a filename that says "corrigendum", matched in order so the first
+        amendment takes the first such document;
+      * a type the portal also uses as a filename convention — a BOQ
+        corrigendum against BOQ_*.xls, a pre-bid one against the pre-bid
+        papers.
+
+    Anything less certain is left unlinked. A card that scrolls the reader to
+    the wrong document is worse than one that does not move: this archive is
+    read by people who quote it.
+    """
+    named = [d for d in docs if "corrig" in (d.get("filename") or "").lower()]
+    used: set[int] = set()
+    for entry in corrigenda:
+        entry["doc_id"] = None
+        # 1. An explicitly named corrigendum document, in order.
+        for doc in named:
+            if doc["id"] not in used:
+                entry["doc_id"] = doc["id"]
+                used.add(doc["id"])
+                break
+        if entry["doc_id"] is not None:
+            continue
+        # 2. The type — or the title — as a filename convention. The type is
+        # the portal's own dropdown and is often just "Other" while the
+        # department's free-text title says exactly what was amended ("Pre Bid
+        # Queries Corrigendum"), so both are consulted.
+        kind = f"{entry.get('type') or ''} {entry.get('title') or ''}".strip().lower()
+        needles = next((v for k, v in _CORRIGENDUM_DOC_HINTS.items() if k in kind), ())
+        for doc in docs:
+            name = (doc.get("filename") or "").lower()
+            if doc["id"] not in used and any(n in name for n in needles):
+                entry["doc_id"] = doc["id"]
+                used.add(doc["id"])
+                break
+
+
 @app.get("/tender/{tender_id}", response_class=HTMLResponse)
 def tender_detail(request: Request, tender_id: str):
     conn = _reader()
@@ -412,11 +470,13 @@ def tender_detail(request: Request, tender_id: str):
     # portal should stop or start carrying the mark on its next page load, not
     # wait for a backfill.
     limited_kind = limited_tender(tender.get("tender_type"))
+    corrigenda = _corrigenda(tender)
+    _link_corrigenda(corrigenda, docs)
     return templates.TemplateResponse(
         request, "tender.html",
         {"t": tender, "docs": docs, "flag_hours": flag_hours,
          "limited_kind": limited_kind,
-         "corrigenda": _corrigenda(tender), "award": award_panel(tender, docs),
+         "corrigenda": corrigenda, "award": award_panel(tender, docs),
          "bids": _bids(conn, tender_id), "stages": _stages(tender),
          # Computed here and not in the template: it reads raw_json, which this
          # handler has already parsed, and no list page may ever import it.

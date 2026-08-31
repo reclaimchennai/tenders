@@ -295,3 +295,33 @@ def test_publication_sorts_above_a_later_bid_opening():
     labels = [r["label"] for r in critical_dates(t, NOW)]
     assert labels[0] == "Published", labels
     assert labels.index("Bid submission") < labels.index("Bid opening"), labels
+
+
+def test_exactly_one_stage_is_marked_current():
+    """The page pulses this marker. Two would say the tender is in two places
+    at once, which is the confusion the highlight exists to remove."""
+    got = critical_dates({"raw": DETAIL}, NOW)
+    assert sum(1 for r in got if r["current"]) == 1
+
+
+def test_the_current_stage_is_the_next_thing_due():
+    got = critical_dates({"raw": DETAIL}, NOW)
+    current = next(r for r in got if r["current"])
+    assert current["done"] is False
+    # Everything above it has already happened.
+    for row in got[:got.index(current)]:
+        assert row["done"] is True, row["label"]
+
+
+def test_a_finished_tender_has_no_current_stage():
+    """"This is where it is now" is a claim about something still in motion.
+    An awarded tender is not waiting for anything."""
+    import json as _json
+    t = {"raw": DETAIL,
+         "stage_summary_json": _json.dumps({"stages": {
+             "technical_evaluation": {"Updated On": "x"},
+             "finance_evaluation": {"Updated on": "y"},
+             "aoc": {"Contract Date": "01-Sep-2025"}}})}
+    past = datetime(2027, 1, 1, tzinfo=NOW.tzinfo)
+    got = critical_dates(t, past)
+    assert not any(r["current"] for r in got)

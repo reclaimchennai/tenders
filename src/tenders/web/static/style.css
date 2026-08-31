@@ -1121,6 +1121,59 @@ html.dv-open{overflow:hidden}
 .stage-kv td{padding:5px 0}
 @media(max-width:680px){.stage-kv th{width:auto}}
 
+/* The stage the tender is at right now. One marker, slowly breathing — a
+   reader scanning a timeline of eight rows should not have to compare dates to
+   work out where the thing currently stands.
+
+   Slow and low-contrast on purpose: this sits on a page people read for
+   minutes at a time, and a fast or bright pulse becomes an irritation rather
+   than a signal. The ring is drawn with box-shadow so it costs no extra
+   element and cannot disturb the timeline's grid. */
+@keyframes cd-breathe{
+  0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--accent) 42%,transparent)}
+  50%    {box-shadow:0 0 0 6px color-mix(in srgb,var(--accent) 0%,transparent)}
+}
+.cd-item.cd-current .cd-mark{
+  color:var(--accent);
+  background:color-mix(in srgb,var(--accent) 15%,transparent);
+  animation:cd-breathe 2.4s ease-in-out infinite}
+.cd-item.cd-current .cd-label{font-weight:700;color:var(--text)}
+/* Respect a reader who has asked the OS for less motion: keep the colour and
+   the ring, drop the movement. */
+@media(prefers-reduced-motion:reduce){
+  .cd-item.cd-current .cd-mark{animation:none;
+    box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 30%,transparent)}
+}
+
+/* An amendment that knows which document it produced. Not every one does —
+   the portal records a corrigendum as a title and a type with no document
+   reference — so this styling only ever applies to the cards that were
+   confidently matched, and the rest stay exactly as they were. */
+.corrig-linked{padding:0}
+.corrig-jump{display:flex;align-items:center;gap:10px;width:100%;
+  padding:11px 14px;color:inherit;text-decoration:none;border-radius:inherit}
+.corrig-jump:hover{background:var(--hover)}
+.corrig-jump:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.corrig-go{margin-left:auto;color:var(--faint);flex:none}
+.corrig-jump:hover .corrig-go{color:var(--accent)}
+
+/* The row an amendment just jumped to. Three short blips and done: enough to
+   catch the eye on arrival, over quickly enough that it does not sit flashing
+   under someone trying to read the filename. Driven by :target, so it costs no
+   JavaScript and survives the browser's own back/forward. */
+@keyframes doc-blip{
+  0%,100%{background:transparent}
+  50%    {background:color-mix(in srgb,var(--accent) 22%,transparent)}
+}
+.docs tbody tr[id]:target{animation:doc-blip .75s ease-in-out 3}
+.docs tbody tr[id]:target td{position:relative}
+/* Clear of the sticky header when the browser scrolls to it. */
+.docs tbody tr[id]{scroll-margin-top:84px}
+@media(prefers-reduced-motion:reduce){
+  .docs tbody tr[id]:target{animation:none;
+    background:color-mix(in srgb,var(--accent) 16%,transparent)}
+}
+
 /* Bundle contents. Same table furniture as the spreadsheet preview so a zip
    and a BoQ look like one viewer, not two. */
 .dv-bundle{padding:14px 16px}

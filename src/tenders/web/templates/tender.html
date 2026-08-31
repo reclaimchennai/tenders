@@ -126,7 +126,7 @@
          understands without being told that the tender is not finished, which
          is what the standing caveat under "Bid opening" used to try to say in
          a sentence nobody opened. #}
-      <li class="cd-item{{ ' cd-minor' if d.minor }}{{ ' cd-done' if d.done }}{{ ' cd-pending' if d.pending }}">
+      <li class="cd-item{{ ' cd-minor' if d.minor }}{{ ' cd-done' if d.done }}{{ ' cd-pending' if d.pending }}{{ ' cd-current' if d.current }}">
         <span class="cd-mark" aria-hidden="true">{{ icon(mark) }}</span>
         {# Past tense once the date has gone by. "Bid submission ends" on a
            tender that closed eight months ago describes a deadline the reader
@@ -239,10 +239,16 @@
   <h2>Amendments <span class="count">{{ corrigenda|length }} corrigend{{ 'um' if corrigenda|length == 1 else 'a' }} issued by the department</span></h2>
   <ol class="corrig">
     {% for c in corrigenda %}
-    <li>
+    {# A link only when the document it amends was actually identified. The
+       portal does not record which document a corrigendum produced, so most
+       amendments have nothing to point at and stay plain cards — sending a
+       reader to the wrong document is worse than not moving at all. #}
+    <li{{ ' class=corrig-linked'|safe if c.doc_id }}>
+      {% if c.doc_id %}<a class="corrig-jump" href="#doc-{{ c.doc_id }}">{% endif %}
       <span class="corrig-n">{{ loop.index }}</span>
       {% if c.type %}<span class="corrig-type{{ ' corrig-cancel' if c.type == 'Cancellation of Tender' }}">{{ c.type }}</span>{% endif %}
       {% if c.title and c.title != c.type %}<span class="corrig-title">{{ c.title }}</span>{% endif %}
+      {% if c.doc_id %}<span class="corrig-go" aria-hidden="true">{{ icon('arrow') }}</span></a>{% endif %}
     </li>
     {% endfor %}
   </ol>
@@ -264,7 +270,9 @@
     <tbody>
     {% for d in docs %}
       {% set gone = d.status != 'captured' %}
-      <tr>
+      {# id lets an Amendments card link straight here; :target then flashes
+         the row so the reader can see which document it landed on. #}
+      <tr id="doc-{{ d.id }}">
         <td class="doc-name">
           <span class="doc-ft" aria-hidden="true">{{ file_icon(d.filename) }}</span>
           <span class="doc-fn">{{ d.filename }}</span>

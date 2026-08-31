@@ -384,4 +384,24 @@ def critical_dates(tender: dict, now: datetime | None = None) -> list[dict]:
     # of the story.
     rows.sort(key=lambda r: (r["_at"] is None, r["_at"] or ""))
     rows.extend(_lifecycle_steps(tender, rows))
+    _mark_current(rows)
     return rows
+
+
+def _mark_current(rows: list[dict]) -> None:
+    """Flag the one stage the tender is actually at, for the page to highlight.
+
+    The first row that has not happened yet — the next thing due. A tender
+    whose every step is done (awarded, or cancelled) has no current stage at
+    all rather than a highlight parked on the final row, because "this is where
+    it is now" is a claim about something still in motion.
+
+    Set on at most one row: two pulsing markers would say the tender is in two
+    places, which is exactly the confusion the highlight exists to remove.
+    """
+    for row in rows:
+        row["current"] = False
+    for row in rows:
+        if not row.get("done"):
+            row["current"] = True
+            return
