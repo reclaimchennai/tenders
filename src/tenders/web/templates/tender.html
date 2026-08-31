@@ -71,7 +71,7 @@
        this is a number the archive read off a PDF, not one the portal stated.
        See the value_estimated_num column comment in db.py. #}
     {% elif t.value_estimated_num %}<span class="badge b-derived"
-        title="The portal published no value for this tender. This figure was read from the department’s own tender notice — see “Where this figure comes from” below.">₹ {{ t.value_estimated_num|inr }} <span class="b-derived-tag">from notice</span></span>
+        title="The portal published no value for this tender. This figure was read from the department’s own tender notice — see “Estimated contract value” below.">{{ t.value_estimated_num|inr }} <span class="b-derived-tag">from notice</span></span>
     {% elif t.tender_type %}<span class="badge">{{ t.tender_type }}</span>{% endif %}
     {% if award and award.value %}<span class="badge b-award">Won {{ award.value }}</span>{% endif %}
     {% if t.closing_date %}<span class="badge">{{ closing_line(t.closing_date) }}</span>{% endif %}
@@ -115,7 +115,7 @@
   {% if t.value_estimated_num and not t.tender_value_num %}
   <div class="derived">
     <p class="derived-title">{{ icon('info') }} Estimated contract value —
-       ₹ {{ t.value_estimated_num|inr }} <span class="derived-exact">(₹{{ t.value_estimated_num|inr_exact }})</span></p>
+       {{ t.value_estimated_num|inr }} <span class="derived-exact">(₹{{ t.value_estimated_num|inr_exact }})</span></p>
     <p><b>The portal published no value for this tender.</b> This figure was not
        stated by the department on tntenders.gov.in — it was read by this archive
        from the tender notice the department itself uploaded, by matching the
