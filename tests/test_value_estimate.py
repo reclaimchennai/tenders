@@ -377,3 +377,51 @@ def test_a_tender_deleted_mid_pass_does_not_abort_the_run(tmp_path, monkeypatch)
 
     monkeypatch.setattr(mod, "connect", dropping_connect)
     assert mod.scan_all(db)["estimated"] == 0
+
+
+def test_a_tender_with_no_readable_notice_is_never_queued(tmp_path):
+    """The hourly job's cost is the queue, and its input is the extraction
+    backlog — so the queue must not be "every value-less tender" when most of
+    them are still waiting for their documents to be read.
+
+    The first scheduled pass examined 18,951 tenders, spent 42 minutes of CPU
+    at 99% and found nothing, because the notices it needed were still queued
+    behind 25,000 documents. Filtering in SQL is what makes hourly affordable.
+    """
+    from tenders.value_estimate import scan_all
+
+    db = tmp_path / "t.db"
+    _seed(db)
+    conn = sqlite3.connect(db)
+    # The document is captured, but its text has not been extracted yet — the
+    # state every freshly captured tender is in for hours.
+    conn.execute("DELETE FROM doc_text")
+    conn.commit()
+    conn.close()
+    assert scan_all(db) == {"examined": 0, "estimated": 0, "withdrawn": 0}
+
+
+def test_an_estimate_is_still_re_examined_after_its_document_is_gone(tmp_path):
+    """The filter above must not cost the withdrawal path.
+
+    A tender whose evidence has been removed has, by definition, no readable
+    notice — so a naive "only queue tenders with a readable notice" filter
+    would make it permanently unreachable and leave a derived figure standing
+    with nothing behind it. That is the exact failure redflags.check_and_flag
+    retracts for, so the estimate itself keeps the tender in the queue.
+    """
+    from tenders.value_estimate import scan_all
+
+    db = tmp_path / "t.db"
+    _seed(db)
+    assert scan_all(db)["estimated"] == 1
+    conn = sqlite3.connect(db)
+    conn.execute("DELETE FROM doc_text")
+    conn.commit()
+    conn.close()
+    assert scan_all(db, refresh=True) == {"examined": 1, "estimated": 0,
+                                          "withdrawn": 1}
+    conn = sqlite3.connect(db)
+    assert conn.execute(
+        "SELECT value_estimated_num FROM tenders").fetchone()[0] is None
+    conn.close()

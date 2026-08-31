@@ -417,9 +417,41 @@ def scan_all(db_path=None, *, limit: int = 0, refresh: bool = False) -> dict:
     writer = open_writer(db_path)
     examined = estimated = withdrawn = 0
     try:
+        # A tender with no readable notice cannot produce an estimate, and
+        # filtering that in SQL rather than discovering it per-tender is the
+        # difference between a job worth running hourly and one that is not.
+        #
+        # This runs on a timer because its input is the text-extraction
+        # backlog, so the overwhelming majority of the queue is the same
+        # tenders as last hour, still waiting for the same documents: the first
+        # scheduled pass examined 18,951 tenders, spent 42 minutes of CPU at
+        # 99%, and found nothing, because 25,000 documents were still queued
+        # for extraction ahead of them. Hourly is the right cadence; hourly at
+        # that cost is not, and it was competing for I/O with the extraction it
+        # is waiting on.
+        #
+        # A tender that already carries an estimate is queued regardless of
+        # what it has now — otherwise a tender whose documents were removed
+        # could never be re-examined, and scan_all's job of *withdrawing* an
+        # estimate whose evidence is gone would silently stop happening.
+        #
+        # Written as an uncorrelated IN, not as EXISTS, and the difference is
+        # 300 seconds against 3. As EXISTS the planner reads it per tender and
+        # picks idx_docs_status for the inner lookup — 'captured' is nearly
+        # every row, so each of the 19,000 tenders scanned essentially all
+        # 554,000 captured documents. An uncorrelated subquery is materialised
+        # once (EXPLAIN says LIST SUBQUERY, not CORRELATED SCALAR SUBQUERY),
+        # which is the whole difference. If this is ever edited back into a
+        # correlated form it will look identical and be unusably slow.
         sql = ("SELECT tender_id, title, work_description, emd_raw, raw_json,"
-               " tender_value_num, value_estimated_num FROM tenders"
-               " WHERE status='detailed' AND tender_value_num IS NULL")
+               " tender_value_num, value_estimated_num FROM tenders t"
+               " WHERE status='detailed' AND tender_value_num IS NULL"
+               "   AND (value_estimated_num IS NOT NULL OR t.tender_id IN ("
+               "     SELECT d.tender_id FROM documents d JOIN doc_text x"
+               "       ON x.document_id = d.id"
+               "     WHERE d.status='captured' AND x.char_count > 50"
+               f"      AND d.section IN ({','.join('?' * len(NOTICE_SECTIONS))})))")
+        params: tuple = NOTICE_SECTIONS
         if not refresh:
             sql += " AND value_estimated_num IS NULL"
         sql += " ORDER BY tender_id"
@@ -429,7 +461,7 @@ def scan_all(db_path=None, *, limit: int = 0, refresh: bool = False) -> dict:
         # every queued row — 19,000 of them, each with raw_json — for the whole
         # run, which is both the memory cost and, more importantly, a reason to
         # keep one connection alive from the first read to the last.
-        queued = [r["tender_id"] for r in reader.execute(sql).fetchall()]
+        queued = [r["tender_id"] for r in reader.execute(sql, params).fetchall()]
         log.info("value estimate: %d tender(s) queued", len(queued))
 
         pending: list[tuple] = []
@@ -443,6 +475,11 @@ def scan_all(db_path=None, *, limit: int = 0, refresh: bool = False) -> dict:
                 reader.close()
                 reader = connect(db_path, read_only=True)
                 checkpoint_if_large(db_path, progress=log.info)
+                # The pass is long and silent otherwise: the first scheduled
+                # run logged its queue size and then nothing for 42 minutes,
+                # which left no way to tell progress from a hang.
+                log.info("  %d/%d examined, %d estimated, %d withdrawn",
+                         examined, len(queued), estimated, withdrawn)
             row = reader.execute(
                 "SELECT tender_id, title, work_description, emd_raw, raw_json,"
                 " tender_value_num, value_estimated_num FROM tenders"
