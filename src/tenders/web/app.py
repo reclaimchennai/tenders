@@ -440,6 +440,27 @@ def _link_corrigenda(corrigenda: list[dict], docs: list[dict]) -> None:
                 break
 
 
+def _estimate_doc(tender: dict, docs: list[dict]) -> dict | None:
+    """The document a derived value was read from, for the reader to check.
+
+    ``value_estimated_source`` is stored as ``"<method>:<filename>"`` by
+    value_estimate.py. The filename is resolved against this tender's own
+    documents rather than trusted as a path: the estimate may predate a
+    re-capture that renamed or replaced the file, and a link to a document
+    that is no longer here would be worse than no link — this archive's whole
+    claim is that a reader can check the paperwork for themselves.
+    """
+    source = tender.get("value_estimated_source") or ""
+    if ":" not in source:
+        return None
+    filename = source.split(":", 1)[1]
+    return next((d for d in docs
+                 if d.get("filename") == filename and d.get("status") == "captured"),
+                None)
+
+
+
+
 @app.get("/tender/{tender_id}", response_class=HTMLResponse)
 def tender_detail(request: Request, tender_id: str):
     conn = _reader()
@@ -477,6 +498,11 @@ def tender_detail(request: Request, tender_id: str):
         request, "tender.html",
         {"t": tender, "docs": docs, "flag_hours": flag_hours,
          "limited_kind": limited_kind,
+         # A derived value is only publishable with the document it was read
+         # from — see the "derived" block in tender.html. None when the source
+         # document has since been removed, and the block then states the
+         # method without linking evidence it can no longer show.
+         "estimate_doc": _estimate_doc(tender, docs),
          "corrigenda": corrigenda, "award": award_panel(tender, docs),
          "bids": _bids(conn, tender_id), "stages": _stages(tender),
          # Computed here and not in the template: it reads raw_json, which this

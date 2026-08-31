@@ -1,0 +1,31 @@
+[Unit]
+Description=TN Tenders mirror — recover contract values the portal published as "NA"
+After=network.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/projects/tender
+# Reads each value-less tender's own notice and writes value_estimated_num.
+# It never writes tender_value_num — a figure this archive derived and a figure
+# the department published are different claims and the page shows them as
+# such. See src/tenders/value_estimate.py.
+#
+# No --limit: the pass is bounded by the backlog itself and skips tenders that
+# already carry an estimate, so a rerun after new documents land is cheap. A
+# full pass over 19,000 value-less tenders measures ~13 minutes.
+#
+# --refresh is deliberately NOT used here. Re-reading every estimate daily
+# would re-derive figures whose evidence has not changed, and scan_all
+# withdraws an estimate it can no longer justify — that is a correction worth
+# making deliberately, not a thing to run unattended against the whole corpus.
+ExecStart=%h/projects/tender/.venv/bin/tenders-value-estimate
+TimeoutStartSec=2h
+# Yields like every other batch unit here: this reads document text for tens of
+# thousands of tenders and must never be why live capture or a reader waits.
+Nice=10
+IOSchedulingClass=idle
+CPUSchedulingPolicy=batch
+MemoryMax=1G
+
+[Install]
+WantedBy=default.target

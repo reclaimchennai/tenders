@@ -64,6 +64,14 @@
     {# "Est." is not decoration: beside an award badge an unqualified ₹ figure
        reads as the amount paid, which is a different number entirely. #}
     {% if t.tender_value_raw and t.tender_value_raw not in ('NA','Nil') %}<span class="badge">{{ 'Est. ' if award }}₹ {{ t.tender_value_raw }}</span>
+    {# The portal published no value, but the department printed one in its own
+       notice and value_estimate.py recovered it. Deliberately a *different*
+       badge class, and the word "from notice" is part of the badge rather than
+       a tooltip: a reader who sees only the ₹ figure must still be able to tell
+       this is a number the archive read off a PDF, not one the portal stated.
+       See the value_estimated_num column comment in db.py. #}
+    {% elif t.value_estimated_num %}<span class="badge b-derived"
+        title="The portal published no value for this tender. This figure was read from the department’s own tender notice — see “Where this figure comes from” below.">₹ {{ t.value_estimated_num|inr }} <span class="b-derived-tag">from notice</span></span>
     {% elif t.tender_type %}<span class="badge">{{ t.tender_type }}</span>{% endif %}
     {% if award and award.value %}<span class="badge b-award">Won {{ award.value }}</span>{% endif %}
     {% if t.closing_date %}<span class="badge">{{ closing_line(t.closing_date) }}</span>{% endif %}
@@ -91,6 +99,36 @@
     <p>Only {{ "%.1f"|format(flag_hours) }} hours between publication and bid closing.
        No genuine bidder can prepare a submission in that time, which is a classic
        sign of a pre-arranged bid. <a href="/history">See other short-window tenders</a>.</p>
+  </div>
+  {% endif %}
+
+  {# A value this archive derived, shown with its working. 30% of detailed
+     tenders carry no value on the portal — whole departments publish "NA" as
+     policy — so a reader looking at those pages could not tell a Rs 48 lakh
+     contract from a Rs 48 crore one. value_estimate.py recovers the figure
+     from the department's own notice, and this block exists so the reader can
+     check it rather than trust it: it names the document, states the method,
+     and links to the PDF the number was read from.
+
+     Never rendered beside a portal-published value — the two are different
+     claims and the badge above is an {% elif %} for exactly that reason. #}
+  {% if t.value_estimated_num and not t.tender_value_num %}
+  <div class="derived">
+    <p class="derived-title">{{ icon('info') }} Estimated contract value —
+       ₹ {{ t.value_estimated_num|inr }} <span class="derived-exact">(₹{{ t.value_estimated_num|inr_exact }})</span></p>
+    <p><b>The portal published no value for this tender.</b> This figure was not
+       stated by the department on tntenders.gov.in — it was read by this archive
+       from the tender notice the department itself uploaded, by matching the
+       EMD of {{ t.emd_raw }} to the value printed beside it in the notice table.</p>
+    {% if estimate_doc %}
+    <p>Read from <a href="#doc-{{ estimate_doc.id }}">{{ estimate_doc.filename }}</a> —
+       <a href="/doc/{{ estimate_doc.id }}?inline=1">open the document</a> and check it
+       against this figure.</p>
+    {% endif %}
+    <p class="derived-caveat">Treat this as the archive's reading, not the
+       department's statement. The method agrees with the portal's own figure for
+       98.5% of tenders where both are available, but it can misread a notice that
+       prints a funding share beside the EMD rather than the total.</p>
   </div>
   {% endif %}
 

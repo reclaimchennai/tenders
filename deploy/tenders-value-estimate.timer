@@ -1,0 +1,20 @@
+[Unit]
+Description=Re-read notices for tenders whose value the portal never published
+
+[Timer]
+# Hourly, because the input is the text-extraction backlog rather than the
+# portal: a tender captured today has no extracted notice for hours (39,706
+# documents were pending when this was written, ~5 hours at the measured rate),
+# so its value cannot be recovered at capture time. Running hourly means a page
+# fills in its own estimate within an hour of its notice becoming readable,
+# instead of waiting for a nightly pass.
+OnBootSec=20min
+OnUnitActiveSec=1h
+
+# Persistent: a value that could have been recovered while the box was off is
+# still worth recovering, and the pass is cheap when there is nothing new.
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

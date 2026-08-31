@@ -41,6 +41,7 @@
      currentColor, so each theme carries its own red. */
   --warn-frame:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='6' shape-rendering='crispEdges'%3E%3Cpath fill='%23fbbf24' d='M2 0h2v1H2zM1 1h4v1H1zM0 2h2v2H0zM4 2h2v2H4zM1 4h4v1H1zM2 5h2v1H2z'/%3E%3C/svg%3E");
   --pixel-frame:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='6' shape-rendering='crispEdges'%3E%3Cpath fill='%23f87171' d='M2 0h2v1H2zM1 1h4v1H1zM0 2h2v2H0zM4 2h2v2H4zM1 4h4v1H1zM2 5h2v1H2z'/%3E%3C/svg%3E");
+  --accent-frame:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='6' shape-rendering='crispEdges'%3E%3Cpath fill='%235b8cff' d='M2 0h2v1H2zM1 1h4v1H1zM0 2h2v2H0zM4 2h2v2H4zM1 4h4v1H1zM2 5h2v1H2z'/%3E%3C/svg%3E");
   --seal-bg:rgba(248,113,113,.09);
   /* Award green, never the gold used for the estimate — the two figures must
      not be confusable at a glance. */
@@ -87,6 +88,7 @@ html[data-theme="light"]{
   --st-none-fg:#6b7382; --st-none-bg:#eaeef4;
   --warn-frame:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='6' shape-rendering='crispEdges'%3E%3Cpath fill='%23a9760a' d='M2 0h2v1H2zM1 1h4v1H1zM0 2h2v2H0zM4 2h2v2H4zM1 4h4v1H1zM2 5h2v1H2z'/%3E%3C/svg%3E");
   --pixel-frame:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='6' shape-rendering='crispEdges'%3E%3Cpath fill='%23d64545' d='M2 0h2v1H2zM1 1h4v1H1zM0 2h2v2H0zM4 2h2v2H4zM1 4h4v1H1zM2 5h2v1H2z'/%3E%3C/svg%3E");
+  --accent-frame:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='6' shape-rendering='crispEdges'%3E%3Cpath fill='%232f6bff' d='M2 0h2v1H2zM1 1h4v1H1zM0 2h2v2H0zM4 2h2v2H4zM1 4h4v1H1zM2 5h2v1H2z'/%3E%3C/svg%3E");
   --seal-bg:rgba(214,69,69,.07);
   --award:#0a8f5b; --award-soft:rgba(10,143,91,.09);
   /* The light theme's green is dark enough to carry white text (~5.1:1). */
@@ -1462,3 +1464,38 @@ html.dv-open{overflow:hidden}
   font:inherit;font-size:13px;font-weight:650;cursor:pointer}
 .toast-action:hover{background:var(--accent);color:#fff}
 @media(prefers-reduced-motion:reduce){.notify-toast{transition:none}}
+
+/* ---------------------------------------------------------------------------
+   A value this archive derived rather than one the portal published.
+
+   30% of detailed tenders carry no value on the portal, so these pages could
+   not tell a Rs 48 lakh contract from a Rs 48 crore one. value_estimate.py
+   recovers the figure from the department's own notice — but a derived number
+   that *looks* like a published one is exactly how "estimated" quietly becomes
+   "stated", so the badge is deliberately outlined-and-dashed rather than solid
+   like the portal-value badge, and carries the words "from notice" inside it
+   rather than in a tooltip nobody on a phone can open.
+   --------------------------------------------------------------------------- */
+.badge.b-derived{
+  background:none;color:var(--accent);
+  border:1px dashed var(--accent);
+  box-shadow:inset 0 0 0 1px var(--accent-soft)}
+.b-derived-tag{font-size:.85em;opacity:.8;font-weight:600;margin-left:2px}
+
+/* The provenance panel. Blue and calm on purpose: it is not an accusation like
+   .redflag and not a warning like .redflag-soft — it is the archive showing its
+   working, and it must not borrow the visual weight of a finding. */
+.derived{margin:16px 0 4px;padding:14px 16px;
+  background:var(--accent-soft);
+  border:4px solid var(--accent);border-radius:0;
+  border-image:var(--accent-frame,none) 2 stretch}
+.derived p{margin:0 0 8px;font-size:14px;line-height:1.6;color:var(--text)}
+.derived p:last-child{margin-bottom:0}
+.derived-title{font-family:"Press Start 2P",ui-monospace,monospace;font-size:12px;
+  line-height:1.7;color:var(--accent);margin-bottom:10px!important}
+.derived-title .ic{width:16px;height:16px;vertical-align:-2px;margin-right:6px}
+.derived-exact{font-family:ui-monospace,monospace;font-size:11px;opacity:.75}
+/* The caveat is the part a reader quoting this figure most needs, so it is not
+   allowed to fade into the paragraph above it. */
+.derived-caveat{font-size:13px!important;color:var(--faint)!important;
+  border-top:1px solid var(--accent-soft);padding-top:8px}
