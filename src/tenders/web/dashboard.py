@@ -399,7 +399,15 @@ def _suspicious_rows(conn, when: str, order: str, limit: int) -> list[dict]:
 
 
 def suspicious_history(conn, limit: int = 100) -> list[dict]:
-    """Closed tenders carrying either signal, newest first.
+    """Closed tenders carrying either signal, most recently published first.
+
+    Sorted on ``published_date`` rather than ``closing_date``: this page is a
+    record of what departments *did*, and publication is the department's own
+    act, so a reader scanning it wants the newest decision at the top. Closing
+    date is mostly a fixed offset from publication (the department sets both
+    at once) but not always — a corrigendum can move a deadline without
+    touching when the tender was first published — so the two orders can
+    disagree, and only one of them answers "what happened most recently".
 
     The two queries are run separately and merged rather than UNIONed, because
     the short-window one cannot be decided in SQL at all (see
@@ -409,10 +417,10 @@ def suspicious_history(conn, limit: int = 100) -> list[dict]:
     would bury it.
     """
     short = _suspicious_rows(conn, "closing_date < datetime('now')",
-                             "closing_date DESC", limit)
+                             "published_date DESC", limit)
     limited = _limited_rows(conn,
                             "closing_date IS NOT NULL AND closing_date < datetime('now')",
-                            "closing_date DESC", limit)
+                            "published_date DESC", limit)
     return _merge_flagged(short, limited, limit)
 
 
@@ -447,7 +455,7 @@ def _merge_flagged(short: list[dict], limited: list[dict], limit: int) -> list[d
             row["flags"] = [row.pop("flag")]
             by_id[tid] = row
     out = sorted(by_id.values(),
-                 key=lambda r: (r.get("closing_date") or "", r["tender_id"]),
+                 key=lambda r: (r.get("published_date") or "", r["tender_id"]),
                  reverse=True)
     return out[:limit]
 

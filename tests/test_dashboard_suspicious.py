@@ -118,3 +118,59 @@ def test_history_only_shows_closed_tenders_and_applies_the_same_rule(conn):
     add(conn, "SHORT", GENUINELY_SHORT)
     # Both closed in 2026-08; suspicious_history filters on closing_date < now.
     assert _ids(suspicious_history(conn, 50)) == ["SHORT"]
+
+
+# ---------------------------------------------------------------------------
+# History is sorted by publication, not by closing
+#
+# Closing date is usually a fixed offset from publication (a department sets
+# both at once), but not always — a corrigendum can move a deadline without
+# touching when the tender was first published, and this page is a record of
+# what departments *did*, not a schedule of what is still due. Only
+# publication order answers "what happened most recently".
+# ---------------------------------------------------------------------------
+
+def _add_with(conn, tid, *, published, closing, tender_type=None):
+    # raw={} deliberately, not GENUINELY_SHORT: that fixture's availability
+    # fields are pinned to 13-Aug and would override whatever published/closing
+    # this test sets, via available_from() picking the earliest of the two.
+    # An empty raw makes short_window trust the columns directly.
+    conn.execute(
+        "INSERT INTO tenders (tender_id, title, status, source, published_date,"
+        " closing_date, tender_type, raw_json, first_seen_at, last_updated_at)"
+        " VALUES (?,?,'detailed','scraped',?,?,?,?,?,?)",
+        (tid, "T", published, closing, tender_type, json.dumps({}),
+         "2026-08-13T00:00:00+00:00", "2026-08-13T00:00:00+00:00"))
+    conn.commit()
+
+
+def test_history_is_ordered_by_published_date_not_closing_date(conn):
+    """Both windows are genuinely short (the SQL prefilter requires under 24h),
+    same calendar day, but published later in the day with a much shorter
+    window — so it closes *earlier* than the other despite publishing later.
+    Only publish order puts it first."""
+    _add_with(conn, "EARLY_PUB_LATE_CLOSE",
+             published="2026-08-10T00:00:00", closing="2026-08-10T23:00:00")
+    _add_with(conn, "LATE_PUB_EARLY_CLOSE",
+             published="2026-08-10T12:00:00", closing="2026-08-10T13:00:00")
+    assert _ids(suspicious_history(conn, 50)) == [
+        "LATE_PUB_EARLY_CLOSE", "EARLY_PUB_LATE_CLOSE"]
+
+
+def test_a_limited_tender_also_sorts_by_published_date(conn):
+    """The restricted-bidding half of the merge, not just the short-window
+    half — both queries have to agree on the sort key."""
+    conn.execute(
+        "INSERT INTO tenders (tender_id, title, status, source, published_date,"
+        " closing_date, tender_type, first_seen_at, last_updated_at)"
+        " VALUES ('OLD_LTD','T','detailed','scraped','2026-08-01T09:00:00',"
+        " '2026-08-20T00:00:00','Limited','2026-08-13T00:00:00+00:00',"
+        " '2026-08-13T00:00:00+00:00')")
+    conn.execute(
+        "INSERT INTO tenders (tender_id, title, status, source, published_date,"
+        " closing_date, tender_type, first_seen_at, last_updated_at)"
+        " VALUES ('NEW_LTD','T','detailed','scraped','2026-08-10T09:00:00',"
+        " '2026-08-15T00:00:00','Limited','2026-08-13T00:00:00+00:00',"
+        " '2026-08-13T00:00:00+00:00')")
+    conn.commit()
+    assert _ids(suspicious_history(conn, 50)) == ["NEW_LTD", "OLD_LTD"]
