@@ -27,6 +27,7 @@ from starlette.background import BackgroundTask
 
 from .. import objstore
 from ..config import load_config
+from ..util import now_iso
 from ..db import ThreadLocalReader, init_db
 from ..redflags import limited_tender, short_window
 from ..shortnames import headline, main_place, pretty_name
@@ -710,4 +711,31 @@ def og_image(tender_id: str):
 
 @app.get("/healthz")
 def healthz():
-    return JSONResponse(_stats())
+    """Liveness probe: proves the app and the database are answering.
+
+    Deliberately not _stats() any more. On 2026-08-31 gather_stats() took over
+    a minute under backfill write load — a missing index made two of its
+    counts full-table scans of 489,530 rows — and because it was cached under
+    the same global lock as everything else on the site, the health check that
+    is supposed to say "the site is fine" was itself blocked behind the slowest
+    query on the whole site. The watchdog polls this every two minutes
+    precisely so a stuck site gets restarted; a liveness probe that can itself
+    get stuck defeats the one thing it exists to guarantee.
+
+    A trivial round trip to the database is the actual question a liveness
+    check needs answered: is the process up and can it still talk to SQLite.
+    The summary counts are real information, but they belong on a page a human
+    reads, not on the signal an automated watchdog restarts services from.
+    """
+    try:
+        _reader().execute("SELECT 1").fetchone()
+        db_ok = True
+    except Exception:  # noqa: BLE001 - the probe reports, never raises
+        db_ok = False
+    # healthcheck.py requires a body of at least 16 bytes so a truncated
+    # buffer or a proxy error page cannot pass by being merely non-empty (see
+    # its MIN_BODY_BYTES); {"ok": true} alone is 12. A timestamp is real
+    # information — when the check last actually ran — rather than padding
+    # chosen to clear a floor.
+    return JSONResponse({"ok": db_ok, "at": now_iso()},
+                        status_code=200 if db_ok else 503)

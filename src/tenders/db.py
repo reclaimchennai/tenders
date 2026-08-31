@@ -63,6 +63,13 @@ CREATE TABLE IF NOT EXISTS tenders (
     last_updated_at     TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_tenders_status ON tenders(status);
+-- Without this, "SELECT count(*) FROM tenders WHERE source=?" is a full-table
+-- scan. Found on 2026-08-31: at 489,530 rows under concurrent backfill write
+-- load that scan took ~23 seconds, and gather_stats() runs two of them
+-- (source='csv', source='scraped') back to back — the largest single
+-- contributor to a stats computation that made the whole site unreachable
+-- (see cache.py and /healthz for the rest of that incident).
+CREATE INDEX IF NOT EXISTS idx_tenders_source ON tenders(source);
 CREATE INDEX IF NOT EXISTS idx_tenders_closing ON tenders(closing_date);
 CREATE INDEX IF NOT EXISTS idx_tenders_org ON tenders(organisation_chain);
 
