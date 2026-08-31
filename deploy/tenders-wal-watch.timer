@@ -1,0 +1,18 @@
+[Unit]
+Description=Run the WAL ceiling check every 2 minutes, regardless of which writer is active
+
+[Timer]
+# Short enough that a backfill running full-throttle across the scraper, the
+# extract loop and the award sweep at once — the exact combination that grew
+# the WAL to 9.9 GB unnoticed on 2026-08-31 — cannot get more than ~500 MB
+# ahead of this before the next tick catches it.
+OnBootSec=2min
+OnUnitActiveSec=2min
+
+# Not persistent: this is a present-tense question ("is the WAL too big right
+# now"), not a record of maintenance that didn't happen, so there is nothing
+# to catch up on after downtime — matching tenders-healthcheck.timer's choice.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

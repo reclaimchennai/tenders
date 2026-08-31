@@ -1,21 +1,30 @@
 [Unit]
 Description=TN Tenders — Tender Summary Reports sweep (bids, evaluation, award)
 After=network.target
-# In [Unit], where systemd actually reads them. They were silently ignored in
-# [Service] on the award sweep for weeks; the same mistake here would leave a
-# broken sweep restarting forever and looking like it was working.
+# In [Unit], where systemd actually reads them.
 StartLimitIntervalSec=1h
-StartLimitBurst=10
+StartLimitBurst=20
 
 [Service]
 Type=simple
 WorkingDirectory=%h/projects/tender
-# --limit 0 is not offered: the queue is 134,694 tenders and each costs two
-# requests plus its stage documents. Batches of 200 keep one run bounded and
-# let the timer pace the portal instead of hammering it.
-ExecStart=%h/projects/tender/.venv/bin/tenders-stages --limit 200
-Restart=on-failure
-RestartSec=180
+# Parallel, not the old --limit 200 serial batches: the queue is 176,000+
+# tenders and each costs two requests plus its stage documents. 10 workers at
+# 0.6s (+0.3s jitter) is roughly 15 req/s sustained — well inside what was
+# measured clean at 35 req/s with zero errors, leaving headroom rather than
+# running at the edge unattended.
+#
+# yield_to_site stays ON (no --no-yield): the process checks /healthz between
+# batches and pauses if the site is slow. It also now checkpoints its own WAL
+# past 500 MB rather than waiting for the nightly timer — see site_guard.py —
+# which is the fix for the 2026-08-29 outage this exact service caused before.
+#
+# Restart=always, not on-failure: a clean exit means the current chunk (--limit
+# 3000) is done, and the next start pulls the next chunk. RestartSec is short
+# so an empty queue is just a cheap poll every 30s until new tenders close.
+ExecStart=%h/projects/tender/.venv/bin/tenders-stages --workers 10 --interval 0.6 --jitter 0.3 --limit 3000
+Restart=always
+RestartSec=30
 Nice=10
 IOSchedulingClass=idle
 MemoryHigh=1G

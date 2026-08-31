@@ -1,0 +1,22 @@
+[Unit]
+Description=TN Tenders mirror — WAL ceiling, independent of whichever process is writing
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/projects/tender
+# Deliberately not db_maint.py: that runs quick_check (a full page scan) and
+# belongs once a day. This only stats the -wal file and, rarely, checkpoints
+# it — see scripts/wal_watch.py for why the split exists.
+ExecStart=%h/projects/tender/.venv/bin/python %h/projects/tender/scripts/wal_watch.py
+# The stat-only common case is instant; a real checkpoint moves up to
+# WAL_CEILING_MB (500 MB) of frames. Generous but bounded — a hung job must
+# not sit on the database until the next tick anyway.
+TimeoutStartSec=5min
+# Yields to live capture like every other maintenance unit here.
+Nice=10
+IOSchedulingClass=idle
+CPUSchedulingPolicy=batch
+MemoryMax=256M
+
+[Install]
+WantedBy=default.target

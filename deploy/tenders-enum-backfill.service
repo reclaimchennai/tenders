@@ -1,0 +1,33 @@
+[Unit]
+Description=TN Tenders — historical status-list enumeration (backfill)
+After=network.target
+StartLimitIntervalSec=1h
+StartLimitBurst=10
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/projects/tender
+# Two passes: statuses 6-9 (AOC/Retender/Cancelled/Concluded) back to 2023-01,
+# then 1-5 (the pre-AOC stages) across the whole span. Each enumerate_window
+# call already skips windows crawl_state marks complete, so a killed or
+# restarted run resumes for free — it never re-walks a finished month.
+#
+# 8 workers at 0.5s (+0.3s jitter), each its own session (this surface is
+# captcha-gated, unlike the stage sweep) — moderate rather than the 16-worker
+# rate used once before, since this runs unattended and for hours at a time.
+# checkpoint_if_large and wait_until_healthy are wired into the same loop as
+# the stage sweep, so it shares the WAL and site-health guards.
+ExecStart=%h/projects/tender/.venv/bin/tenders-status-backfill --statuses 6,7,8,9 --start 2023-01 --end 2025-07 --workers 8 --interval 0.5 --jitter 0.3
+ExecStart=%h/projects/tender/.venv/bin/tenders-status-backfill --statuses 1,2,3,4,5 --start 2023-01 --end 2026-12 --workers 8 --interval 0.5 --jitter 0.3
+Restart=on-failure
+RestartSec=300
+Nice=10
+IOSchedulingClass=idle
+MemoryHigh=1G
+MemoryMax=2G
+# A full walk of the remaining 226 windows is measured in hours, and this is a
+# oneshot unit — systemd's default 90s start timeout would kill it mid-window.
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=default.target
