@@ -435,7 +435,8 @@ def _doc_row(document_id: int):
 
 
 @app.get("/doc/{document_id}")
-def download_doc(document_id: int, inline: int = 0, version: int = 0):
+def download_doc(request: Request, document_id: int, inline: int = 0,
+                 version: int = 0):
     """The captured file, or with ``version`` a superseded copy of it.
 
     Serving old versions is the point of keeping them: an archive that can only
@@ -465,18 +466,29 @@ def download_doc(document_id: int, inline: int = 0, version: int = 0):
     # already be gone. Falling through rather than 410-ing is what lets the
     # migration proceed a file at a time with no window in which a document is
     # unreachable.
-    remote = objstore.open_stream(row["stored_path"])
+    # Range is forwarded, not dropped. FileResponse handles ranges natively, so
+    # migrating a document to the bucket silently lost that — and PDF.js asks
+    # for ranges: without them it must pull an entire file before drawing page
+    # one, which on the 39 MB drawing sets in this archive is the difference
+    # between a preview and a timeout. R2 serves ranges, so this is only a
+    # matter of passing the header along and relaying what comes back.
+    rng = request.headers.get("range")
+    remote = objstore.open_stream(row["stored_path"], range_header=rng)
     if remote is None:
         raise HTTPException(410, "File missing on disk")
     # Streamed, not buffered: the largest captured document is 39 MB and the
     # web process is already the memory-sensitive one on this box.
     headers = {"Content-Disposition":
-               f'{disposition}; filename="{row["filename"]}"'}
-    length = remote.headers.get("Content-Length")
-    if length:
-        headers["Content-Length"] = length
+               f'{disposition}; filename="{row["filename"]}"',
+               # Advertised even on a full response, or a client has no reason
+               # to try a range next time.
+               "Accept-Ranges": "bytes"}
+    for h in ("Content-Length", "Content-Range"):
+        if remote.headers.get(h):
+            headers[h] = remote.headers[h]
     return StreamingResponse(
         _stream(remote), media_type=media, headers=headers,
+        status_code=206 if remote.status_code == 206 else 200,
         background=BackgroundTask(remote.close))
 
 
