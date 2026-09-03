@@ -1511,3 +1511,25 @@ html.dv-open{overflow:hidden}
   color:var(--faint);border-top:1px solid var(--accent-soft)}
 .aw-portal .ic{width:14px;height:14px;vertical-align:-2px;margin-right:4px;color:var(--accent)}
 .aw-portal a{color:var(--accent)}
+
+/* /db — competition and contractor analysis. Tables of counts, so the styling
+   stays quiet: the numbers are the argument and anything decorative here would
+   be editorialising a page whose whole discipline is not to. */
+.db-block{margin:32px 0}
+.db-block h2{margin-bottom:4px}
+.db-sub{font-size:14px;line-height:1.6;color:var(--faint);margin:0 0 14px}
+.db-headline{font-size:16px;margin:0 0 8px}
+.db-headline b{font-size:22px;color:var(--accent)}
+.db-table{width:100%}
+.db-table .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.db-table thead th{font-size:12px;text-transform:uppercase;letter-spacing:.04em;
+  color:var(--faint);font-weight:650}
+.db-note{font-size:13px;line-height:1.65;color:var(--faint);margin-top:10px}
+.db-note .ic{width:14px;height:14px;vertical-align:-2px;color:var(--warn)}
+/* A year with too little data is shown, not hidden — the reader needs to see
+   the denominator rather than a tidy line that quietly starts in 2025. */
+.db-thin{opacity:.55}
+.db-flag{font-size:11px;color:var(--warn);white-space:nowrap;margin-left:6px}
+.barcell{width:34%;padding-left:10px!important}
+.bar{display:block;height:9px;border-radius:2px;
+  background:linear-gradient(90deg,var(--accent),color-mix(in srgb,var(--accent) 45%,transparent))}

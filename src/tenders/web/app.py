@@ -32,6 +32,10 @@ from ..db import ThreadLocalReader, init_db
 from ..redflags import limited_tender, short_window
 from ..shortnames import headline, main_place, pretty_name
 from ..stats import gather_stats
+from .procurement import (
+    TTL as PROCUREMENT_TTL,
+    dashboard as procurement_dashboard,
+)
 from .dashboard import (
     _fmt_inr as _format_inr_short,
     _inr_exact,
@@ -185,6 +189,21 @@ def home(request: Request):
 @app.get("/api/dashboard")
 def api_dashboard():
     return JSONResponse(_dash())
+
+
+@app.get("/db", response_class=HTMLResponse)
+def procurement_db(request: Request):
+    """Competition, savings and repeat bidders across the whole archive.
+
+    _reader() is resolved *inside* the lambda so the background refresh gets
+    its own connection — see procurement.dashboard for why that matters here.
+    """
+    return templates.TemplateResponse(
+        request, "procurement.html",
+        {"stats": _stats(),
+         "db": cached("procurement_db", PROCUREMENT_TTL,
+                      lambda: procurement_dashboard(_reader()))},
+    )
 
 
 @app.get("/history", response_class=HTMLResponse)
