@@ -1,0 +1,36 @@
+[Unit]
+Description=TN Tenders mirror — delete local document copies verified present in R2
+Documentation=file:%h/projects/tender/INCIDENT-2026-09-02.md
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/projects/tender
+# The half of the R2 story that r2-sync.sh does not do. r2-sync uses
+# `rclone copy`, which uploads and NEVER deletes, so without this the local
+# tree grows back exactly as it did before 2026-09-02 — the sync keeps the
+# off-site copy current while the disk fills anyway. Measured from this
+# archive's own capture log, the stages backfill wrote 42-68 GiB/day on
+# 30-31 August; against the 142 GB free after the migration that is two to
+# three days to a full disk, not months.
+#
+# --apply is the deleting form, and the guard is in objstore.reclaim, not in
+# this unit: a local file is removed only when the object exists in the
+# bucket AND its remote size equals the local size AND the database's
+# recorded byte_size agrees with both. Any disagreement and the file stays.
+# That triple check is why no --min-age-days is set: an age window would only
+# delay the same decision, and at 68 GiB/day a 24-hour hold is 68 GiB of disk
+# this is supposed to be protecting. A partially-written file cannot pass the
+# size checks, and a document is only considered once status='captured'.
+#
+# A full pass over 793,000 documents measures 12.5s, almost all of it local
+# stat() calls, so running this hourly costs essentially nothing.
+ExecStart=%h/projects/tender/.venv/bin/tenders-reclaim --apply
+TimeoutStartSec=30min
+# Yields like every other maintenance unit here.
+Nice=10
+IOSchedulingClass=idle
+CPUSchedulingPolicy=batch
+MemoryMax=1G
+
+[Install]
+WantedBy=default.target

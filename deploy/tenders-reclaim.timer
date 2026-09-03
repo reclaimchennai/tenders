@@ -1,0 +1,22 @@
+[Unit]
+Description=Hourly reclaim of local documents already archived to R2
+Documentation=file:%h/projects/tender/INCIDENT-2026-09-02.md
+
+[Timer]
+# Hourly against r2-sync's 4-hourly upload. The two are deliberately not
+# locked together: reclaim is safe to run at any time because it verifies
+# each object against the bucket itself rather than trusting a schedule, so
+# the worst an early run does is a wasted HEAD on a file not yet uploaded.
+# Peak local usage is therefore about one sync interval of captures — roughly
+# 14 GB at the fastest observed backfill rate, against 142 GB free.
+OnBootSec=15min
+OnUnitActiveSec=1h
+AccuracySec=5min
+
+# Present-tense question ("is there anything on disk already safe in R2"),
+# so nothing to catch up on after downtime — matching the wal-watch timer.
+Persistent=false
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target
