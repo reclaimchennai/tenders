@@ -46,6 +46,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 from pathlib import Path
 
 from . import objstore
@@ -71,10 +72,27 @@ TARGET_BYTES = 2 * 1024**3
 # than being allowed to blow through TARGET_BYTES.
 MAX_SINGLE = 4 * 1024**3
 
-# Concurrent R2 reads while building one archive. Matches the transfer count
-# r2-sync uses against the same bucket, which has run without rate-limit
-# trouble; R2 has no per-file limit of the kind that makes Drive the problem.
-FETCH_WORKERS = 24
+# Concurrent R2 reads while building one archive. Was 24, which produced a
+# steady trickle of 30s read timeouts and an occasional 500 while the scrapers
+# were also hammering the same bucket. Twelve is below the connection pool and
+# has been quiet; this job has hours to spare and no reason to push.
+FETCH_WORKERS = 12
+
+
+def _sha256_file(path: Path, chunk: int = 4 * 1024**2) -> str:
+    """Hash a file in chunks.
+
+    Not ``sha256(path.read_bytes())``: an archive is 2 GiB by design, and
+    slurping it put the process exactly at its 2G MemoryMax and got it
+    OOM-killed on the fourth archive of the first backfill run. The whole
+    point of staging to disk was to avoid holding a batch in memory, and
+    hashing it undid that at the last step.
+    """
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for block in iter(lambda: fh.read(chunk), b""):
+            h.update(block)
+    return h.hexdigest()
 
 
 def _pending(conn, limit: int = 0):
@@ -97,22 +115,31 @@ def _fetch(root: Path, stored_path: str) -> bytes | None:
             log.warning("could not read %s: %s", local, exc)
     if not objstore.configured():
         return None
-    try:
-        remote = objstore.open_stream(stored_path)
-    except Exception as exc:  # noqa: BLE001
-        log.warning("R2 read failed for %s: %s", stored_path, exc)
-        return None
-    # open_stream reports failure by returning None rather than raising, so the
-    # except above does not cover a timed-out or refused fetch. Missing this
-    # turned one slow object into an AttributeError that killed the whole run.
-    if remote is None:
-        return None
-    try:
-        if remote.status_code != 200:
-            return None
-        return remote.content
-    finally:
-        remote.close()
+    # Retried, because the first backfill run logged a steady trickle of read
+    # timeouts and the occasional R2 500 under 24 concurrent readers. An
+    # un-retried miss is not data loss — the document simply stays pending and
+    # the next hourly run tries again — but at this scale that leaves a long
+    # tail of stragglers behind the bulk, and the backfill is what the release
+    # gate is waiting on.
+    for attempt in range(3):
+        try:
+            remote = objstore.open_stream(stored_path)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("R2 read failed for %s: %s", stored_path, exc)
+            remote = None
+        # open_stream reports failure by returning None rather than raising, so
+        # the except above does not cover a timed-out or refused fetch. Missing
+        # this turned one slow object into an AttributeError that killed a run.
+        if remote is not None:
+            try:
+                if remote.status_code == 200:
+                    return remote.content
+                log.warning("R2 returned %s for %s", remote.status_code, stored_path)
+            finally:
+                remote.close()
+        if attempt < 2:
+            time.sleep(1.5 * (attempt + 1))
+    return None
 
 
 def _upload(tar_path: Path, progress) -> bool:
@@ -219,7 +246,7 @@ def run(db_path=None, *, limit: int = 0, max_archives: int = 0,
                     _p(f"  {name}: nothing readable, skipped")
                     return True
                 size = tar_path.stat().st_size
-                digest = hashlib.sha256(tar_path.read_bytes()).hexdigest()
+                digest = _sha256_file(tar_path)
                 if not _upload(tar_path, _p):
                     stats["failed"] += 1
                     return False

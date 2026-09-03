@@ -23,7 +23,13 @@ TimeoutStartSec=90min
 Nice=10
 IOSchedulingClass=idle
 CPUSchedulingPolicy=batch
-MemoryMax=2G
+# 1G, and it is a real ceiling rather than a guess: the job stages documents to
+# disk and hashes the tar in chunks, so its working set is a dozen in-flight
+# documents, not the 2 GiB archive. The first version hashed the tar with
+# read_bytes() and was OOM-killed at exactly its old 2G limit — if this unit
+# ever OOMs again, something has started holding an archive in memory rather
+# than streaming it, and raising the limit is the wrong fix.
+MemoryMax=1G
 
 [Install]
 WantedBy=default.target
