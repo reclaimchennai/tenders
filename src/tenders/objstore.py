@@ -158,8 +158,17 @@ def _session():
     except NameError:
         pass
     import requests
+    from requests.adapters import HTTPAdapter
 
     _session_obj = requests.Session()
+    # urllib3's default pool is 10 connections. drive_archive fetches with 24
+    # threads against this same session, and the excess did not merely queue —
+    # it logged "Connection pool is full, discarding connection" per request and
+    # then timed out, because a discarded connection means a fresh TLS handshake
+    # under load. Sized to the largest concurrent reader.
+    adapter = HTTPAdapter(pool_connections=32, pool_maxsize=32)
+    _session_obj.mount("https://", adapter)
+    _session_obj.mount("http://", adapter)
     return _session_obj
 
 

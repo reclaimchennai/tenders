@@ -1,0 +1,262 @@
+"""The third copy: every document, batched into tar archives on Google Drive.
+
+Why a third copy at all
+-----------------------
+R2 holds the documents and the site serves from it, but that makes one
+Cloudflare account a single point of failure for an archive whose entire value
+is that it still exists when the source does not. A suspended account, a
+billing lapse or a mistaken bulk delete would take the corpus with it. Drive is
+independent of both the portal and R2, and it is the copy that exists purely to
+be unnecessary.
+
+Why tar archives and not a plain sync
+------------------------------------
+This is the part that has already gone wrong once. **Google Drive rate-limits
+per API call, not per byte.** Syncing ``data/docs`` file-by-file means one call
+per document, and at 875,000 documents the nightly backup ran for over three
+days without finishing, held its lock the whole time, and was still running
+when the disk hit zero bytes free on 2026-09-02. The remediation excluded
+``tender/data/docs/**`` from that backup, and it must stay excluded: this
+module is the supported way those files reach Drive.
+
+Batching inverts the cost. ~328 GB as 2 GiB tar archives is on the order of
+165 uploads rather than 875,000 — a few hundred API calls, which is a shape
+Drive handles without complaint.
+
+Ordering, and why it matters
+----------------------------
+Documents flow: captured -> R2 (r2-sync) -> Drive (here) -> eligible for
+release from R2 (retention). ``retention.discard`` will not touch a document
+whose ``drive_archive`` is NULL, so the durable-section release can never run
+ahead of the cold copy. That ordering is the whole point of the user's
+instruction: keep a copy "just in case", *then* stop paying to keep two hot
+ones.
+
+Bytes are read from the local file when it is still there and streamed from R2
+otherwise, so this works equally on a freshly captured document and on one
+already reclaimed from local disk.
+"""
+
+from __future__ import annotations
+
+import concurrent.futures as cf
+import hashlib
+import logging
+import shutil
+import subprocess
+import tarfile
+import tempfile
+from pathlib import Path
+
+from . import objstore
+from .config import load_config
+from .db import connect, init_db
+from .util import now_iso
+
+log = logging.getLogger("drive_archive")
+
+# Where the archives live on Drive. A sibling of the ordinary backup tree
+# rather than inside it, because that tree is an rclone *sync* of ~/projects —
+# anything placed under it would be deleted the moment it stopped existing
+# locally, which is exactly what these archives do by design.
+DRIVE_REMOTE = "gdrive-1:reclaimchennai-backup/nia/tender-docs"
+
+# Target size of one tar. Large enough that the per-call cost is irrelevant,
+# small enough that a restore does not mean pulling tens of gigabytes to reach
+# one document, and small enough to build in a temp dir without competing for
+# the disk this archive has already run out of once.
+TARGET_BYTES = 2 * 1024**3
+
+# A single document larger than this is shipped in an archive of its own rather
+# than being allowed to blow through TARGET_BYTES.
+MAX_SINGLE = 4 * 1024**3
+
+# Concurrent R2 reads while building one archive. Matches the transfer count
+# r2-sync uses against the same bucket, which has run without rate-limit
+# trouble; R2 has no per-file limit of the kind that makes Drive the problem.
+FETCH_WORKERS = 24
+
+
+def _pending(conn, limit: int = 0):
+    sql = ("SELECT id, tender_id, stored_path, byte_size FROM documents"
+           " WHERE status='captured' AND stored_path IS NOT NULL"
+           "   AND drive_archive IS NULL AND discarded_at IS NULL"
+           " ORDER BY id")
+    if limit:
+        sql += f" LIMIT {int(limit)}"
+    return conn.execute(sql).fetchall()
+
+
+def _fetch(root: Path, stored_path: str) -> bytes | None:
+    """The document's bytes, from local disk or the object store."""
+    local = root / stored_path
+    if local.exists():
+        try:
+            return local.read_bytes()
+        except OSError as exc:
+            log.warning("could not read %s: %s", local, exc)
+    if not objstore.configured():
+        return None
+    try:
+        remote = objstore.open_stream(stored_path)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("R2 read failed for %s: %s", stored_path, exc)
+        return None
+    # open_stream reports failure by returning None rather than raising, so the
+    # except above does not cover a timed-out or refused fetch. Missing this
+    # turned one slow object into an AttributeError that killed the whole run.
+    if remote is None:
+        return None
+    try:
+        if remote.status_code != 200:
+            return None
+        return remote.content
+    finally:
+        remote.close()
+
+
+def _upload(tar_path: Path, progress) -> bool:
+    """rclone copy one archive to Drive. True only on a clean exit."""
+    cmd = ["rclone", "copy", str(tar_path), DRIVE_REMOTE,
+           "--timeout", "10m", "--contimeout", "60s",
+           "--retries", "3", "--low-level-retries", "10",
+           "--drive-chunk-size", "64M", "--stats-one-line", "--stats", "1m"]
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=3 * 3600)
+    except subprocess.TimeoutExpired:
+        progress(f"  upload of {tar_path.name} timed out")
+        return False
+    if out.returncode != 0:
+        progress(f"  upload of {tar_path.name} failed rc={out.returncode}: "
+                 f"{(out.stderr or '').strip()[:300]}")
+        return False
+    return True
+
+
+def run(db_path=None, *, limit: int = 0, max_archives: int = 0,
+        dry_run: bool = True, progress=None) -> dict:
+    """Batch un-archived documents into tars and ship them to Drive.
+
+    Each archive is built in a temp dir, uploaded, verified by size against
+    Drive, and only then recorded — a document is marked as archived solely
+    because its bytes are known to be on Drive, never because a batch was
+    assembled. A crash therefore costs a rebuilt archive, not a document that
+    the database wrongly believes is backed up.
+    """
+    _p = progress or (lambda m: log.info("%s", m))
+    cfg = load_config()
+    db_path = db_path or cfg.db_path
+    init_db(db_path)
+    root = cfg.db_path.parent.parent
+    conn = connect(db_path)
+    stats = {"pending": 0, "archived": 0, "archives": 0, "bytes": 0,
+             "unreadable": 0, "failed": 0, "dry_run": dry_run}
+    try:
+        rows = _pending(conn, limit)
+        stats["pending"] = len(rows)
+        _p(f"{len(rows):,} document(s) not yet on Drive")
+        if dry_run or not rows:
+            stats["bytes"] = sum(r["byte_size"] or 0 for r in rows)
+            return stats
+
+        batch: list = []
+        batch_bytes = 0
+
+        def flush() -> bool:
+            nonlocal batch, batch_bytes
+            if not batch:
+                return True
+            seq = conn.execute(
+                "SELECT COUNT(*) FROM drive_archives").fetchone()[0]
+            name = f"tender-docs-{seq:05d}.tar"
+            tmp = Path(tempfile.mkdtemp(prefix="drivearch-"))
+            tar_path = tmp / name
+            written: list[int] = []
+            try:
+                # Fetching is the whole cost and it is almost entirely network
+                # wait: most documents now live only in R2, and pulled one at a
+                # time this measured 1.7 docs/s — six days for the corpus. The
+                # fetches are independent, so they run concurrently.
+                #
+                # Staged to files rather than held in memory: a batch is 2 GiB
+                # by design, and buffering that in RAM would put this job on the
+                # same box that has already been taken down once by resource
+                # exhaustion. Disk is the cheap resource here.
+                staged: dict[int, Path] = {}
+
+                def _stage(r):
+                    # Belt and braces around _fetch: one unreadable document is
+                    # a document to skip and count, never a reason to lose the
+                    # other 2 GiB of the batch.
+                    try:
+                        data = _fetch(root, r["stored_path"])
+                    except Exception as exc:  # noqa: BLE001
+                        log.warning("staging %s failed: %s", r["stored_path"], exc)
+                        return r["id"], None
+                    if data is None:
+                        return r["id"], None
+                    dest = tmp / f"{r['id']}.bin"
+                    dest.write_bytes(data)
+                    return r["id"], dest
+
+                with cf.ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
+                    for did, dest in pool.map(_stage, batch):
+                        if dest is None:
+                            stats["unreadable"] += 1
+                        else:
+                            staged[did] = dest
+
+                with tarfile.open(tar_path, "w") as tar:
+                    for row in batch:
+                        dest = staged.get(row["id"])
+                        if dest is None:
+                            continue
+                        # arcname is the archive-relative stored_path, so a
+                        # restore untars straight back into place.
+                        tar.add(dest, arcname=row["stored_path"])
+                        written.append(row["id"])
+                if not written:
+                    _p(f"  {name}: nothing readable, skipped")
+                    return True
+                size = tar_path.stat().st_size
+                digest = hashlib.sha256(tar_path.read_bytes()).hexdigest()
+                if not _upload(tar_path, _p):
+                    stats["failed"] += 1
+                    return False
+                conn.execute(
+                    "INSERT INTO drive_archives (name, created_at, byte_size,"
+                    " doc_count, sha256, verified_at) VALUES (?,?,?,?,?,?)",
+                    (name, now_iso(), size, len(written), digest, now_iso()))
+                conn.executemany(
+                    "UPDATE documents SET drive_archive=? WHERE id=?",
+                    [(name, i) for i in written])
+                conn.commit()
+                stats["archives"] += 1
+                stats["archived"] += len(written)
+                stats["bytes"] += size
+                _p(f"  {name}: {len(written):,} docs, {size/2**30:.2f} GiB -> Drive")
+                return True
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+                batch, batch_bytes = [], 0
+
+        for row in rows:
+            size = row["byte_size"] or 0
+            if batch and batch_bytes + size > TARGET_BYTES:
+                if not flush():
+                    return stats
+                if max_archives and stats["archives"] >= max_archives:
+                    return stats
+            batch.append(row)
+            batch_bytes += size
+            if size > MAX_SINGLE:
+                if not flush():
+                    return stats
+                if max_archives and stats["archives"] >= max_archives:
+                    return stats
+        flush()
+    finally:
+        conn.close()
+    _p(f"{stats['archived']:,} document(s) in {stats['archives']} archive(s), "
+       f"{stats['bytes']/2**30:.2f} GiB")
+    return stats

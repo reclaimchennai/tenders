@@ -78,9 +78,18 @@ IRREPLACEABLE = ("NIT Document", "Work Item Documents", "PreBid Meeting Document
 #   * for a stage document, ``tenders.stage_summary_at`` is set, which is when
 #     stage_summary parsed the bid table into ``stage_summary_json``.
 #
+#   * ``drive_archive`` names the tar on Google Drive that holds its bytes.
+#     This is the "just in case" copy, and it is a hard precondition: R2 is one
+#     Cloudflare account, and releasing a document on the strength of the
+#     portal alone would leave the archive with no copy of its own of something
+#     a department could stop publishing tomorrow. The portal's ten-year
+#     retention is why re-fetching is *possible*; the Drive copy is why we do
+#     not have to rely on it.
+#
 # The ordering is the whole safety property. Discarding before extraction would
 # turn a storage saving into silent data loss, and 42,058 documents were still
-# waiting on extraction when this was written.
+# waiting on extraction when this was written; discarding before the Drive copy
+# exists would make the portal the only holder of 86% of the corpus.
 _ELIGIBLE = """
     SELECT d.id, d.stored_path, d.byte_size, d.section
       FROM documents d
@@ -90,6 +99,7 @@ _ELIGIBLE = """
        AND d.stored_path IS NOT NULL
        AND d.discarded_at IS NULL
        AND d.section IN (?, ?)
+       AND d.drive_archive IS NOT NULL
        AND ( (d.section = 'Award of Contract' AND t.award_probed_at IS NOT NULL)
           OR (d.section = 'Stage summary'     AND t.stage_summary_at IS NOT NULL) )
 """

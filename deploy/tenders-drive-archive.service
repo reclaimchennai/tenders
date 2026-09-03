@@ -1,0 +1,29 @@
+[Unit]
+Description=TN Tenders mirror — ship documents to the Google Drive cold copy as tar archives
+Documentation=file:%h/projects/tender/INCIDENT-2026-09-02.md
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/projects/tender
+# The third copy: independent of both the portal and Cloudflare. NOT a per-file
+# sync — Drive rate-limits per API call, and syncing data/docs file-by-file is
+# what hung the nightly backup for three days on 2026-08-30 while the disk
+# filled to zero. tender/data/docs/** must stay excluded from backup.sh; this
+# is the supported route to Drive. See src/tenders/drive_archive.py.
+#
+# --max-archives 12 bounds one run to 24 GiB. That is far above what the
+# scrapers produce in an hour, so steady state finishes in minutes; it exists
+# so the initial ~328 GB backfill proceeds in resumable, time-bounded chunks
+# rather than one job that either finishes in fourteen hours or dies.
+ExecStart=%h/projects/tender/.venv/bin/tenders-drive-archive --apply --max-archives 12
+TimeoutStartSec=90min
+# Builds a 2 GiB tar in a temp dir and streams from R2; must never be the
+# reason live capture or a reader waits.
+Nice=10
+IOSchedulingClass=idle
+CPUSchedulingPolicy=batch
+MemoryMax=2G
+
+[Install]
+WantedBy=default.target

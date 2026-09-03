@@ -1,0 +1,18 @@
+[Unit]
+Description=Hourly shipment of new documents to the Google Drive cold copy
+Documentation=file:%h/projects/tender/INCIDENT-2026-09-02.md
+
+[Timer]
+# Hourly. The copy chain is captured -> R2 (r2-sync, 4h) -> Drive (this) ->
+# eligible for release from R2 (tenders-retention). Running this more often
+# than r2-sync is harmless: it reads from the local file when it is still
+# there and from R2 otherwise, so a document reaches Drive by whichever route
+# is available first.
+OnBootSec=30min
+OnUnitActiveSec=1h
+AccuracySec=5min
+Persistent=false
+RandomizedDelaySec=240
+
+[Install]
+WantedBy=timers.target

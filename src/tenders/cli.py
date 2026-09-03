@@ -246,6 +246,27 @@ def value_estimate_cmd() -> None:
                      indent=2))
 
 
+def drive_archive_cmd() -> None:
+    p = _common_parser(
+        "Batch captured documents into tar archives on Google Drive (the third "
+        "copy). Never a per-file sync: Drive rate-limits per API call and a "
+        "file-by-file sync of data/docs is what hung the backup for three days "
+        "on 2026-08-30")
+    p.add_argument("--limit", type=int, default=0,
+                   help="0 = every document not yet on Drive")
+    p.add_argument("--max-archives", type=int, default=0,
+                   help="stop after this many tars (bounds one run)")
+    p.add_argument("--apply", action="store_true",
+                   help="actually build and upload; without this it only reports")
+    args = p.parse_args()
+    setup_logging(logging.DEBUG if args.verbose else logging.INFO)
+    from .drive_archive import run
+
+    print(json.dumps(run(args.db, limit=args.limit,
+                         max_archives=args.max_archives,
+                         dry_run=not args.apply, progress=print), indent=2))
+
+
 def retention_cmd() -> None:
     p = _common_parser(
         "Release the bytes of documents the portal keeps for years (award and "

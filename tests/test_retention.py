@@ -22,7 +22,8 @@ from tenders.util import now_iso
 
 
 def _seed(db, *, section="Award of Contract", with_text=True, probed=True,
-          published="2025-01-01T00:00:00", status="captured"):
+          published="2025-01-01T00:00:00", status="captured",
+          drive_archive="tender-docs-00001.tar"):
     init_db(db)
     conn = sqlite3.connect(db)
     conn.execute(
@@ -33,9 +34,9 @@ def _seed(db, *, section="Award of Contract", with_text=True, probed=True,
          now_iso() if probed else None, now_iso() if probed else None))
     conn.execute(
         "INSERT INTO documents (id, tender_id, filename, section, source,"
-        " stored_path, byte_size, status)"
-        " VALUES (1,'T1','a.pdf',?,'scraped',?,1000,?)",
-        (section, "data/docs/T1/a.pdf", status))
+        " stored_path, byte_size, status, drive_archive)"
+        " VALUES (1,'T1','a.pdf',?,'scraped',?,1000,?,?)",
+        (section, "data/docs/T1/a.pdf", status, drive_archive))
     if with_text:
         conn.execute(
             "INSERT INTO doc_text (document_id, text, method, char_count,"
@@ -176,3 +177,17 @@ def test_the_two_section_lists_do_not_overlap():
     """A section in both would be released by one rule and protected by the
     other, and which won would depend on query order."""
     assert not set(retention.PORTAL_DURABLE) & set(retention.IRREPLACEABLE)
+
+
+def test_a_document_with_no_drive_copy_is_never_released(tmp_path, store):
+    """The user's "just in case" copy, as a precondition rather than a hope.
+
+    R2 is one Cloudflare account. Releasing on the strength of the portal alone
+    would leave this archive holding no copy of its own of 86% of the corpus,
+    trusting a government site not to change a retention policy it has never
+    published.
+    """
+    _seed(_db(tmp_path), drive_archive=None)
+    assert retention.discard(_db(tmp_path), dry_run=False)["released"] == 0
+    assert store == []
+    assert (tmp_path / "data" / "docs" / "T1" / "a.pdf").exists()

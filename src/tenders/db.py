@@ -94,6 +94,28 @@ CREATE TABLE IF NOT EXISTS documents (
 CREATE INDEX IF NOT EXISTS idx_docs_tender ON documents(tender_id);
 CREATE INDEX IF NOT EXISTS idx_docs_status ON documents(status);
 
+-- One row per tarball shipped to the Google Drive cold copy.
+--
+-- Drive is the third copy and the one that answers "what if the R2 account
+-- goes away": R2 is a single point of failure for an archive whose whole
+-- value is that it still exists when the source does not. It is deliberately
+-- NOT a per-file mirror. Drive rate-limits per API call rather than per byte,
+-- and syncing data/docs file-by-file is what hung the nightly backup for three
+-- days on 2026-08-30 while the disk filled to zero (see
+-- INCIDENT-2026-09-02.md). Documents are therefore batched into large tar
+-- archives — hundreds of API calls instead of hundreds of thousands.
+--
+-- Recorded per archive rather than inferred from Drive, so restoring does not
+-- depend on listing a remote that has been slow and unreliable at this scale.
+CREATE TABLE IF NOT EXISTS drive_archives (
+    name        TEXT PRIMARY KEY,   -- the .tar name on Drive
+    created_at  TEXT NOT NULL,
+    byte_size   INTEGER,            -- size of the tar as uploaded
+    doc_count   INTEGER,
+    sha256      TEXT,               -- of the tar, so a restore can be verified
+    verified_at TEXT                -- when Drive last confirmed size match
+);
+
 -- Superseded copies of a document. A tender's specification quietly edited
 -- mid-bid is exactly the kind of change this archive exists to preserve, so a
 -- re-published file never overwrites its predecessor: the old bytes are copied
@@ -518,6 +540,11 @@ _MIGRATIONS: dict[str, dict[str, str]] = {
         # indistinguishable from the portal having deleted something before we
         # reached it — the one distinction this archive exists to record.
         "discarded_at": "TEXT",
+        # Which drive_archives.name holds this document's bytes, or NULL if it
+        # has not been shipped to the cold copy yet. This is what retention
+        # waits on: a document is only released from R2 once a second copy
+        # exists somewhere the portal and Cloudflare both cannot reach.
+        "drive_archive": "TEXT",
     },
 }
 
