@@ -564,10 +564,15 @@ def store_document(conn, cfg, doc_id: int, target: Path, content: bytes,
     target.write_bytes(content)
     rel = str(target.relative_to(cfg.db_path.parent.parent))
     conn.execute(
+        # discarded_at is cleared because holding the bytes is exactly what it
+        # denies: a document whose file we have just written is held, whatever
+        # an earlier retention pass decided. Without this, a re-fetched
+        # document would keep serving the "we no longer store this" 410 while
+        # its file sat on disk.
         "UPDATE documents SET status='captured', stored_path=?, byte_size=?,"
         " sha256=?, content_type=?, downloaded_at=?, attempts=0,"
         " next_attempt_at=NULL, last_attempt_at=?, verified_at=?, recheck_at=?,"
-        " version_count=version_count + ? WHERE id=?",
+        " discarded_at=NULL, version_count=version_count + ? WHERE id=?",
         (rel, len(content), sha, content_type, now, now, now,
          next_recheck_after(), 1 if outcome == "modified" else 0, doc_id),
     )

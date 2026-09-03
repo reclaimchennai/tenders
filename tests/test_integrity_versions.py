@@ -213,3 +213,29 @@ def test_no_corrigenda_is_not_a_cancellation():
     parsed = parse_detail("<html><body><table></table></body></html>")
     assert parsed["corrigenda"] == []
     assert cancellation(parsed["corrigenda"]) is None
+
+
+def test_storing_bytes_clears_a_previous_release(sandbox):
+    """Holding the file is exactly what discarded_at denies.
+
+    retention.py releases the bytes of documents the portal keeps for years,
+    and a later re-fetch has to undo that — otherwise the document serves the
+    "this archive no longer stores this file" 410 while its bytes sit on disk.
+    Real case: 3,414 award documents released before the Drive copy existed
+    were re-queued for fetching, and without this they would have come back
+    invisible.
+    """
+    from tenders.download_docs import store_document
+
+    cfg, conn, doc_id = sandbox
+    target = Path(cfg.docs_dir) / "2026_TEST_1_1" / "Tendernotice_1.pdf"
+    store_document(conn, cfg, doc_id, target, _pdf(b"body"), "application/pdf")
+    conn.execute("UPDATE documents SET discarded_at='2026-09-03T00:00:00'"
+                 " WHERE id=?", (doc_id,))
+    conn.commit()
+
+    store_document(conn, cfg, doc_id, target, _pdf(b"body again"),
+                   "application/pdf")
+    conn.commit()
+    assert conn.execute("SELECT discarded_at FROM documents WHERE id=?",
+                        (doc_id,)).fetchone()[0] is None
