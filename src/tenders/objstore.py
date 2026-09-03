@@ -209,6 +209,33 @@ def head(stored_path: str, timeout: float = 15.0) -> dict | None:
             "etag": (resp.headers.get("ETag") or "").strip('"')}
 
 
+def delete(stored_path: str, timeout: float = 30.0) -> bool:
+    """Remove an object from the bucket. True if it is gone afterwards.
+
+    A 404 counts as success: the caller's goal is that the object is not
+    there, and an already-absent object satisfies that. Anything else is
+    reported as a failure so the caller can leave its own bookkeeping alone
+    and try again rather than recording a deletion that did not happen.
+
+    Used only by retention.discard for sections the portal keeps for years —
+    never for the NIT and work-item documents that vanish in days, which this
+    archive is the only remaining copy of.
+    """
+    cfg = _config()
+    if cfg is None or not stored_path:
+        return False
+    url, headers = _sign(cfg, "DELETE", object_key(stored_path))
+    try:
+        resp = _session().delete(url, headers=headers, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("R2 delete failed for %s: %s", stored_path, exc)
+        return False
+    if resp.status_code in (200, 202, 204, 404):
+        return True
+    log.warning("R2 delete for %s returned %s", stored_path, resp.status_code)
+    return False
+
+
 # ---------------------------------------------------------------------------
 # Reclaiming local disk
 # ---------------------------------------------------------------------------

@@ -514,8 +514,8 @@ def tender_detail(request: Request, tender_id: str):
 
 def _doc_row(document_id: int):
     row = _reader().execute(
-        "SELECT id, tender_id, filename, stored_path, status, content_type "
-        "FROM documents WHERE id=?", (document_id,)).fetchone()
+        "SELECT id, tender_id, filename, stored_path, status, content_type,"
+        " discarded_at FROM documents WHERE id=?", (document_id,)).fetchone()
     if not row:
         raise HTTPException(404, "Document not found")
     return row
@@ -538,6 +538,18 @@ def download_doc(request: Request, document_id: int, inline: int = 0,
         if not old or not old["stored_path"]:
             raise HTTPException(404, "Version not found")
         row = old
+    elif row["discarded_at"]:
+        # Deliberately released, not lost — see retention.py. Award and stage
+        # documents stay on the portal for over a decade, so this archive keeps
+        # what they *say* (text, parsed winner, value, bidders) and lets the
+        # source keep the file. 410 rather than 404: the document is real, we
+        # simply no longer hold it, and the message has to say where it went or
+        # the reader is left thinking the archive lost it.
+        raise HTTPException(
+            410, "This archive no longer stores this file. Its contents were "
+                 "extracted and are kept permanently on the tender page; the "
+                 "document itself remains available from tntenders.gov.in, "
+                 "which publishes award and stage documents for years.")
     elif row["status"] != "captured" or not row["stored_path"]:
         raise HTTPException(410, "Document was deleted by the source before it could be captured")
     path = PROJECT_ROOT / row["stored_path"]

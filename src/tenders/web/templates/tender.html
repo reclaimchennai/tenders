@@ -258,14 +258,38 @@
     <ul class="aw-docs">
       {% for d in award.docs %}
       <li>
+        {# Released documents keep their row rather than vanishing: the reader
+           should be able to see that an award document exists and what it is
+           called, even where this archive no longer stores the bytes. #}
+        {% if d.discarded_at %}
+        <span class="aw-doc-name">{{ d.filename }}</span>
+        <span class="muted">{{ d.byte_size|filesize(d.declared_size) }} · at the portal</span>
+        {% else %}
         <a href="/view/{{ d.id }}" data-view data-kind="{{ d.kind }}"
            data-name="{{ d.filename }}" data-download="/doc/{{ d.id }}">{{ d.filename }}</a>
         <span class="muted">{{ d.byte_size|filesize(d.declared_size) }}</span>
         <a class="dl-icon" href="/doc/{{ d.id }}"
            title="Download {{ d.filename }}" aria-label="Download {{ d.filename }}">{{ icon('download') }}</a>
+        {% endif %}
       </li>
       {% endfor %}
     </ul>
+    {% endif %}
+
+    {# Where the original lives when we no longer hold it. Everything above —
+       winner, amount, the gap against the estimate, every bidder and rank —
+       was read out of that document and is kept permanently; only the file
+       itself is left with the source, which serves these for over a decade.
+       The link matters: a figure a reader cannot trace back to paper is an
+       assertion, and this archive's whole claim is that you can check it. #}
+    {% if award.released and award.portal_url %}
+    <p class="aw-portal">
+      {{ icon('info') }} The figures above were extracted from the department's
+      award document and are held here permanently. The file itself stays with
+      the portal, which publishes these for years —
+      <a href="{{ award.portal_url }}" rel="nofollow noopener" target="_blank">open it on
+      tntenders.gov.in</a>. You may need to complete the portal's captcha.
+    </p>
     {% endif %}
   </div>
   {% endif %}
@@ -308,6 +332,13 @@
     <tbody>
     {% for d in docs %}
       {% set gone = d.status != 'captured' %}
+      {# Released is not gone. The portal removed a 'lost' document and this
+         archive never got it; a released one we did capture and did read, and
+         chose not to keep the bytes of because the source publishes it for
+         years (retention.py). The row must not use the same missing-icon
+         treatment for both, or a deliberate storage decision reads as the
+         archive having failed to preserve something. #}
+      {% set released = d.discarded_at and not gone %}
       {# id lets an Amendments card link straight here; :target then flashes
          the row so the reader can see which document it landed on. #}
       <tr id="doc-{{ d.id }}">
@@ -322,14 +353,20 @@
           {# The href is real so the viewer page still works without JS; docview.js
              intercepts it and opens the same preview in a modal instead. #}
           {% if d.kind %}
-            {% if gone %}{{ missing_icon('view') }}
+            {% if gone or released %}{{ missing_icon('view') }}
             {% else %}<a class="dl-icon" href="/view/{{ d.id }}" data-view data-kind="{{ d.kind }}"
                  data-name="{{ d.filename }}" data-download="/doc/{{ d.id }}"
                  title="View {{ d.filename }}" aria-label="View {{ d.filename }}">{{ icon('view') }}</a>{% endif %}
           {% endif %}
         </td>
         <td class="act-col">
-          {% if gone %}{{ missing_icon('download') }}
+          {% if released %}
+            {% if t.detail_url %}<a class="dl-icon dl-portal" href="{{ t.detail_url }}"
+               rel="nofollow noopener" target="_blank"
+               title="Held at tntenders.gov.in — this archive keeps its contents, not the file"
+               aria-label="Open {{ d.filename }} on the portal">{{ icon('arrow') }}</a>
+            {% else %}<span class="muted" title="This archive keeps this document's contents, not the file">portal</span>{% endif %}
+          {% elif gone %}{{ missing_icon('download') }}
           {% else %}<a class="dl-icon" href="/doc/{{ d.id }}" title="Download {{ d.filename }}" aria-label="Download {{ d.filename }}">{{ icon('download') }}</a>{% endif %}
         </td>
       </tr>

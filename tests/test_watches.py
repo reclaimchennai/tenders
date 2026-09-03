@@ -45,11 +45,26 @@ def conn(cfg):
 
 NOW = datetime(2026, 8, 9, 12, 0, 0)
 
+# The fixture deadline, kept in the future relative to the *real* clock.
+# It used to be the literal "2026-09-01T15:00:00", which was future when this
+# file was written and silently became past on 2026-09-01 — after which
+# describe() rendered "Closed 2 days ago" and the assertion below broke with
+# no code change. NOW above only freezes the clock the tests reason with; the
+# wording comes from real time, so the fixture has to track it.
+FUTURE_CLOSE = (datetime.now() + timedelta(days=21)).replace(
+    microsecond=0).isoformat()
+
+# Distinct from None, which a caller passes to mean "this tender genuinely has
+# no closing date yet" — the stub-acquires-a-deadline test depends on that.
+_DEFAULT_CLOSE = object()
+
 
 def add_tender(conn, tid, *, published=None, title="Road widening work",
                org="Highways Department||Chennai", status="detailed",
-               closing="2026-09-01T15:00:00", corrigenda=0, awarded=None,
+               closing=_DEFAULT_CLOSE, corrigenda=0, awarded=None,
                cancelled=None, value=500000.0):
+    if closing is _DEFAULT_CLOSE:
+        closing = FUTURE_CLOSE
     conn.execute(
         "INSERT INTO tenders (tender_id, title, work_description, organisation_chain,"
         " location, closing_date, published_date, tender_category, tender_value_num,"
@@ -163,7 +178,7 @@ def test_first_detail_pass_on_a_stub_is_absorbed_silently(conn, cfg):
     conn.execute(
         "UPDATE tenders SET status='detailed', corrigendum_count=4,"
         " corrigenda_json='[{\"type\":\"Date\"}]', cancelled_at='2023-04-01T00:00:00',"
-        " closing_date='2026-09-01T15:00:00' WHERE tender_id='STUB'")
+        f" closing_date='{FUTURE_CLOSE}' WHERE tender_id='STUB'")
     conn.commit()
 
     assert run(cfg)["changes"] == 0

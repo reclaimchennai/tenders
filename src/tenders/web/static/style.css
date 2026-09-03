@@ -1499,3 +1499,15 @@ html.dv-open{overflow:hidden}
    allowed to fade into the paragraph above it. */
 .derived-caveat{font-size:13px!important;color:var(--faint)!important;
   border-top:1px solid var(--accent-soft);padding-top:8px}
+
+/* A document whose bytes this archive deliberately released (retention.py).
+   Deliberately not styled like .missing: a released document is present and
+   readable at the source, and giving it the same greyed-out treatment as one
+   the portal destroyed would misreport the archive's own coverage. */
+.dl-portal{color:var(--accent);opacity:.85}
+.dl-portal:hover{opacity:1}
+.aw-doc-name{color:var(--text)}
+.aw-portal{margin-top:10px;padding-top:10px;font-size:13px;line-height:1.6;
+  color:var(--faint);border-top:1px solid var(--accent-soft)}
+.aw-portal .ic{width:14px;height:14px;vertical-align:-2px;margin-right:4px;color:var(--accent)}
+.aw-portal a{color:var(--accent)}

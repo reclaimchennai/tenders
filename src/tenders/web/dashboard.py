@@ -15,6 +15,12 @@ from ..redflags import LIMITED_TYPES, short_window
 from ..shortnames import headline
 from .dates import fmt_date, fmt_datetime, ist as _ist, relative_short
 
+# The portal this archive mirrors. A literal, not config.host: dashboard.py is
+# imported by the web app alone and must not pull in the scraper's config
+# loader, and this value has never changed. If the portal ever moves, this and
+# enrich_awards.aoc_url both need updating.
+_PORTAL_HOST = "https://tntenders.gov.in"
+
 
 def _fmt_inr(n: float | None) -> str:
     """Indian-style short currency: ₹1.2 Cr / ₹3.4 L / ₹500 / ₹0.01.
@@ -288,6 +294,23 @@ def award_panel(tender: dict, docs: list[dict] | None = None) -> dict | None:
     # Literal rather than an import: the web package deliberately does not depend
     # on the scraper modules. It must stay in step with enrich_awards.AOC_SECTION.
     aoc_docs = [d for d in (docs or []) if d.get("section") == "Award of Contract"]
+    # Where the reader goes when this archive no longer holds the file itself.
+    #
+    # Award documents are released once their data is extracted (see
+    # retention.py): the portal serves them for over a decade, so paying to
+    # store a second copy of something the source still publishes is the wrong
+    # trade — but the reader must still be able to reach the original, because
+    # a figure without a route to its evidence is just an assertion.
+    #
+    # Built literally rather than importing enrich_awards.aoc_url, for the same
+    # reason aoc_docs is filtered on a literal above: the web package does not
+    # depend on the scraper modules. It must stay in step with that function.
+    sp = tender.get("sp_token")
+    portal_url = None
+    if sp:
+        from urllib.parse import quote
+        portal_url = (f"{_PORTAL_HOST}/nicgep/app?component=%24DirectLink_1"
+                      f"&page=ResultOfTenders&service=direct&sp={quote(sp, safe='')}")
     return {
         "winner": tender.get("awarded_to"),
         "value": _fmt_inr(won) if won else None,
@@ -299,6 +322,9 @@ def award_panel(tender: dict, docs: list[dict] | None = None) -> dict | None:
         "ref": tender.get("award_ref"),
         "bidders": bidders,
         "docs": aoc_docs,
+        # True when every award document we know of has had its bytes released.
+        "released": bool(aoc_docs) and all(d.get("discarded_at") for d in aoc_docs),
+        "portal_url": portal_url,
     }
 
 

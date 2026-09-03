@@ -1,0 +1,28 @@
+[Unit]
+Description=TN Tenders mirror — release bytes of documents the portal keeps for years
+Documentation=file:%h/projects/tender/INCIDENT-2026-09-02.md
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/projects/tender
+# Award and stage documents only, and only once their data is extracted — the
+# guards live in retention.py, not here. NIT and work-item documents are never
+# touched: those vanish from the portal within days and this archive is the
+# only remaining copy.
+#
+# --older-than-days 30 on top of those guards. The eligibility rules already
+# require the text and the parsed figures to be in the database, so this is not
+# what makes it safe; it is a margin for the things a rule cannot see — an
+# extraction that succeeded but produced nonsense, a parse worth re-running
+# against the original, a fetch that needs checking against the file it came
+# from. Thirty days of the newest documents is a small amount of disk to keep
+# that option open, and the rest is released.
+ExecStart=%h/projects/tender/.venv/bin/tenders-retention --apply --older-than-days 30
+TimeoutStartSec=2h
+Nice=10
+IOSchedulingClass=idle
+CPUSchedulingPolicy=batch
+MemoryMax=1G
+
+[Install]
+WantedBy=default.target

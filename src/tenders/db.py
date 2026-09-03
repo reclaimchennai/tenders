@@ -504,6 +504,20 @@ _MIGRATIONS: dict[str, dict[str, str]] = {
         "verified_at": "TEXT",
         "recheck_at": "TEXT",
         "version_count": "INTEGER NOT NULL DEFAULT 1",
+        # When this archive deliberately stopped holding a document's bytes,
+        # having already extracted everything it says. NOT a failure and not
+        # the same as 'lost': the row stays status='captured' because it *was*
+        # captured, its text is still in doc_text and its parsed figures are
+        # still on the tender. Only the file is gone, and only for sections the
+        # portal itself keeps for years (retention.PORTAL_DURABLE), so it can
+        # be fetched again.
+        #
+        # A separate column rather than a status value on purpose: "do we hold
+        # the bytes" and "did the capture succeed" are different questions, and
+        # folding them together would make a deliberate release
+        # indistinguishable from the portal having deleted something before we
+        # reached it — the one distinction this archive exists to record.
+        "discarded_at": "TEXT",
     },
 }
 

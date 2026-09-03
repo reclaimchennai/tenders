@@ -1,0 +1,178 @@
+"""retention.discard — releasing bytes the portal will still have tomorrow.
+
+This is the second operation in the project that destroys data, and unlike
+objstore.reclaim it destroys the *only* copy this archive holds — the bucket
+object goes too. What makes that acceptable is a claim about the source, not
+about us: award and stage documents are served by the portal for over a
+decade, so a released copy is re-fetchable. That claim does not hold for the
+NIT and work-item documents, which are gone within days of bidding closing.
+
+So the tests here are almost entirely about what it must refuse to do.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+
+import pytest
+
+from tenders import retention
+from tenders.db import init_db
+from tenders.util import now_iso
+
+
+def _seed(db, *, section="Award of Contract", with_text=True, probed=True,
+          published="2025-01-01T00:00:00", status="captured"):
+    init_db(db)
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "INSERT INTO tenders (tender_id, title, source, status, published_date,"
+        " first_seen_at, last_updated_at, award_probed_at, stage_summary_at)"
+        " VALUES (?,?,'scraped',?,?,?,?,?,?)",
+        ("T1", "t", "detailed", published, now_iso(), now_iso(),
+         now_iso() if probed else None, now_iso() if probed else None))
+    conn.execute(
+        "INSERT INTO documents (id, tender_id, filename, section, source,"
+        " stored_path, byte_size, status)"
+        " VALUES (1,'T1','a.pdf',?,'scraped',?,1000,?)",
+        (section, "data/docs/T1/a.pdf", status))
+    if with_text:
+        conn.execute(
+            "INSERT INTO doc_text (document_id, text, method, char_count,"
+            " extracted_at) VALUES (1,'some text','pdf_layer',9,?)", (now_iso(),))
+    conn.commit()
+    conn.close()
+
+
+@pytest.fixture
+def store(monkeypatch, tmp_path):
+    """A bucket that records deletions instead of making them."""
+    deleted: list[str] = []
+    monkeypatch.setattr(retention.objstore, "configured", lambda: True)
+    monkeypatch.setattr(retention.objstore, "delete",
+                        lambda p, **k: (deleted.append(p), True)[1])
+
+    class Cfg:
+        db_path = tmp_path / "data" / "tenders.db"
+    monkeypatch.setattr(retention, "load_config", lambda: Cfg())
+    (tmp_path / "data" / "docs" / "T1").mkdir(parents=True)
+    (tmp_path / "data" / "docs" / "T1" / "a.pdf").write_bytes(b"x" * 1000)
+    return deleted
+
+
+def _db(tmp_path):
+    return tmp_path / "data" / "tenders.db"
+
+
+# ---------------------------------------------------------------------------
+# What it must refuse
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("section", retention.IRREPLACEABLE)
+def test_an_irreplaceable_document_is_never_released(tmp_path, store, section):
+    """The whole point of the split. These vanish from the portal in days and
+    this archive is the only remaining copy."""
+    _seed(_db(tmp_path), section=section)
+    assert retention.discard(_db(tmp_path), dry_run=False)["released"] == 0
+    assert store == []
+    assert (tmp_path / "data" / "docs" / "T1" / "a.pdf").exists()
+
+
+def test_a_document_whose_text_is_not_extracted_is_kept(tmp_path, store):
+    """Releasing before extraction turns a storage saving into data loss.
+    42,058 documents were still awaiting extraction when this was written."""
+    _seed(_db(tmp_path), with_text=False)
+    assert retention.discard(_db(tmp_path), dry_run=False)["released"] == 0
+    assert store == []
+
+
+def test_an_award_document_is_kept_until_the_pdf_itself_has_been_mined(tmp_path, store):
+    """award_probed_at, not just doc_text: the award date and signing officer
+    come from the PDF's signature dictionary, which the text does not carry."""
+    _seed(_db(tmp_path), probed=False)
+    assert retention.discard(_db(tmp_path), dry_run=False)["released"] == 0
+    assert store == []
+
+
+def test_a_document_that_was_never_captured_is_not_touched(tmp_path, store):
+    _seed(_db(tmp_path), status="lost")
+    assert retention.discard(_db(tmp_path), dry_run=False)["released"] == 0
+
+
+def test_nothing_happens_without_an_object_store(tmp_path, monkeypatch):
+    """Deleting the local copy while there is nowhere to fetch it back from
+    would destroy the document outright."""
+    _seed(_db(tmp_path))
+    monkeypatch.setattr(retention.objstore, "configured", lambda: False)
+    assert retention.discard(_db(tmp_path), dry_run=False)["released"] == 0
+
+
+def test_dry_run_is_the_default(tmp_path, store):
+    _seed(_db(tmp_path))
+    assert retention.discard(_db(tmp_path))["dry_run"] is True
+    assert store == []
+    assert (tmp_path / "data" / "docs" / "T1" / "a.pdf").exists()
+
+
+# ---------------------------------------------------------------------------
+# What it does
+# ---------------------------------------------------------------------------
+
+def test_an_eligible_document_is_released_from_disk_and_bucket(tmp_path, store):
+    _seed(_db(tmp_path))
+    out = retention.discard(_db(tmp_path), dry_run=False)
+    assert out["released"] == 1
+    assert out["freed_bytes"] == 1000
+    assert store == ["data/docs/T1/a.pdf"]
+    assert not (tmp_path / "data" / "docs" / "T1" / "a.pdf").exists()
+
+
+def test_the_row_records_the_release_without_pretending_it_was_lost(tmp_path, store):
+    """status stays 'captured' and the text stays: we did capture it, we did
+    read it, we simply no longer hold the bytes. Marking it 'lost' would make
+    a deliberate release look like the portal having deleted something."""
+    _seed(_db(tmp_path))
+    retention.discard(_db(tmp_path), dry_run=False)
+    conn = sqlite3.connect(_db(tmp_path))
+    status, discarded = conn.execute(
+        "SELECT status, discarded_at FROM documents WHERE id=1").fetchone()
+    text = conn.execute("SELECT text FROM doc_text WHERE document_id=1").fetchone()[0]
+    conn.close()
+    assert status == "captured"
+    assert discarded
+    assert text == "some text"
+
+
+def test_a_released_document_is_not_released_twice(tmp_path, store):
+    _seed(_db(tmp_path))
+    retention.discard(_db(tmp_path), dry_run=False)
+    assert retention.discard(_db(tmp_path), dry_run=False)["released"] == 0
+    assert len(store) == 1
+
+
+def test_a_failed_bucket_delete_leaves_the_row_claiming_we_still_hold_it(
+        tmp_path, store, monkeypatch):
+    """Better a retry than a row asserting bytes are gone when they are not —
+    the reverse would show a reader a dead link where evidence was promised."""
+    _seed(_db(tmp_path))
+    monkeypatch.setattr(retention.objstore, "delete", lambda p, **k: False)
+    out = retention.discard(_db(tmp_path), dry_run=False)
+    assert out["released"] == 0 and out["failed"] == 1
+    conn = sqlite3.connect(_db(tmp_path))
+    assert conn.execute(
+        "SELECT discarded_at FROM documents WHERE id=1").fetchone()[0] is None
+    conn.close()
+
+
+def test_before_limits_a_bulk_pass_to_older_tenders(tmp_path, store):
+    _seed(_db(tmp_path), published="2026-06-01T00:00:00")
+    assert retention.discard(_db(tmp_path), before="2026-01-01",
+                             dry_run=False)["released"] == 0
+    assert retention.discard(_db(tmp_path), before="2027-01-01",
+                             dry_run=False)["released"] == 1
+
+
+def test_the_two_section_lists_do_not_overlap():
+    """A section in both would be released by one rule and protected by the
+    other, and which won would depend on query order."""
+    assert not set(retention.PORTAL_DURABLE) & set(retention.IRREPLACEABLE)

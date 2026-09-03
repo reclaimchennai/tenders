@@ -1,0 +1,17 @@
+[Unit]
+Description=Hourly release of document bytes the portal itself keeps
+Documentation=file:%h/projects/tender/INCIDENT-2026-09-02.md
+
+[Timer]
+# Hourly, matching tenders-reclaim. The two do different jobs and both are
+# needed: reclaim frees a *local* copy once R2 has it, this one releases the
+# R2 copy as well for the sections the portal will still be serving in ten
+# years. A document typically passes through both.
+OnBootSec=25min
+OnUnitActiveSec=1h
+AccuracySec=5min
+Persistent=false
+RandomizedDelaySec=180
+
+[Install]
+WantedBy=timers.target

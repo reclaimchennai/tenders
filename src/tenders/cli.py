@@ -246,6 +246,30 @@ def value_estimate_cmd() -> None:
                      indent=2))
 
 
+def retention_cmd() -> None:
+    p = _common_parser(
+        "Release the bytes of documents the portal keeps for years (award and "
+        "stage documents), once their data is safely extracted. Never touches "
+        "the NIT/work-item documents that vanish in days")
+    p.add_argument("--limit", type=int, default=0)
+    p.add_argument("--before", type=str, default=None,
+                   help="only tenders published before this ISO date, e.g. 2026-01-01")
+    p.add_argument("--older-than-days", type=int, default=0,
+                   help="only tenders published at least this many days ago "
+                        "(computed against today; ignored if --before is given)")
+    p.add_argument("--apply", action="store_true",
+                   help="actually release; without this it only reports")
+    args = p.parse_args()
+    setup_logging(logging.DEBUG if args.verbose else logging.INFO)
+    from .retention import cutoff_for_days, discard
+
+    before = args.before
+    if not before and args.older_than_days:
+        before = cutoff_for_days(args.older_than_days)
+    print(json.dumps(discard(args.db, limit=args.limit, before=before,
+                             dry_run=not args.apply, progress=print), indent=2))
+
+
 def unzip_cmd() -> None:
     p = _common_parser("Unpack captured zip bundles into individual documents")
     p.add_argument("--limit", type=int, default=0, help="0 = all captured zips")

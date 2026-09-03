@@ -1,0 +1,194 @@
+"""What this archive keeps forever, and what it only reads.
+
+Not every document is equally at risk, and until 2026-09-03 this project
+treated them as if they were. Measured across the whole corpus, the portal's
+behaviour splits cleanly in two:
+
+===========================  =========  ==========  ==================
+section                      captured   lost        observed lifetime
+===========================  =========  ==========  ==================
+NIT Document                    28,613  51,591      median 4 days
+Work Item Documents             21,822  76,527      median 4 days
+Award of Contract              104,993       0      up to 11.6 years
+Stage summary                  647,452   1,956      up to 11.7 years
+===========================  =========  ==========  ==================
+
+The tender-phase documents are *ephemeral*. They are taken down within days of
+bidding closing — 100% of the NIT and work-item documents for tenders
+published in 2022, 2023, 2024 and 2025 were already gone before this archive
+could reach them, and only the 2026 ones survive. When one of those is lost it
+is lost everywhere; this archive is the only remaining copy, which is the
+entire reason the project exists.
+
+The award and stage documents are not. The portal serves them for over a
+decade: 42% of the award documents here were fetched more than a year after
+their tender was published, and the oldest successful fetch was 11.6 years
+after. For the same 2024 tenders where all 5,145 NIT documents had already
+gone, 1,903 award documents were still there to take.
+
+So they are treated differently, at the user's direction (2026-09-03): the
+data inside every document is extracted and kept forever, and the *bytes* of
+the portal-durable ones are released once that extraction is safely done.
+They cost 263.7 GB — 86% of storage — to hold copies of things the source
+still publishes, while the 41.8 GB that can never be recovered is the part
+worth paying for.
+
+**Nothing here is a shortcut around capture.** Every document is still
+downloaded and still parsed. This module runs strictly *after* the data is in
+the database, and it refuses to touch a document whose data is not there yet —
+see ``_ELIGIBLE`` for the exact conditions. Releasing bytes we have read is a
+storage decision; not reading them would be a different and much worse one.
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+from . import objstore
+from .config import load_config
+from .db import connect, init_db
+from .util import now_iso
+
+log = logging.getLogger("retention")
+
+# Sections the portal keeps for years, so a released copy can be fetched again.
+# Adding to this set means deciding that the source will still have the
+# document years from now — justify it with loss statistics like the table
+# above, not with how big the files happen to be.
+PORTAL_DURABLE = ("Award of Contract", "Stage summary")
+
+# Everything else is kept forever and this module must never touch it. Named
+# explicitly rather than derived as "not durable" so that a new section
+# appearing in the corpus is retained by default: the failure mode of guessing
+# wrong here is permanent, one-way data loss.
+IRREPLACEABLE = ("NIT Document", "Work Item Documents", "PreBid Meeting Document",
+                 "Extracted from zip", "Extracted from rar")
+
+# A document is eligible to have its bytes released only when everything it
+# carries is already recorded somewhere else:
+#
+#   * ``doc_text`` holds its extracted text, so the words remain searchable and
+#     quotable without the file;
+#   * for an award document, ``tenders.award_probed_at`` is set, which is what
+#     enrich_awards writes once it has read the PDF. That matters beyond the
+#     text: the award date and signing officer come out of the PDF's *digital
+#     signature dictionary*, not its text, so text alone is not proof the
+#     document has been fully mined;
+#   * for a stage document, ``tenders.stage_summary_at`` is set, which is when
+#     stage_summary parsed the bid table into ``stage_summary_json``.
+#
+# The ordering is the whole safety property. Discarding before extraction would
+# turn a storage saving into silent data loss, and 42,058 documents were still
+# waiting on extraction when this was written.
+_ELIGIBLE = """
+    SELECT d.id, d.stored_path, d.byte_size, d.section
+      FROM documents d
+      JOIN doc_text x ON x.document_id = d.id AND x.char_count > 0
+      JOIN tenders  t ON t.tender_id   = d.tender_id
+     WHERE d.status = 'captured'
+       AND d.stored_path IS NOT NULL
+       AND d.discarded_at IS NULL
+       AND d.section IN (?, ?)
+       AND ( (d.section = 'Award of Contract' AND t.award_probed_at IS NOT NULL)
+          OR (d.section = 'Stage summary'     AND t.stage_summary_at IS NOT NULL) )
+"""
+
+
+def eligible_count(db_path=None, *, before: str | None = None) -> dict:
+    """How many documents could be released, and how much they hold."""
+    cfg = load_config()
+    conn = connect(db_path or cfg.db_path, read_only=True)
+    sql = _ELIGIBLE
+    params: list = list(PORTAL_DURABLE)
+    if before:
+        sql += " AND t.published_date < ?"
+        params.append(before)
+    try:
+        rows = conn.execute(
+            f"SELECT COUNT(*) n, COALESCE(SUM(byte_size),0) b FROM ({sql})",
+            params).fetchone()
+        return {"documents": rows[0], "bytes": rows[1]}
+    finally:
+        conn.close()
+
+
+def cutoff_for_days(days: int) -> str:
+    """ISO date ``days`` before today, for use as ``before``."""
+    from datetime import datetime, timedelta, timezone
+    return (datetime.now(timezone.utc) - timedelta(days=days)).date().isoformat()
+
+
+def discard(db_path=None, *, limit: int = 0, before: str | None = None,
+            dry_run: bool = True, progress=None) -> dict:
+    """Release the bytes of documents whose data is already extracted.
+
+    ``before`` restricts to tenders published before an ISO date, which is how
+    a first bulk pass is kept to older material while the mechanism is watched.
+
+    Local file first, then the bucket, and only then is ``discarded_at``
+    written. In that order a crash anywhere leaves the row still claiming the
+    document is held, which costs a retry; the reverse order would leave the
+    database asserting we hold bytes that are gone, and a reader would find a
+    dead link where the archive promised evidence.
+
+    ``dry_run`` defaults to True, matching objstore.reclaim — this deletes
+    things, so it does not do so by accident.
+    """
+    _p = progress or (lambda m: log.info("%s", m))
+    cfg = load_config()
+    db_path = db_path or cfg.db_path
+    init_db(db_path)
+    root = cfg.db_path.parent.parent
+    conn = connect(db_path)
+    stats = {"examined": 0, "released": 0, "freed_bytes": 0,
+             "local_removed": 0, "remote_removed": 0, "failed": 0,
+             "dry_run": dry_run}
+    if not objstore.configured():
+        _p("no object store configured; refusing to discard")
+        return stats
+    sql = _ELIGIBLE
+    params: list = list(PORTAL_DURABLE)
+    if before:
+        sql += " AND t.published_date < ?"
+        params.append(before)
+    sql += " ORDER BY d.id"
+    if limit:
+        sql += f" LIMIT {int(limit)}"
+    try:
+        for row in conn.execute(sql, params).fetchall():
+            stats["examined"] += 1
+            stored = row["stored_path"]
+            if dry_run:
+                stats["released"] += 1
+                stats["freed_bytes"] += row["byte_size"] or 0
+                continue
+            local = root / stored
+            if local.exists():
+                try:
+                    local.unlink()
+                    stats["local_removed"] += 1
+                except OSError as exc:
+                    log.warning("could not remove %s: %s", local, exc)
+                    stats["failed"] += 1
+                    continue
+            if not objstore.delete(stored):
+                # The bucket copy is still there; leaving discarded_at unset
+                # means the next pass tries again rather than the row silently
+                # claiming a release that only half happened.
+                stats["failed"] += 1
+                continue
+            stats["remote_removed"] += 1
+            conn.execute("UPDATE documents SET discarded_at=? WHERE id=?",
+                         (now_iso(), row["id"]))
+            conn.commit()
+            stats["released"] += 1
+            stats["freed_bytes"] += row["byte_size"] or 0
+            if stats["released"] % 500 == 0:
+                _p(f"  released {stats['released']:,} "
+                   f"({stats['freed_bytes']/2**30:.2f} GiB)")
+    finally:
+        conn.close()
+    _p(f"{stats['examined']:,} examined | {stats['released']:,} released "
+       f"{stats['freed_bytes']/2**30:.2f} GiB | {stats['failed']:,} failed")
+    return stats
