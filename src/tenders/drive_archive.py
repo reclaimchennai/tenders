@@ -43,6 +43,7 @@ import concurrent.futures as cf
 import hashlib
 import logging
 import shutil
+import sqlite3
 import subprocess
 import tarfile
 import tempfile
@@ -160,6 +161,46 @@ def _upload(tar_path: Path, progress) -> bool:
     return True
 
 
+def _record(conn, name: str, size: int, digest: str, written: list[int],
+            progress, attempts: int = 6) -> bool:
+    """Write the bookkeeping for an archive that is already on Drive.
+
+    Retried, because this is the one write that must not be lost. The upload
+    ahead of it takes minutes and five writers share this database: on
+    2026-09-03 a run died here with "database is locked" *after* uploading
+    2 GiB, leaving an orphan archive on Drive and its documents still pending —
+    the work done twice and the space paid for twice.
+
+    30s of busy_timeout was not enough under a backfill; this waits minutes.
+    Nothing is marked archived unless the whole transaction commits, so a
+    genuine failure still leaves the documents pending rather than claiming a
+    copy that the database cannot point to.
+    """
+    delay = 2.0
+    for attempt in range(1, attempts + 1):
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "INSERT INTO drive_archives (name, created_at, byte_size,"
+                " doc_count, sha256, verified_at) VALUES (?,?,?,?,?,?)",
+                (name, now_iso(), size, len(written), digest, now_iso()))
+            conn.executemany(
+                "UPDATE documents SET drive_archive=? WHERE id=?",
+                [(name, i) for i in written])
+            conn.commit()
+            return True
+        except sqlite3.OperationalError as exc:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+            progress(f"  recording {name} failed (attempt {attempt}/{attempts}): {exc}")
+            if attempt < attempts:
+                time.sleep(delay)
+                delay = min(delay * 2, 60.0)
+    return False
+
+
 def run(db_path=None, *, limit: int = 0, max_archives: int = 0,
         dry_run: bool = True, progress=None) -> dict:
     """Batch un-archived documents into tars and ship them to Drive.
@@ -175,7 +216,10 @@ def run(db_path=None, *, limit: int = 0, max_archives: int = 0,
     db_path = db_path or cfg.db_path
     init_db(db_path)
     root = cfg.db_path.parent.parent
-    conn = connect(db_path)
+    # Five writers share this database during a backfill and this job holds
+    # its bytes on Drive before it writes anything, so waiting is always
+    # cheaper than failing — see _record.
+    conn = connect(db_path, busy_timeout_ms=120_000)
     stats = {"pending": 0, "archived": 0, "archives": 0, "bytes": 0,
              "unreadable": 0, "failed": 0, "dry_run": dry_run}
     try:
@@ -250,14 +294,16 @@ def run(db_path=None, *, limit: int = 0, max_archives: int = 0,
                 if not _upload(tar_path, _p):
                     stats["failed"] += 1
                     return False
-                conn.execute(
-                    "INSERT INTO drive_archives (name, created_at, byte_size,"
-                    " doc_count, sha256, verified_at) VALUES (?,?,?,?,?,?)",
-                    (name, now_iso(), size, len(written), digest, now_iso()))
-                conn.executemany(
-                    "UPDATE documents SET drive_archive=? WHERE id=?",
-                    [(name, i) for i in written])
-                conn.commit()
+                if not _record(conn, name, size, digest, written, _p):
+                    # The bytes ARE on Drive; only the bookkeeping failed, so
+                    # the archive is now an orphan up there and its documents
+                    # stay pending for a later run. Named in the log because
+                    # that is the only way anyone finds it again.
+                    _p(f"  ORPHAN on Drive: {name} uploaded but not recorded; "
+                       f"its {len(written):,} documents remain pending. Delete "
+                       f"it from {DRIVE_REMOTE} or it wastes space forever.")
+                    stats["failed"] += 1
+                    return False
                 stats["archives"] += 1
                 stats["archived"] += len(written)
                 stats["bytes"] += size
