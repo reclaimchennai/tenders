@@ -53,6 +53,7 @@ from pathlib import Path
 from . import objstore
 from .config import load_config
 from .db import connect, init_db
+from .site_guard import checkpoint_if_large
 from .util import now_iso
 
 log = logging.getLogger("drive_archive")
@@ -234,7 +235,7 @@ def run(db_path=None, *, limit: int = 0, max_archives: int = 0,
         batch_bytes = 0
 
         def flush() -> bool:
-            nonlocal batch, batch_bytes
+            nonlocal batch, batch_bytes, conn
             if not batch:
                 return True
             seq = conn.execute(
@@ -312,6 +313,23 @@ def run(db_path=None, *, limit: int = 0, max_archives: int = 0,
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
                 batch, batch_bytes = [], 0
+                # Reopen between archives rather than holding one connection
+                # for the whole run. Found on 2026-09-03: this run held its
+                # connection for 5+ minutes across multiple archives while a
+                # newly launched historical backfill added its own write
+                # pressure, and wal_checkpoint(TRUNCATE) reported "wrote back
+                # 62736/62736 frames but could not truncate — another
+                # connection is still on an older snapshot" three ticks in a
+                # row while the WAL climbed past 1.5 GB. Exactly the failure
+                # mode value_estimate.py hit and fixed the same way earlier
+                # that day: each read/write here is brief, but the snapshot a
+                # connection holds outlives the statement that took it, so a
+                # connection kept open across several minutes of fetching and
+                # uploading pins the WAL for that whole stretch regardless of
+                # how short its own queries are.
+                conn.close()
+                conn = connect(db_path, busy_timeout_ms=120_000)
+                checkpoint_if_large(db_path, progress=_p)
 
         for row in rows:
             size = row["byte_size"] or 0
