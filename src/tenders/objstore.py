@@ -25,6 +25,7 @@ the reader disagreeing about which bucket they mean.
 
 from __future__ import annotations
 
+import concurrent.futures as cf
 import configparser
 import datetime as _dt
 import hashlib
@@ -36,6 +37,14 @@ import urllib.parse
 from pathlib import Path
 
 log = logging.getLogger("objstore")
+
+# Concurrent HEAD requests during a reclaim pass. Was fully sequential — one
+# HEAD per existing local file — which was fine when reclaim usually found a
+# nearly-empty local tree, but not when 157,116 local files piled up during a
+# Drive backfill: that measured over 30 minutes and the unit's own
+# TimeoutStartSec killed three runs in a row. Matches drive_archive's fetch
+# pool, against the same bucket.
+HEAD_WORKERS = 24
 
 RCLONE_CONF = Path.home() / ".config" / "rclone" / "rclone.conf"
 # The rclone remote and bucket the migration writes to.
@@ -300,34 +309,53 @@ def reclaim(db_path=None, *, limit: int = 0, min_age_days: int = 0,
         sql += " ORDER BY stored_path"
         if limit:
             sql += f" LIMIT {int(limit)}"
-        for row in conn.execute(sql).fetchall():
-            stats["examined"] += 1
-            path = root / row["stored_path"]
-            if not path.exists():
-                stats["already_gone"] += 1
-                continue
-            meta = head(row["stored_path"])
-            if meta is None:
-                stats["missing_remote"] += 1
-                continue
-            local_size = path.stat().st_size
-            if meta["size"] != local_size or (
-                    row["byte_size"] and row["byte_size"] != local_size):
-                stats["size_mismatch"] += 1
-                _p(f"  SIZE MISMATCH, keeping {row['stored_path']}: "
-                   f"local={local_size} remote={meta['size']} db={row['byte_size']}")
-                continue
-            if not dry_run:
-                try:
-                    path.unlink()
-                except OSError as exc:
-                    _p(f"  could not remove {path}: {exc}")
+        rows = conn.execute(sql).fetchall()
+        stats["examined"] = len(rows)
+
+        # path.exists() is a local stat and stays sequential; only the HEAD
+        # requests are farmed out. This is the fix for a real outage: with the
+        # local corpus at 157,116 files (a Drive backfill in progress was
+        # holding back reclaim's usual upstream), one HEAD each sequentially
+        # measured over 30 minutes and the unit's own start timeout killed it
+        # three runs running. Concurrent, matching drive_archive's fetch pool.
+        present = [row for row in rows if (root / row["stored_path"]).exists()]
+        stats["already_gone"] = len(rows) - len(present)
+
+        def _check(row):
+            return row, head(row["stored_path"])
+
+        with cf.ThreadPoolExecutor(max_workers=HEAD_WORKERS) as pool:
+            results = pool.map(_check, present)
+            for row, meta in results:
+                path = root / row["stored_path"]
+                if meta is None:
+                    stats["missing_remote"] += 1
                     continue
-            stats["removed"] += 1
-            stats["freed_bytes"] += local_size
-            if stats["removed"] % 500 == 0:
-                _p(f"  {stats['removed']:,} verified"
-                   f" ({stats['freed_bytes']/2**30:.1f} GiB)")
+                try:
+                    local_size = path.stat().st_size
+                except OSError:
+                    # Removed by something else between the exists() check
+                    # above and here (another reclaim run, a manual cleanup) —
+                    # nothing left to verify or delete.
+                    stats["already_gone"] += 1
+                    continue
+                if meta["size"] != local_size or (
+                        row["byte_size"] and row["byte_size"] != local_size):
+                    stats["size_mismatch"] += 1
+                    _p(f"  SIZE MISMATCH, keeping {row['stored_path']}: "
+                       f"local={local_size} remote={meta['size']} db={row['byte_size']}")
+                    continue
+                if not dry_run:
+                    try:
+                        path.unlink()
+                    except OSError as exc:
+                        _p(f"  could not remove {path}: {exc}")
+                        continue
+                stats["removed"] += 1
+                stats["freed_bytes"] += local_size
+                if stats["removed"] % 500 == 0:
+                    _p(f"  {stats['removed']:,} verified"
+                       f" ({stats['freed_bytes']/2**30:.1f} GiB)")
     finally:
         conn.close()
     verb = "would free" if dry_run else "freed"

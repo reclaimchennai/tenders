@@ -129,6 +129,38 @@ def cutoff_for_days(days: int) -> str:
     return (datetime.now(timezone.utc) - timedelta(days=days)).date().isoformat()
 
 
+def _mark_discarded(conn, document_id: int, attempts: int = 6) -> bool:
+    """Record a release that has already happened, tolerating a busy database.
+
+    Called only after both copies of a document are already gone, which is
+    what makes retrying essential rather than merely nice: an ordinary write
+    that fails leaves the prior state standing, but this one's prior state was
+    already destroyed by the two deletes before it. A 30s busy_timeout was not
+    enough under five concurrent writers on 2026-09-03 — it self-healed on the
+    next pass only because objstore.delete() treats a 404 as success, not
+    because anything here caught the failure.
+    """
+    import sqlite3
+    import time as _time
+
+    delay = 1.0
+    for attempt in range(1, attempts + 1):
+        try:
+            conn.execute("UPDATE documents SET discarded_at=? WHERE id=?",
+                        (now_iso(), document_id))
+            conn.commit()
+            return True
+        except sqlite3.OperationalError:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+            if attempt < attempts:
+                _time.sleep(delay)
+                delay = min(delay * 2, 30.0)
+    return False
+
+
 def discard(db_path=None, *, limit: int = 0, before: str | None = None,
             dry_run: bool = True, progress=None) -> dict:
     """Release the bytes of documents whose data is already extracted.
@@ -150,7 +182,10 @@ def discard(db_path=None, *, limit: int = 0, before: str | None = None,
     db_path = db_path or cfg.db_path
     init_db(db_path)
     root = cfg.db_path.parent.parent
-    conn = connect(db_path)
+    # Five writers share this database during a backfill, and this pass runs
+    # for its whole duration on one connection — see _mark_discarded for why a
+    # short timeout here is worse than usual.
+    conn = connect(db_path, busy_timeout_ms=60_000)
     stats = {"examined": 0, "released": 0, "freed_bytes": 0,
              "local_removed": 0, "remote_removed": 0, "failed": 0,
              "dry_run": dry_run}
@@ -189,9 +224,22 @@ def discard(db_path=None, *, limit: int = 0, before: str | None = None,
                 stats["failed"] += 1
                 continue
             stats["remote_removed"] += 1
-            conn.execute("UPDATE documents SET discarded_at=? WHERE id=?",
-                         (now_iso(), row["id"]))
-            conn.commit()
+            # Both copies are already gone by this point, which is what makes
+            # this write different from an ordinary update: failing to record
+            # it does not leave the old state intact, it leaves the database
+            # believing bytes exist that do not. On 2026-09-03 this hit
+            # "database is locked" under five concurrent writers after 2,000
+            # clean releases and crashed the whole run uncaught — one document
+            # was left claiming its bytes were held when they were not, until
+            # the next pass's objstore.delete() returned true-on-404 and
+            # self-healed it. Retrying here is what stops that gap opening at
+            # all rather than relying on the next run to close it.
+            if not _mark_discarded(conn, row["id"]):
+                stats["failed"] += 1
+                _p(f"  COULD NOT RECORD the release of {stored} (id={row['id']}) "
+                   f"after retries; its bytes are already gone from disk and R2 "
+                   f"but the database still shows it held — will retry next pass")
+                continue
             stats["released"] += 1
             stats["freed_bytes"] += row["byte_size"] or 0
             if stats["released"] % 500 == 0:
