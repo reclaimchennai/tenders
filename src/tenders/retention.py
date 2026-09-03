@@ -48,6 +48,7 @@ from pathlib import Path
 from . import objstore
 from .config import load_config
 from .db import connect, init_db
+from .site_guard import checkpoint_if_large
 from .util import now_iso
 
 log = logging.getLogger("retention")
@@ -103,6 +104,18 @@ _ELIGIBLE = """
        AND ( (d.section = 'Award of Contract' AND t.award_probed_at IS NOT NULL)
           OR (d.section = 'Stage summary'     AND t.stage_summary_at IS NOT NULL) )
 """
+
+# How often the connection is closed and reopened during a pass. Matches
+# value_estimate.REOPEN_READER_EVERY and the same fix applied to
+# drive_archive.py the same day: a connection held for the whole run keeps an
+# aging read snapshot alive, and other connections' writes can start failing
+# against it with SQLITE_BUSY_SNAPSHOT (fails in well under a second, not the
+# 60s busy_timeout — retrying the identical statement fails identically every
+# time) long before this pass itself hits a checkpoint-truncation problem. A
+# run releasing thousands of documents at roughly one every few seconds
+# (each costs an R2 DELETE round trip) can run for the better part of an hour;
+# reopening periodically caps how long any one snapshot can go stale.
+REOPEN_EVERY = 200
 
 
 def eligible_count(db_path=None, *, before: str | None = None) -> dict:
@@ -203,6 +216,15 @@ def discard(db_path=None, *, limit: int = 0, before: str | None = None,
     try:
         for row in conn.execute(sql, params).fetchall():
             stats["examined"] += 1
+            if stats["examined"] % REOPEN_EVERY == 0:
+                # Unconditional, checked before any of this row's own outcome
+                # is known — not only on the success path. A stretch of
+                # consecutive local-unlink or remote-delete failures (the
+                # continue targets below) must not be able to skip this and
+                # extend exactly the stale-snapshot window it exists to bound.
+                conn.close()
+                conn = connect(db_path, busy_timeout_ms=60_000)
+                checkpoint_if_large(db_path, progress=_p)
             stored = row["stored_path"]
             if dry_run:
                 stats["released"] += 1

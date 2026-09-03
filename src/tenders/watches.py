@@ -90,6 +90,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode
@@ -714,7 +715,16 @@ def run_watches(db_path: Path | None = None, *, cfg=None, dry_run: bool = False,
         log.warning("no VAPID key configured; nothing can be delivered")
         return {"skipped": "no vapid key"}
 
-    conn = connect(db_path)
+    # The default 30s busy_timeout failed 100% of runs (36/36 over three
+    # hours) on 2026-09-03 under the combined load of five scrapers plus the
+    # Drive backfill, reclaim and retention timers — "database is locked" on
+    # an ordinary UPDATE, not the WAL-checkpoint snapshot conflict that hit
+    # drive_archive.py and retention.py the same day. That is a different and
+    # simpler failure: two writers wanting the same lock, not one connection
+    # holding a stale read snapshot. PRAGMA busy_timeout already retries at
+    # the SQLite level before Python ever sees an error, so raising it is the
+    # whole fix here — no bespoke retry loop needed, unlike those two.
+    conn = connect(db_path, busy_timeout_ms=90_000)
     stats = {"subscriptions": 0, "watches": 0, "alerts": 0, "matches": 0,
              "changes": 0, "pushes": 0, "failed": 0, "dropped": 0, "deferred": 0}
     try:
@@ -724,98 +734,118 @@ def run_watches(db_path: Path | None = None, *, cfg=None, dry_run: bool = False,
             (now_utc.isoformat(),))]
         stats["subscriptions"] = len(subs)
         for sub in subs:
-            # Two queues, drained alerts-first. A bookmarked tender being
-            # cancelled or awarded is news about something the reader went out
-            # of their way to follow; a new search match is news about a filter.
-            # When the per-device ceiling bites, the filter is what should lose.
-            watch_queue: list[tuple[dict, dict]] = []   # (payload, commit-info)
-            alert_queue: list[tuple[dict, dict]] = []
+            try:
+                # Two queues, drained alerts-first. A bookmarked tender being
+                # cancelled or awarded is news about something the reader went out
+                # of their way to follow; a new search match is news about a filter.
+                # When the per-device ceiling bites, the filter is what should lose.
+                watch_queue: list[tuple[dict, dict]] = []   # (payload, commit-info)
+                alert_queue: list[tuple[dict, dict]] = []
 
-            for row in conn.execute(
-                    "SELECT * FROM watches WHERE subscription_id=? AND active=1",
-                    (sub["id"],)):
-                watch = dict(row)
-                stats["watches"] += 1
-                last = _parse_iso(watch.get("last_notified_at"))
-                if last and last > now_utc.replace(tzinfo=None) - timedelta(
-                        minutes=opts["min_gap_minutes"]):
-                    continue
-                matches = new_matches(conn, watch, now=now,
-                                      fresh_days=opts["fresh_days"],
-                                      scan_limit=opts["scan_limit"])
-                if not matches:
-                    conn.execute("UPDATE watches SET last_checked_at=? WHERE id=?",
-                                 (now_utc.isoformat(), watch["id"]))
-                    continue
-                stats["matches"] += len(matches)
-                pairs = _watch_payloads(watch, matches,
-                                        int(opts["max_tender_pushes"]),
-                                        opts["batch_names"])
-                watch_queue += [(payload, {"watch": watch, "matches": covered})
-                                for payload, covered in pairs]
-                # The high-water mark may only pass a tender we have actually
-                # spoken about, so it moves once, on the last notification of
-                # this watch's set, and to the newest date in the whole set. If
-                # the device's ceiling cuts the set short the mark stays put and
-                # the floor keeps looking far enough back to find the remainder
-                # next pass — otherwise the oldest matches would drop below a
-                # floor raised on their behalf and never be seen again.
-                watch_queue[-1][1]["hwm_matches"] = matches
+                for row in conn.execute(
+                        "SELECT * FROM watches WHERE subscription_id=? AND active=1",
+                        (sub["id"],)):
+                    watch = dict(row)
+                    stats["watches"] += 1
+                    last = _parse_iso(watch.get("last_notified_at"))
+                    if last and last > now_utc.replace(tzinfo=None) - timedelta(
+                            minutes=opts["min_gap_minutes"]):
+                        continue
+                    matches = new_matches(conn, watch, now=now,
+                                          fresh_days=opts["fresh_days"],
+                                          scan_limit=opts["scan_limit"])
+                    if not matches:
+                        conn.execute("UPDATE watches SET last_checked_at=? WHERE id=?",
+                                     (now_utc.isoformat(), watch["id"]))
+                        continue
+                    stats["matches"] += len(matches)
+                    pairs = _watch_payloads(watch, matches,
+                                            int(opts["max_tender_pushes"]),
+                                            opts["batch_names"])
+                    watch_queue += [(payload, {"watch": watch, "matches": covered})
+                                    for payload, covered in pairs]
+                    # The high-water mark may only pass a tender we have actually
+                    # spoken about, so it moves once, on the last notification of
+                    # this watch's set, and to the newest date in the whole set. If
+                    # the device's ceiling cuts the set short the mark stays put and
+                    # the floor keeps looking far enough back to find the remainder
+                    # next pass — otherwise the oldest matches would drop below a
+                    # floor raised on their behalf and never be seen again.
+                    watch_queue[-1][1]["hwm_matches"] = matches
 
-            changed: list[tuple[dict, list[str]]] = []
-            for row in conn.execute(
-                    "SELECT * FROM tender_alerts WHERE subscription_id=? AND active=1",
-                    (sub["id"],)):
-                alert = dict(row)
-                stats["alerts"] += 1
-                events, baseline = detect_changes(
-                    conn, alert, now=now, award_fresh_days=opts["award_fresh_days"])
-                if baseline is None:
-                    continue
-                # Written whether or not anything is announced: an unannounced
-                # difference is this archive catching up, and it must be absorbed
-                # so the next pass does not re-examine it.
-                conn.execute(
-                    "UPDATE tender_alerts SET baseline_at=?, base_status=?,"
-                    " base_corrigendum_count=?, base_cancelled_at=?, base_awarded_at=?,"
-                    " base_award_value=?, base_closing_date=?, base_doc_versions=?"
-                    " WHERE id=?",
-                    (now_utc.isoformat(), baseline["base_status"],
-                     baseline["base_corrigendum_count"], baseline["base_cancelled_at"],
-                     baseline["base_awarded_at"], baseline["base_award_value"],
-                     baseline["base_closing_date"], baseline["base_doc_versions"],
-                     alert["id"]))
-                if events:
-                    alert["_state"] = _snapshot(conn, alert["tender_id"]) or alert
-                    changed.append((alert, events))
-            if changed:
-                stats["changes"] += len(changed)
-                alert_queue.append((_alert_payload(changed, opts["batch_names"]),
-                                    {"alerts": [a for a, _ in changed]}))
-            conn.commit()
+                changed: list[tuple[dict, list[str]]] = []
+                for row in conn.execute(
+                        "SELECT * FROM tender_alerts WHERE subscription_id=? AND active=1",
+                        (sub["id"],)):
+                    alert = dict(row)
+                    stats["alerts"] += 1
+                    events, baseline = detect_changes(
+                        conn, alert, now=now, award_fresh_days=opts["award_fresh_days"])
+                    if baseline is None:
+                        continue
+                    # Written whether or not anything is announced: an unannounced
+                    # difference is this archive catching up, and it must be absorbed
+                    # so the next pass does not re-examine it.
+                    conn.execute(
+                        "UPDATE tender_alerts SET baseline_at=?, base_status=?,"
+                        " base_corrigendum_count=?, base_cancelled_at=?, base_awarded_at=?,"
+                        " base_award_value=?, base_closing_date=?, base_doc_versions=?"
+                        " WHERE id=?",
+                        (now_utc.isoformat(), baseline["base_status"],
+                         baseline["base_corrigendum_count"], baseline["base_cancelled_at"],
+                         baseline["base_awarded_at"], baseline["base_award_value"],
+                         baseline["base_closing_date"], baseline["base_doc_versions"],
+                         alert["id"]))
+                    if events:
+                        alert["_state"] = _snapshot(conn, alert["tender_id"]) or alert
+                        changed.append((alert, events))
+                if changed:
+                    stats["changes"] += len(changed)
+                    alert_queue.append((_alert_payload(changed, opts["batch_names"]),
+                                        {"alerts": [a for a, _ in changed]}))
+                conn.commit()
 
-            queue = alert_queue + watch_queue
-            cap = int(opts["max_pushes_per_subscription"])
-            stats["deferred"] += max(0, len(queue) - cap)
-            for payload, info in queue[:cap]:
-                if dry_run:
-                    stats["pushes"] += 1
-                    _commit_sent(conn, info, now_utc)
-                    continue
-                result = push_mod.send(
-                    vapid,
-                    {"endpoint": sub["endpoint"],
-                     "keys": {"p256dh": sub["p256dh"], "auth": sub["auth"]}},
-                    payload,
-                    topic=payload.get("topic")
-                    or payload["tag"].replace("-", "")[:32])
-                _apply_result(conn, sub, result, now_utc, stats)
-                if result.ok:
-                    stats["pushes"] += 1
-                    _commit_sent(conn, info, now_utc)
-                if result.action in ("delete", "backoff"):
-                    break
-            conn.commit()
+                queue = alert_queue + watch_queue
+                cap = int(opts["max_pushes_per_subscription"])
+                stats["deferred"] += max(0, len(queue) - cap)
+                for payload, info in queue[:cap]:
+                    if dry_run:
+                        stats["pushes"] += 1
+                        _commit_sent(conn, info, now_utc)
+                        continue
+                    result = push_mod.send(
+                        vapid,
+                        {"endpoint": sub["endpoint"],
+                         "keys": {"p256dh": sub["p256dh"], "auth": sub["auth"]}},
+                        payload,
+                        topic=payload.get("topic")
+                        or payload["tag"].replace("-", "")[:32])
+                    _apply_result(conn, sub, result, now_utc, stats)
+                    if result.ok:
+                        stats["pushes"] += 1
+                        _commit_sent(conn, info, now_utc)
+                    if result.action in ("delete", "backoff"):
+                        break
+                conn.commit()
+            except sqlite3.OperationalError as exc:
+                # A stale read snapshot from earlier in this same pass, not
+                # ordinary lock contention: SQLITE_BUSY_SNAPSHOT fails fast
+                # (observed: 0.36s, not the 90s busy_timeout) and retrying the
+                # identical statement on the same connection fails identically
+                # every time. Found on 2026-09-03 when this crashed 100% of
+                # runs (36/36 over three hours) under concurrent write load
+                # from five scrapers plus the Drive backfill, reclaim and
+                # retention timers. conn.rollback() discards only this one
+                # subscription's not-yet-committed work — matches and alert
+                # baselines are recomputed from current data next pass, which
+                # is idempotent — and takes a fresh snapshot for the next
+                # subscription rather than repeating the same failure for
+                # every remaining one.
+                log.warning("subscription %s: stale snapshot, skipping this"
+                           " pass (%s)", sub.get("id"), exc)
+                conn.rollback()
+                stats["deferred"] += 1
+                continue
 
         stats["pruned"] = prune(conn, days=opts["prune_days"])
     finally:

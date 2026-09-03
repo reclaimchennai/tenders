@@ -191,3 +191,70 @@ def test_a_document_with_no_drive_copy_is_never_released(tmp_path, store):
     assert retention.discard(_db(tmp_path), dry_run=False)["released"] == 0
     assert store == []
     assert (tmp_path / "data" / "docs" / "T1" / "a.pdf").exists()
+
+
+def test_the_connection_is_reopened_during_a_long_pass(tmp_path, monkeypatch):
+    """The third instance of the same bug found on 2026-09-03.
+
+    value_estimate.py and drive_archive.py both held one connection for their
+    whole run and both caused real incidents; this module's own write
+    (_mark_discarded) got a retry the same day, but the connection reading the
+    eligible-rows list was never reopened. A long-lived connection's aging
+    read snapshot can make an *unrelated* connection's ordinary write fail
+    with SQLITE_BUSY_SNAPSHOT — observed live: a saved-search notifier crashed
+    100% of its runs while this pass was mid-flight, failing in well under a
+    second, nowhere near any busy_timeout, because retrying the identical
+    statement against the same stale snapshot fails identically every time.
+    """
+    db = tmp_path / "t.db"
+    init_db(db)
+    conn = sqlite3.connect(db)
+    for i in range(5):
+        tid = f"T{i}"
+        conn.execute(
+            "INSERT INTO tenders (tender_id, title, source, status,"
+            " published_date, first_seen_at, last_updated_at, award_probed_at)"
+            " VALUES (?,?,'scraped','detailed','2025-01-01T00:00:00',?,?,?)",
+            (tid, tid, now_iso(), now_iso(), now_iso()))
+        conn.execute(
+            "INSERT INTO documents (tender_id, filename, section, source,"
+            " stored_path, byte_size, status, drive_archive)"
+            " VALUES (?,'a.pdf','Award of Contract','scraped',?,10,'captured',"
+            " 'tender-docs-00001.tar')", (tid, f"data/docs/{tid}/a.pdf"))
+        did = conn.execute("SELECT id FROM documents WHERE tender_id=?",
+                           (tid,)).fetchone()[0]
+        conn.execute(
+            "INSERT INTO doc_text (document_id, text, method, char_count,"
+            " extracted_at) VALUES (?,'x','pdf_layer',1,?)", (did, now_iso()))
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(retention.objstore, "configured", lambda: True)
+    monkeypatch.setattr(retention.objstore, "delete", lambda p, **k: True)
+    monkeypatch.setattr(retention, "REOPEN_EVERY", 2)
+    monkeypatch.setattr(retention, "checkpoint_if_large", lambda *a, **k: False)
+
+    class Cfg:
+        db_path = db
+    monkeypatch.setattr(retention, "load_config", lambda: Cfg())
+
+    opened = []
+    real_connect = retention.connect
+
+    def counting_connect(path, **kw):
+        c = real_connect(path, **kw)
+        opened.append(c)
+        return c
+
+    monkeypatch.setattr(retention, "connect", counting_connect)
+
+    out = retention.discard(db, dry_run=False)
+
+    assert out["released"] == 5
+    assert len(opened) >= 3, "5 documents at REOPEN_EVERY=2 must reopen at least twice"
+    for c in opened:
+        try:
+            c.execute("SELECT 1")
+        except sqlite3.ProgrammingError:
+            continue
+        c.close()
