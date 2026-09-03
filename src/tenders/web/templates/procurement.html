@@ -144,7 +144,7 @@
     <tbody>
     {% for o in db.orgs %}
       <tr>
-        <td>{{ o.org.split('||')[0]|pretty }}</td>
+        <td>{{ o.org|pretty }}</td>
         <td class="num">{{ "{:,}".format(o.tenders) }}</td>
         <td class="num"><b>{{ "%.1f"|format(o.avg_bidders) }}</b></td>
       </tr>

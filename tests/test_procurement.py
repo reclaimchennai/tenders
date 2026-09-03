@@ -164,3 +164,37 @@ def test_pairs_below_the_threshold_are_not_named(conn):
         _bid(conn, f"P{i}", "FIRM B")
     conn.commit()
     assert p.repeat_pairs(conn) == []
+
+
+def test_sub_offices_of_the_same_department_are_one_row(conn):
+    """The real bug this was found from: the page showed "Corporation of
+    Chennai" five times with five different tender counts, because
+    organisation_chain is "Department||Regional Office||Zone||Ward" and every
+    level varies independently. Grouping on the whole chain put each
+    combination in its own row while the template displayed only the first
+    segment, so five distinct, individually-correct rows all rendered with the
+    identical label."""
+    for i in range(30):
+        _tender(conn, f"HQ{i}", org="Corporation of Chennai||Head Quarters,CoC")
+        _bid(conn, f"HQ{i}", "A")
+        _bid(conn, f"HQ{i}", "B")
+    for i in range(30):
+        _tender(conn, f"Z{i}", org="Corporation of Chennai||Regional Office North,CoC")
+        _bid(conn, f"Z{i}", "A")
+        _bid(conn, f"Z{i}", "B")
+    conn.commit()
+    rows = p.by_organisation(conn)
+    assert [r["org"] for r in rows] == ["Corporation of Chennai"]
+    assert rows[0]["tenders"] == 60
+
+
+def test_a_department_with_no_sub_office_is_not_dropped(conn):
+    """organisation_chain with no '||' at all must still match and yield the
+    whole string, not an empty one — the instr() search appends '||' first for
+    exactly this case."""
+    for i in range(50):
+        _tender(conn, f"S{i}", org="Standalone Department")
+        _bid(conn, f"S{i}", "A")
+        _bid(conn, f"S{i}", "B")
+    conn.commit()
+    assert p.by_organisation(conn)[0]["org"] == "Standalone Department"

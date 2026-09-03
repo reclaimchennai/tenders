@@ -197,9 +197,22 @@ def win_rates(conn, limit: int = 15) -> list[dict]:
 
 
 def by_organisation(conn, limit: int = 20) -> list[dict]:
-    """Competition and savings per department."""
+    """Competition per department.
+
+    Grouped on the *first* segment of organisation_chain, not the whole
+    chain. The chain is "Department||Regional Office||Zone||Ward" and every
+    level varies independently, so grouping on the full string put Corporation
+    of Chennai's head office, three regional offices and assorted zone/ward
+    combinations in separate rows — each one displaying the identical label
+    "Corporation of Chennai" with a different tender count, which reads as a
+    rendering bug even though the numbers were individually correct. The '||'
+    is appended before the search so a chain with no delimiter at all (a
+    department recorded with no sub-office) still matches instr() and yields
+    the whole string rather than an empty one.
+    """
     rows = conn.execute("""
-        SELECT t.organisation_chain org,
+        SELECT substr(t.organisation_chain, 1,
+                       instr(t.organisation_chain || '||', '||') - 1) org,
                COUNT(DISTINCT t.tender_id) tenders,
                AVG(bc.n) avg_bidders
           FROM tenders t

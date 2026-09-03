@@ -7,18 +7,30 @@ StartLimitBurst=10
 [Service]
 Type=oneshot
 WorkingDirectory=%h/projects/tender
-# Two passes: statuses 6-9 (AOC/Retender/Cancelled/Concluded) back to 2023-01,
-# then 1-5 (the pre-AOC stages) across the whole span. Each enumerate_window
-# call already skips windows crawl_state marks complete, so a killed or
-# restarted run resumes for free — it never re-walks a finished month.
+# Two passes: statuses 6-9 (AOC/Retender/Cancelled/Concluded) back to
+# 2016-01, then 1-5 (the pre-AOC stages) across the whole span.
+#
+# 2016-01 was chosen after 2023-01 turned out to be an earlier session's
+# arbitrary starting point, not a portal limit — confirmed on 2026-09-03 with
+# two one-page probes against the live search: 01/2020 alone returned 195
+# Cancelled records, and 01/2016 returned real rows too. Nothing before this
+# archive's own August 2026 launch is otherwise reachable except through this
+# surface, so every month back to 2016 that was never walked is tenders this
+# project has simply never asked the portal about.
+#
+# Each enumerate_window call already skips windows crawl_state marks complete,
+# so a killed or restarted run resumes for free and re-running this unit after
+# the 2023-01-11/2025-07 and 2023-01/2026-12 ranges already completed costs
+# nothing beyond the new 2016-01..2022-12 months — the old ones return
+# instantly as already-done.
 #
 # 8 workers at 0.5s (+0.3s jitter), each its own session (this surface is
 # captcha-gated, unlike the stage sweep) — moderate rather than the 16-worker
 # rate used once before, since this runs unattended and for hours at a time.
 # checkpoint_if_large and wait_until_healthy are wired into the same loop as
 # the stage sweep, so it shares the WAL and site-health guards.
-ExecStart=%h/projects/tender/.venv/bin/tenders-status-backfill --statuses 6,7,8,9 --start 2023-01 --end 2025-07 --workers 8 --interval 0.5 --jitter 0.3
-ExecStart=%h/projects/tender/.venv/bin/tenders-status-backfill --statuses 1,2,3,4,5 --start 2023-01 --end 2026-12 --workers 8 --interval 0.5 --jitter 0.3
+ExecStart=%h/projects/tender/.venv/bin/tenders-status-backfill --statuses 6,7,8,9 --start 2016-01 --end 2025-07 --workers 8 --interval 0.5 --jitter 0.3
+ExecStart=%h/projects/tender/.venv/bin/tenders-status-backfill --statuses 1,2,3,4,5 --start 2016-01 --end 2026-12 --workers 8 --interval 0.5 --jitter 0.3
 Restart=on-failure
 RestartSec=300
 Nice=10
