@@ -22,10 +22,18 @@ WorkingDirectory=%h/projects/tender
 # this is supposed to be protecting. A partially-written file cannot pass the
 # size checks, and a document is only considered once status='captured'.
 #
-# A full pass over 793,000 documents measures 12.5s, almost all of it local
-# stat() calls, so running this hourly costs essentially nothing.
+# A full pass is 12.5s when the local tree is near-empty, which is the normal
+# steady state — but "examined" is cheap stat() calls while "verify" is one R2
+# HEAD per file that still exists locally, and that cost is not fixed. On
+# 2026-09-03 a Drive backfill held back reclaim's usual upstream for hours,
+# the local tree grew to 157,116 files, and three scheduled runs in a row hit
+# this unit's own timeout before finishing a single pass — sequential HEAD
+# requests, since fixed to run concurrently (objstore.HEAD_WORKERS). 60
+# minutes is headroom for that recurring, not a guess: if it is not enough,
+# something is throttling R2 itself, and a failed run every hour surfaces
+# that rather than a silent multi-hour hang.
 ExecStart=%h/projects/tender/.venv/bin/tenders-reclaim --apply
-TimeoutStartSec=30min
+TimeoutStartSec=60min
 # Yields like every other maintenance unit here.
 Nice=10
 IOSchedulingClass=idle
