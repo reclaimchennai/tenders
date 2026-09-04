@@ -1,0 +1,28 @@
+[Unit]
+Description=TN Tenders mirror — recover text from documents stuck as 'missing' via the R2 fallback
+Documentation=file:%h/projects/tender/INCIDENT-2026-09-02.md
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/projects/tender
+# 218,192 documents were permanently stuck with method='missing' because
+# extraction only ever read local disk, and reclaim (before 2026-09-04) freed
+# local copies with no regard for whether extraction had run — see
+# extract_text.py's module docstring and objstore.reclaim's. Nothing here is
+# actually at risk: a random sample of the 'missing' rows was ten-for-ten
+# present in R2. This is a one-time catch-up recovering it, at explicit user
+# priority over site responsiveness — no site_guard yielding on this unit.
+#
+# --retry re-attempts rows recorded as error/missing/timeout; --workers 8
+# matches this project's other catch-up jobs. Measured throughput on this
+# box, contending with the Drive/retention backfills also hitting R2: roughly
+# 1 recovery/s, so the full 218k backlog is a multi-day job. Resumable by
+# construction — run_extract's own WHERE clause only selects what is still
+# unresolved, so a restart costs nothing already recovered.
+ExecStart=%h/projects/tender/.venv/bin/tenders-extract --retry --workers 8
+TimeoutStartSec=infinity
+MemoryMax=4G
+
+[Install]
+WantedBy=default.target
