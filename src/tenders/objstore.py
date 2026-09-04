@@ -265,14 +265,26 @@ def reclaim(db_path=None, *, limit: int = 0, min_age_days: int = 0,
     This is the one operation in this project that destroys data, and it is
     written to be paranoid about it. For every candidate:
 
-      * the object must exist in the bucket, and
-      * its size must equal the local file's size, and
-      * the database's recorded byte_size must agree with both.
+      * ``doc_text`` already holds this document's extracted content, and
+      * the object exists in the bucket, and
+      * its size equals the local file's size, and
+      * the database's recorded byte_size agrees with both.
 
     Any disagreement and the local file stays. A document that this archive
     cannot re-fetch is a document the source portal has usually already
     deleted, so "probably uploaded" is not good enough — the whole project
     exists because a public record was not preserved somewhere else.
+
+    The extraction requirement is not incidental. Before 2026-09-04 this ran
+    the moment R2 had verified bytes, with no regard for whether extraction
+    had ever read the file — and extraction only ever read local disk, with
+    no fallback of its own at the time. 218,192 documents were freed from
+    disk before extraction reached them and were permanently recorded as
+    'missing', the largest single outcome in doc_text after the two real
+    success methods combined. extract_text.py now falls back to the object
+    store when the local copy is gone, so nothing already freed is actually
+    unrecoverable — but the order matters going forward: extract, then upload,
+    then only free the local copy, never the other way around.
 
     Size rather than checksum: R2 returns an MD5 ETag only for
     single-part uploads, and the migration uses multipart for larger objects,
@@ -298,15 +310,17 @@ def reclaim(db_path=None, *, limit: int = 0, min_age_days: int = 0,
         _p("no object store configured; nothing to do")
         return stats
     try:
-        sql = ("SELECT id, stored_path, byte_size FROM documents"
-               " WHERE status='captured' AND stored_path IS NOT NULL")
+        sql = ("SELECT d.id, d.stored_path, d.byte_size FROM documents d"
+               " WHERE d.status='captured' AND d.stored_path IS NOT NULL"
+               " AND EXISTS (SELECT 1 FROM doc_text x"
+               "             WHERE x.document_id = d.id AND x.method <> 'missing')")
         if min_age_days:
-            sql += (f" AND downloaded_at < datetime('now','-{int(min_age_days)} days')")
+            sql += (f" AND d.downloaded_at < datetime('now','-{int(min_age_days)} days')")
         # By stored_path, matching the order the uploader walks the tree.
         # The migration is alphabetical, so verified files are contiguous at
         # the front; examining by id spends a HEAD request per not-yet-
         # uploaded document and frees nothing for hours.
-        sql += " ORDER BY stored_path"
+        sql += " ORDER BY d.stored_path"
         if limit:
             sql += f" LIMIT {int(limit)}"
         rows = conn.execute(sql).fetchall()

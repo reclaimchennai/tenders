@@ -65,11 +65,17 @@ def archive(tmp_path, monkeypatch):
     db = root / "data" / "t.db"
     init_db(db)
     c = sqlite3.connect(db)
-    c.execute("INSERT INTO documents (tender_id, filename, section, status,"
+    c.execute("INSERT INTO documents (id, tender_id, filename, section, status,"
               " source, stored_path, byte_size, downloaded_at, first_seen_at)"
-              " VALUES ('T','a.pdf','N','captured','scraped',"
+              " VALUES (1,'T','a.pdf','N','captured','scraped',"
               " 'data/docs/T/a.pdf', ?, '2026-01-01T00:00:00+00:00',"
               " '2026-01-01T00:00:00+00:00')", (doc.stat().st_size,))
+    # Extraction has already succeeded — reclaim requires this before it will
+    # ever free the local copy, so an "already extracted" document is the
+    # baseline every other test in this file assumes.
+    c.execute("INSERT INTO doc_text (document_id, text, method, char_count,"
+              " extracted_at) VALUES (1, 'hello', 'pdf_layer', 5,"
+              " '2026-01-01T00:00:00+00:00')")
     c.commit(); c.close()
     cfg = Config(raw={"site": {}, "scrape": {}, "forward": {}, "ocr": {}, "web": {},
                       "paths": {"db": str(db), "docs": str(root / "data" / "docs"),
@@ -123,4 +129,39 @@ def test_reclaim_is_a_no_op_without_an_object_store(archive, monkeypatch):
     monkeypatch.setattr(objstore, "configured", lambda: False)
     stats = objstore.reclaim(archive["db"], dry_run=False)
     assert stats["removed"] == 0 and stats["examined"] == 0
+    assert archive["doc"].exists()
+
+
+def test_a_document_not_yet_extracted_is_never_reclaimed(archive, monkeypatch):
+    """The real incident this guard was built from.
+
+    Before 2026-09-04 reclaim freed a local copy the moment R2 verified it,
+    with no regard for whether extraction had ever read the file — and
+    extraction only ever read local disk. 218,192 documents were freed from
+    disk before extraction reached them and were permanently marked
+    'missing'. Requiring doc_text first enforces the order the archive
+    actually needs: extract, then upload, then only free the local copy.
+    """
+    conn = sqlite3.connect(archive["db"])
+    conn.execute("DELETE FROM doc_text WHERE document_id=1")
+    conn.commit()
+    conn.close()
+    size = archive["doc"].stat().st_size
+    monkeypatch.setattr(objstore, "head", lambda p, **k: {"size": size, "etag": "x"})
+    stats = objstore.reclaim(archive["db"], dry_run=False)
+    assert stats["removed"] == 0
+    assert archive["doc"].exists()
+
+
+def test_a_document_recorded_as_missing_is_not_treated_as_extracted(archive, monkeypatch):
+    """doc_text.method='missing' means extraction never actually read this
+    document — it must count the same as no row at all, not as done."""
+    conn = sqlite3.connect(archive["db"])
+    conn.execute("UPDATE doc_text SET method='missing', text='' WHERE document_id=1")
+    conn.commit()
+    conn.close()
+    size = archive["doc"].stat().st_size
+    monkeypatch.setattr(objstore, "head", lambda p, **k: {"size": size, "etag": "x"})
+    stats = objstore.reclaim(archive["db"], dry_run=False)
+    assert stats["removed"] == 0
     assert archive["doc"].exists()
