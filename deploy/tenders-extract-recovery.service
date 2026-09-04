@@ -14,15 +14,33 @@ WorkingDirectory=%h/projects/tender
 # present in R2. This is a one-time catch-up recovering it, at explicit user
 # priority over site responsiveness — no site_guard yielding on this unit.
 #
-# --retry re-attempts rows recorded as error/missing/timeout; --workers 8
-# matches this project's other catch-up jobs. Measured throughput on this
-# box, contending with the Drive/retention backfills also hitting R2: roughly
-# 1 recovery/s, so the full 218k backlog is a multi-day job. Resumable by
-# construction — run_extract's own WHERE clause only selects what is still
-# unresolved, so a restart costs nothing already recovered.
-ExecStart=%h/projects/tender/.venv/bin/tenders-extract --retry --workers 8
+# --retry re-attempts rows recorded as error/missing/timeout. --workers 8 was
+# the first attempt and got OOM-killed within two minutes: each worker's own
+# address-space cap (extract_text.WORKER_ADDRESS_SPACE_BYTES) is 2.5G, so 8 of
+# them is a 20G worst case against a box with 15G total RAM, 1.3G actually
+# free and swap already exhausted when this ran — on top of the continuous
+# tenders-extract.service's own 4 workers and 4G ceiling running the whole
+# time. Down to 3 workers and a 2G ceiling, matching real headroom rather
+# than this project's usual catch-up worker counts, which assumed memory this
+# box does not currently have spare.
+#
+# 3 workers / 2G also OOM-killed, twice, within a minute each time — the box
+# is under more memory pressure right now than either estimate accounted for
+# (`free` showed under 400 MB actually free at the time, with swap already
+# exhausted). Down to 1 worker / 1G: the safest setting available, chosen
+# because nothing here is time-critical. R2 already safely holds every byte
+# this job reads — a crash-loop wastes far more wall-clock than running
+# slowly ever would, and correctness is not at risk either way since every
+# write is one document's atomic commit.
+#
+# Measured throughput before the OOM at 8 workers: roughly 1 recovery/s, so
+# the full 218k backlog is a multi-day job regardless of the exact worker
+# count. Resumable by construction — run_extract's own WHERE clause only
+# selects what is still unresolved, so a restart costs nothing already
+# recovered.
+ExecStart=%h/projects/tender/.venv/bin/tenders-extract --retry --workers 1
 TimeoutStartSec=infinity
-MemoryMax=4G
+MemoryMax=1G
 
 [Install]
 WantedBy=default.target

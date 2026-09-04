@@ -20,7 +20,15 @@ WorkingDirectory=%h/projects/tender
 # The work is pure local SQLite plus a handful of HTTPS requests to push
 # services; it never touches the portal, so it costs the politeness budget
 # nothing. It still yields to the scraper, which shares this disk.
+# run_watches's busy_timeout was raised to 90s on 2026-09-03 after "database
+# is locked" failed 36/36 runs over three hours under heavy concurrent write
+# load elsewhere on the box. With no TimeoutStartSec set here, systemd's own
+# default (90s) could kill the unit on the very first lock wait that fix now
+# allows — turning a fixed retry into the same failure with an extra step.
+# 10 minutes covers even an unlucky run where several of the 18 active
+# watches each hit real contention in turn.
 ExecStart=%h/projects/tender/.venv/bin/tenders-watch-run
+TimeoutStartSec=10min
 Nice=5
 IOSchedulingClass=idle
 

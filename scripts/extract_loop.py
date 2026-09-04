@@ -26,6 +26,24 @@ SLICE_SECONDS = 900
 WORKERS = 4
 IDLE_SLEEP = 300
 
+# Every Nth cycle also retries documents recorded as error/missing/timeout,
+# rather than only ever extracting freshly captured ones.
+#
+# Deliberately not a separate job. 218,192 documents were stuck as 'missing'
+# on 2026-09-04 — reclaim had been freeing local copies before extraction
+# ever reached them, and extraction had no way to read them back from R2 at
+# the time (both are now fixed: reclaim requires doc_text first, and
+# _extract_for_row falls back to the object store). A dedicated recovery unit
+# for the backlog was tried first and OOM-killed the box three times running,
+# even down to a single worker and a 1G ceiling — the box's baseline load
+# (five live scrapers, this loop's own 4 workers, a 2.6G web process) already
+# uses nearly all 15G of RAM with swap exhausted, so *any* additional worker
+# process tipped it over, regardless of how conservatively it was configured.
+# Interleaving retry into this loop's existing, already-provisioned workers
+# costs no new memory at all — it only changes what they spend some of their
+# already-running time on.
+RETRY_EVERY_N_CYCLES = 4
+
 # Floor on how often the loop may come back round. SLICE_SECONDS is a *ceiling*
 # on a slice, not a floor: run_extract returns as soon as the queue is empty, so
 # with the scraper trickling in 1-3 new documents a slice finished in ~8s and
@@ -48,10 +66,14 @@ def main() -> int:
     from tenders.extract_text import run_extract
     from tenders.index_fts import rebuild_fts
 
+    cycle = 0
     while True:
         started = time.monotonic()
+        cycle += 1
+        retry = (cycle % RETRY_EVERY_N_CYCLES == 0)
         try:
-            res = run_extract(max_seconds=SLICE_SECONDS, workers=WORKERS)
+            res = run_extract(max_seconds=SLICE_SECONDS, workers=WORKERS,
+                              retry=retry)
         except Exception as exc:  # noqa: BLE001 - a bad document must not end the loop
             log.warning("extract slice failed: %s", exc)
             time.sleep(60)
