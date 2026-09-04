@@ -21,10 +21,12 @@ import contextlib
 import logging
 import re
 import signal
+import tempfile
 import threading
 import time
 from pathlib import Path
 
+from . import objstore
 from .config import load_config
 from .db import init_db
 from .index_fts import (
@@ -375,22 +377,68 @@ def extract_one(path: Path, cfg) -> tuple[str, str]:
 
 def _extract_for_row(rel: str, root: Path, cfg, doc_timeout: float) -> tuple[str, str]:
     """Resolve one queued document to ``(text, method)``, absorbing every
-    failure mode into a recordable method so the caller always writes a row."""
+    failure mode into a recordable method so the caller always writes a row.
+
+    Falls back to the object store when the local copy is gone. Found on
+    2026-09-04: 218,192 documents — the largest single outcome in doc_text
+    after the two real success methods combined — were permanently stuck as
+    'missing' with no path back to them, because this read only ever looked
+    at local disk. Nothing here was actually lost: a random sample of ten
+    'missing' rows was ten-for-ten present in R2. tenders-reclaim frees a
+    local copy the moment R2 has verified bytes, with no regard for whether
+    extraction has run yet, and the original 2026-09-02 migration deleted
+    515,427 local files in one step — either alone was enough to leave a
+    genuinely captured, genuinely preserved document with nothing on this
+    disk for extraction to read.
+    """
     path = root / rel
-    if not path.exists():
+    if path.exists():
+        try:
+            with _time_limit(doc_timeout):
+                return extract_one(path, cfg)
+        except ExtractTimeout as exc:
+            log.warning("extract timed out for %s: %s", rel, exc)
+            return "", "timeout"
+        except Exception as exc:  # noqa: BLE001
+            # Per-document isolation: nothing a single file does may end the
+            # pass, but it must leave a visible trace.
+            log.warning("extract failed for %s: %s", rel, exc)
+            return "", "error"
+
+    if not objstore.configured():
         log.warning("captured file absent on disk: %s", rel)
         return "", "missing"
+
+    # extract_one dispatches on path.suffix and reads real files (pdfplumber,
+    # openpyxl, tesseract via a temp PPM), so the object is staged to a real
+    # file with the original name rather than taught to accept bytes — the
+    # smaller, safer change, and it keeps this fallback path exercising the
+    # exact same extraction code as the ordinary local-file one.
+    remote = objstore.open_stream(rel)
+    if remote is None or remote.status_code != 200:
+        if remote is not None:
+            remote.close()
+        log.warning("captured file absent on disk and not in the object"
+                    " store: %s", rel)
+        return "", "missing"
+    try:
+        tmp_dir = Path(tempfile.mkdtemp(prefix="extract-r2-"))
+        tmp_path = tmp_dir / Path(rel).name
+        tmp_path.write_bytes(remote.content)
+    finally:
+        remote.close()
     try:
         with _time_limit(doc_timeout):
-            return extract_one(path, cfg)
+            return extract_one(tmp_path, cfg)
     except ExtractTimeout as exc:
-        log.warning("extract timed out for %s: %s", rel, exc)
+        log.warning("extract timed out for %s (from object store): %s", rel, exc)
         return "", "timeout"
     except Exception as exc:  # noqa: BLE001
-        # Per-document isolation: nothing a single file does may end the pass,
-        # but it must leave a visible trace.
-        log.warning("extract failed for %s: %s", rel, exc)
+        log.warning("extract failed for %s (from object store): %s", rel, exc)
         return "", "error"
+    finally:
+        import shutil
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def _init_worker() -> None:
