@@ -10,6 +10,7 @@ from __future__ import annotations
 import gzip
 import json
 import logging
+import sqlite3
 
 from .config import load_config
 from .db import connect, init_db
@@ -380,12 +381,37 @@ def run_detail_parallel(db_path=None, *, limit: int = 0, workers: int = 8,
                         if result.get("ok"):
                             stats["ok"] += 1
                         done = stats["processed"]
+                except sqlite3.OperationalError as exc:
+                    # A stale read snapshot, not plain lock contention: this
+                    # kept failing through a 120s busy_timeout, which cannot
+                    # help when the connection's snapshot predates another
+                    # writer's commit. Reopening takes a fresh one. The portal
+                    # fetch is the expensive half and it already succeeded, so
+                    # the tender is put back rather than counted as failed —
+                    # it stays 'discovered' and would be re-selected anyway.
+                    log.warning("detail hit a stale snapshot for %s (%s);"
+                                " reopening and requeueing", tid, exc)
+                    try:
+                        conn.rollback()
+                        conn.close()
+                    except sqlite3.Error:
+                        pass
+                    conn = connect(db_path, busy_timeout_ms=120_000)
+                    jobs.put((tid, url))
+                    continue
                 except Exception as exc:  # noqa: BLE001 - one tender, not the run
                     log.warning("detail failed for %s: %s", tid, exc)
                     with lock:
                         stats["processed"] += 1
                         stats["failed"] += 1
                         done = stats["processed"]
+                # End the implicit read transaction so this connection is not
+                # still holding a snapshot while the next portal fetch runs —
+                # several seconds during which other writers commit.
+                try:
+                    conn.rollback()
+                except sqlite3.Error:
+                    pass
                 if done % 500 == 0:
                     _p(f"  [{done:,}/{total:,}] {stats['ok']:,} ok,"
                        f" {stats['failed']:,} failed")

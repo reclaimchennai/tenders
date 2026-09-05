@@ -26,7 +26,10 @@ WorkingDirectory=%h/projects/tender
 # Resumable by construction: a tender moves discovered -> detailed as it
 # succeeds, so a restart re-selects only what remains and re-running against an
 # empty backlog costs one query.
-ExecStart=%h/projects/tender/.venv/bin/tenders-detail --workers 6 --interval 0.5 --jitter 0.3
+# --limit 0 is the whole backlog. The CLI's default is 50, which is right
+# for a human spot-check and useless here — without it this unit
+# processed 50 tenders and exited in four seconds.
+ExecStart=%h/projects/tender/.venv/bin/tenders-detail --workers 6 --limit 0 --interval 0.5 --jitter 0.3
 TimeoutStartSec=infinity
 Nice=10
 IOSchedulingClass=idle
