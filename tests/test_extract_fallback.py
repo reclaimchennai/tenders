@@ -23,21 +23,11 @@ import pytest
 from tenders import extract_text as ext
 
 
-class _FakeResponse:
-    def __init__(self, content: bytes, status_code: int = 200):
-        self.content = content
-        self.status_code = status_code
-        self.closed = False
-
-    def close(self):
-        self.closed = True
-
-
 def test_a_present_local_file_never_touches_the_object_store(tmp_path, monkeypatch):
     root = tmp_path
     (root / "data" / "docs" / "T").mkdir(parents=True)
     (root / "data" / "docs" / "T" / "a.txt").write_bytes(b"hello local")
-    monkeypatch.setattr(ext.objstore, "open_stream",
+    monkeypatch.setattr(ext.objstore, "fetch_bytes",
                         lambda *a, **k: pytest.fail("must not call R2 when local exists"))
     text, method = ext._extract_for_row("data/docs/T/a.txt", root, cfg=None, doc_timeout=5.0)
     assert (text, method) == ("hello local", "text")
@@ -45,8 +35,8 @@ def test_a_present_local_file_never_touches_the_object_store(tmp_path, monkeypat
 
 def test_a_missing_local_file_falls_back_to_the_object_store(tmp_path, monkeypatch):
     monkeypatch.setattr(ext.objstore, "configured", lambda: True)
-    monkeypatch.setattr(ext.objstore, "open_stream",
-                        lambda rel, **k: _FakeResponse(b"hello from r2"))
+    monkeypatch.setattr(ext.objstore, "fetch_bytes",
+                        lambda rel, **k: (b"hello from r2", "ok"))
     text, method = ext._extract_for_row("data/docs/T/gone.txt", tmp_path,
                                         cfg=None, doc_timeout=5.0)
     assert (text, method) == ("hello from r2", "text")
@@ -64,8 +54,8 @@ def test_the_staged_temp_file_is_cleaned_up_after_a_successful_fallback(
 
     monkeypatch.setattr(ext, "extract_one", spying_extract_one)
     monkeypatch.setattr(ext.objstore, "configured", lambda: True)
-    monkeypatch.setattr(ext.objstore, "open_stream",
-                        lambda rel, **k: _FakeResponse(b"content"))
+    monkeypatch.setattr(ext.objstore, "fetch_bytes",
+                        lambda rel, **k: (b"content", "ok"))
     ext._extract_for_row("data/docs/T/gone.txt", tmp_path, cfg=None, doc_timeout=5.0)
     assert len(staged) == 1
     assert not staged[0].exists(), "the temp file must not outlive the call"
@@ -77,19 +67,20 @@ def test_gone_from_disk_and_absent_from_the_object_store_is_still_missing(
     """The honest outcome when a document really is unrecoverable — this must
     not be silently upgraded to a false success."""
     monkeypatch.setattr(ext.objstore, "configured", lambda: True)
-    monkeypatch.setattr(ext.objstore, "open_stream", lambda rel, **k: None)
+    monkeypatch.setattr(ext.objstore, "fetch_bytes", lambda rel, **k: (None, "absent"))
     text, method = ext._extract_for_row("data/docs/T/gone.txt", tmp_path,
                                         cfg=None, doc_timeout=5.0)
     assert (text, method) == ("", "missing")
 
 
-def test_a_non_200_from_the_object_store_is_missing_not_a_crash(tmp_path, monkeypatch):
+def test_a_non_200_from_the_object_store_is_not_a_crash(tmp_path, monkeypatch):
+    """A 5xx is a transport-class failure, not evidence the document is gone,
+    so it defers rather than asserting absence."""
     monkeypatch.setattr(ext.objstore, "configured", lambda: True)
-    monkeypatch.setattr(ext.objstore, "open_stream",
-                        lambda rel, **k: _FakeResponse(b"", status_code=404))
+    monkeypatch.setattr(ext.objstore, "fetch_bytes", lambda rel, **k: (None, "error"))
     text, method = ext._extract_for_row("data/docs/T/gone.txt", tmp_path,
                                         cfg=None, doc_timeout=5.0)
-    assert (text, method) == ("", "missing")
+    assert (text, method) == ("", "deferred")
 
 
 def test_no_object_store_configured_does_not_even_try(tmp_path, monkeypatch):
@@ -97,20 +88,59 @@ def test_no_object_store_configured_does_not_even_try(tmp_path, monkeypatch):
     (objstore.configured() is False on a box with no R2 credentials); the
     fallback must not raise when there is nowhere to fall back to."""
     monkeypatch.setattr(ext.objstore, "configured", lambda: False)
-    monkeypatch.setattr(ext.objstore, "open_stream",
+    monkeypatch.setattr(ext.objstore, "fetch_bytes",
                         lambda *a, **k: pytest.fail("must not call R2 when unconfigured"))
     text, method = ext._extract_for_row("data/docs/T/gone.txt", tmp_path,
                                         cfg=None, doc_timeout=5.0)
     assert (text, method) == ("", "missing")
 
 
-def test_a_response_closes_even_when_extraction_of_it_fails(tmp_path, monkeypatch):
-    resp = _FakeResponse(b"content")
+def test_a_parse_failure_on_fetched_bytes_is_an_error_not_a_deferral(
+        tmp_path, monkeypatch):
+    """The bytes arrived fine; the document itself is unreadable. That is a
+    property of the file, not of the network, so it must not be retried
+    forever as though the fetch were at fault."""
     monkeypatch.setattr(ext.objstore, "configured", lambda: True)
-    monkeypatch.setattr(ext.objstore, "open_stream", lambda rel, **k: resp)
+    monkeypatch.setattr(ext.objstore, "fetch_bytes", lambda rel, **k: (b"content", "ok"))
     monkeypatch.setattr(ext, "extract_one",
                         lambda path, cfg: (_ for _ in ()).throw(RuntimeError("boom")))
     text, method = ext._extract_for_row("data/docs/T/gone.txt", tmp_path,
                                         cfg=None, doc_timeout=5.0)
     assert (text, method) == ("", "error")
-    assert resp.closed
+
+
+def test_a_network_failure_is_deferred_not_recorded_as_missing(tmp_path, monkeypatch):
+    """The 2026-09-05 incident, as a test.
+
+    A transient network failure marked 257,458 documents as method='missing'
+    in a single hour — a durable assertion that they have no recoverable text
+    — when every sampled one was in R2 the whole time and read back fine
+    hours later. 'missing' is a claim about the archive; a failed socket is a
+    claim about the last thirty seconds, and the two must not be written the
+    same way.
+    """
+    monkeypatch.setattr(ext.objstore, "configured", lambda: True)
+    monkeypatch.setattr(ext.objstore, "fetch_bytes", lambda rel, **k: (None, "error"))
+    text, method = ext._extract_for_row("data/docs/T/gone.txt", tmp_path,
+                                        cfg=None, doc_timeout=5.0)
+    assert (text, method) == ("", "deferred")
+    assert "deferred" in ext.RETRYABLE_METHODS, "it must be re-attempted"
+
+
+def test_a_genuine_404_is_still_recorded_as_missing(tmp_path, monkeypatch):
+    """The honest opposite: the bucket really does not have it, and that is
+    worth recording rather than retrying forever."""
+    monkeypatch.setattr(ext.objstore, "configured", lambda: True)
+    monkeypatch.setattr(ext.objstore, "fetch_bytes", lambda rel, **k: (None, "absent"))
+    text, method = ext._extract_for_row("data/docs/T/gone.txt", tmp_path,
+                                        cfg=None, doc_timeout=5.0)
+    assert (text, method) == ("", "missing")
+
+
+def test_a_successful_object_store_fetch_still_extracts(tmp_path, monkeypatch):
+    monkeypatch.setattr(ext.objstore, "configured", lambda: True)
+    monkeypatch.setattr(ext.objstore, "fetch_bytes",
+                        lambda rel, **k: (b"recovered text", "ok"))
+    text, method = ext._extract_for_row("data/docs/T/gone.txt", tmp_path,
+                                        cfg=None, doc_timeout=5.0)
+    assert (text, method) == ("recovered text", "text")

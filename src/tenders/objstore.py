@@ -206,6 +206,41 @@ def open_stream(stored_path: str, *, range_header: str | None = None,
     return None
 
 
+def fetch_bytes(stored_path: str, timeout: float = 30.0) -> tuple[bytes | None, str]:
+    """``(content, reason)`` where reason is 'ok', 'absent' or 'error'.
+
+    open_stream collapses "the bucket does not have this" and "the network
+    just failed" into a bare None, which is right for the web app — both mean
+    fall through — but wrong for anything recording a durable verdict about a
+    document. On 2026-09-05 a transient network failure caused 257,458
+    documents to be written to doc_text as method='missing', asserting they
+    have no recoverable text, when in fact every sampled one was sitting in R2
+    the whole time and a direct read succeeded a few hours later.
+
+    'absent' is a real 404 and is a fact about the archive. 'error' is a fact
+    about the last thirty seconds of networking and must never be recorded as
+    if it were the former.
+    """
+    cfg = _config()
+    if cfg is None or not stored_path:
+        return None, "error"
+    url, headers = _sign(cfg, "GET", object_key(stored_path))
+    try:
+        resp = _session().get(url, headers=headers, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("R2 fetch failed for %s: %s", stored_path, exc)
+        return None, "error"
+    try:
+        if resp.status_code == 200:
+            return resp.content, "ok"
+        if resp.status_code == 404:
+            return None, "absent"
+        log.warning("R2 returned %s for %s", resp.status_code, stored_path)
+        return None, "error"
+    finally:
+        resp.close()
+
+
 def head(stored_path: str, timeout: float = 15.0) -> dict | None:
     """Size and etag for an object, or None if it is not there.
 

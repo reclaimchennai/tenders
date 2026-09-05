@@ -83,7 +83,9 @@ WORKER_ADDRESS_SPACE_BYTES = 2_500_000_000
 
 # Methods that represent "we could not get text this time" and are therefore
 # safe to re-attempt when the caller asks for a retry pass.
-RETRYABLE_METHODS = ("error", "missing", "timeout")
+# "deferred" is a fetch that failed for transport reasons rather than
+# because the document is gone — always worth another attempt.
+RETRYABLE_METHODS = ("error", "missing", "timeout", "deferred")
 
 
 class ExtractTimeout(Exception):
@@ -414,19 +416,24 @@ def _extract_for_row(rel: str, root: Path, cfg, doc_timeout: float) -> tuple[str
     # file with the original name rather than taught to accept bytes — the
     # smaller, safer change, and it keeps this fallback path exercising the
     # exact same extraction code as the ordinary local-file one.
-    remote = objstore.open_stream(rel)
-    if remote is None or remote.status_code != 200:
-        if remote is not None:
-            remote.close()
+    #
+    # fetch_bytes rather than open_stream because the two failure modes must
+    # not be recorded the same way. 'absent' means the bucket really does not
+    # have it, which is a fact about the archive worth storing. 'error' means
+    # the network just failed, which is a fact about the last thirty seconds —
+    # and on 2026-09-05 recording it as 'missing' wrote that verdict onto
+    # 257,458 documents in a single hour during one transient outage, every
+    # sampled one of which was in R2 the whole time.
+    data, reason = objstore.fetch_bytes(rel)
+    if reason == "absent":
         log.warning("captured file absent on disk and not in the object"
                     " store: %s", rel)
         return "", "missing"
-    try:
-        tmp_dir = Path(tempfile.mkdtemp(prefix="extract-r2-"))
-        tmp_path = tmp_dir / Path(rel).name
-        tmp_path.write_bytes(remote.content)
-    finally:
-        remote.close()
+    if reason != "ok" or data is None:
+        return "", "deferred"
+    tmp_dir = Path(tempfile.mkdtemp(prefix="extract-r2-"))
+    tmp_path = tmp_dir / Path(rel).name
+    tmp_path.write_bytes(data)
     try:
         with _time_limit(doc_timeout):
             return extract_one(tmp_path, cfg)
