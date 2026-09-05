@@ -1,0 +1,37 @@
+[Unit]
+Description=TN Tenders mirror — fill in dates and values for historically enumerated tenders
+Documentation=file:%h/projects/tender/INCIDENT-2026-09-02.md
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/projects/tender
+# The status-list enumeration recovers that a tender existed but carries no
+# dates — the surface does not return them. That left 657,450 tenders as bare
+# 'discovered' records against 64,144 detailed ones, which is why /db can only
+# analyse 2025 onward: the earlier years are in the database but have no
+# publication date, value or category to group by.
+#
+# NOT --download. The documents on these historical tenders are overwhelmingly
+# stage summaries and award documents that the portal keeps for a decade, and
+# pulling them is what took the disk to 5.1 GB free on 2026-09-05. The
+# analysis needs the metadata, not the files.
+#
+# 6 workers at 0.5s (+0.3s jitter) is ~12 requests/second — the same order as
+# the stage sweep, and well inside what has been measured clean. Each worker
+# holds its own session and its own database connection at a 120s busy_timeout,
+# after 10 of the first 120 tenders were lost to "database is locked" and had
+# to be re-fetched.
+#
+# Resumable by construction: a tender moves discovered -> detailed as it
+# succeeds, so a restart re-selects only what remains and re-running against an
+# empty backlog costs one query.
+ExecStart=%h/projects/tender/.venv/bin/tenders-detail --workers 6 --interval 0.5 --jitter 0.3
+TimeoutStartSec=infinity
+Nice=10
+IOSchedulingClass=idle
+CPUSchedulingPolicy=batch
+MemoryMax=1G
+
+[Install]
+WantedBy=default.target

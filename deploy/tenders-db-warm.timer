@@ -1,0 +1,15 @@
+[Unit]
+Description=Refresh the /db dashboard cache every 5 minutes
+
+[Timer]
+# Shorter than the 15-minute TTL on purpose. Most firings find a fresh cache
+# and cost milliseconds; the ones that land after expiry are what trigger the
+# background recompute. Polling faster than the TTL is what makes the refresh
+# happen promptly *after* expiry rather than whenever a visitor next appears.
+OnBootSec=8min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

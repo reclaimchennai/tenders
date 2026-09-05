@@ -1,0 +1,15 @@
+[Unit]
+Description=Keep filling in detail for historically enumerated tenders
+
+[Timer]
+# Hourly, so the backlog keeps draining across a multi-day job and restarts on
+# its own after a reboot, an OOM, or the backfill disk guard pausing it. Not
+# periodic re-work: an empty backlog makes this a single query.
+OnBootSec=20min
+OnUnitActiveSec=1h
+AccuracySec=5min
+Persistent=false
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

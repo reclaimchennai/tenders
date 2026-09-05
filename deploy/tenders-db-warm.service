@@ -1,0 +1,29 @@
+[Unit]
+Description=TN Tenders mirror — keep the /db analysis dashboard current and warm
+After=network.target
+
+[Service]
+Type=oneshot
+# /db's aggregates are memoised for 15 minutes with stale-while-revalidate, so
+# an expired entry is served instantly while one background thread recomputes
+# it. That is the right behaviour for a reader, but it only ever fires when
+# somebody asks: on a quiet dashboard the cache simply expires and the next
+# visitor — possibly hours later — is the one who pays for a recompute that
+# measured 9-17s cold against the full corpus.
+#
+# This asks on a schedule instead. A request against a still-fresh cache costs
+# 2.6ms and does nothing; a request after expiry serves the old value and
+# kicks off the refresh. The effect is a dashboard that is never more than one
+# TTL behind the data, and never cold for a real visitor — which matters while
+# the detail backfill is adding whole years of tenders underneath it.
+#
+# Deliberately an HTTP request rather than a separate process computing the
+# same aggregates: the cache lives inside the web process, so nothing outside
+# it can populate it.
+ExecStart=/usr/bin/curl -sS -o /dev/null --max-time 300 http://127.0.0.1:8013/db
+TimeoutStartSec=6min
+Nice=15
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=default.target

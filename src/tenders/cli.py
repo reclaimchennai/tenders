@@ -41,8 +41,26 @@ def detail_cmd() -> None:
     p.add_argument("--limit", type=int, default=50)
     p.add_argument("--tender-id", default=None, help="process a single tender id")
     p.add_argument("--download", action="store_true", help="also download live docs")
+    p.add_argument("--workers", type=int, default=1,
+                   help="parallel detail fetches, each with its own session; "
+                        "for the historical discovered-tender backlog")
+    p.add_argument("--interval", type=float, default=0.5,
+                   help="seconds between requests per worker (workers > 1)")
+    p.add_argument("--jitter", type=float, default=0.3)
     args = p.parse_args()
     setup_logging(logging.DEBUG if args.verbose else logging.INFO)
+
+    if args.workers > 1:
+        if args.tender_id:
+            p.error("--tender-id is a single fetch; drop --workers")
+        from .pipeline import run_detail_parallel
+
+        print(json.dumps(run_detail_parallel(
+            args.db, limit=args.limit, workers=args.workers,
+            interval=args.interval, jitter=args.jitter,
+            download=args.download, progress=print), indent=2))
+        return
+
     from .pipeline import run_detail
 
     print(json.dumps(run_detail(args.db, limit=args.limit,

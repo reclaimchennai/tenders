@@ -290,6 +290,121 @@ def fetch_and_store_detail(conn, client: HttpClient, cfg, tender_id: str, url: s
     return result
 
 
+def run_detail_parallel(db_path=None, *, limit: int = 0, workers: int = 8,
+                        interval: float = 0.5, jitter: float = 0.3,
+                        download: bool = False, progress=None) -> dict:
+    """Detail-fetch the ``discovered`` backlog with several workers at once.
+
+    The status-list enumeration recovers a tender's *existence* but carries no
+    dates — the surface simply does not return them — so 657,450 tenders sit
+    as bare records that no analysis can use. Only a detail fetch fills in the
+    publication date, value and category that the /db dashboard reports on, and
+    at run_detail's sequential ~5.6s per tender the backlog is 42 days.
+
+    ``download`` stays off by default and should stay off for this backlog.
+    The documents attached to these historical tenders are overwhelmingly
+    stage summaries and award documents, which the portal keeps for a decade;
+    fetching their metadata is what the analysis needs, and pulling the files
+    as well is what took the disk to 5.1 GB free on 2026-09-05.
+
+    Resumable for free: a tender moves discovered -> detailed as it succeeds,
+    so a restart re-selects only what is left.
+    """
+    import queue
+    import threading
+
+    from .site_guard import (BACKFILL_MIN_FREE_MB, checkpoint_if_large,
+                             disk_ok, wait_until_healthy)
+
+    _p = progress or (lambda m: log.info("%s", m))
+    cfg = load_config()
+    db_path = db_path or cfg.db_path
+    cfg.ensure_dirs()
+    init_db(db_path)
+
+    reader = connect(db_path, read_only=True)
+    try:
+        sql = ("SELECT tender_id, detail_url FROM tenders "
+               "WHERE detail_url IS NOT NULL AND status='discovered' "
+               "ORDER BY first_seen_at")
+        rows = (reader.execute(sql + " LIMIT ?", (limit,)).fetchall()
+                if limit and limit > 0 else reader.execute(sql).fetchall())
+    finally:
+        reader.close()
+
+    jobs: queue.Queue = queue.Queue()
+    for r in rows:
+        if r["detail_url"]:
+            jobs.put((r["tender_id"], r["detail_url"]))
+    total = jobs.qsize()
+    _p(f"detail backfill: {total:,} tender(s) over {workers} worker(s)")
+
+    lock = threading.Lock()
+    stats = {"processed": 0, "ok": 0, "failed": 0, "aborted": False}
+    stop = threading.Event()
+
+    def walk() -> None:
+        # One connection and one HTTP session per thread: SQLite connections
+        # are not shareable across threads (see db.ThreadLocalReader for what
+        # sharing one silently does to results), and each client keeps its own
+        # politeness spacing.
+        # 120s, not the default 30s. Six workers writing concurrently, on a box
+        # already running the live scraper, extraction and the maintenance
+        # timers, lost 10 of the first 120 tenders to "database is locked" —
+        # each one a wasted portal fetch that has to be made again. Waiting is
+        # always cheaper than re-fetching.
+        conn = connect(db_path, busy_timeout_ms=120_000)
+        client = HttpClient(cfg, min_interval=interval, jitter=jitter)
+        try:
+            while not stop.is_set():
+                # This is a backfill of material the portal keeps for years, so
+                # it yields to both the disk and the live site — the documents
+                # the live scraper is capturing meanwhile are the ones that
+                # disappear within days.
+                if not disk_ok(min_free_mb=BACKFILL_MIN_FREE_MB):
+                    with lock:
+                        if not stats["aborted"]:
+                            stats["aborted"] = True
+                            _p("  disk below the backfill floor; stopping cleanly")
+                    stop.set()
+                    return
+                try:
+                    tid, url = jobs.get_nowait()
+                except queue.Empty:
+                    return
+                try:
+                    result = fetch_and_store_detail(conn, client, cfg, tid, url,
+                                                    download=download)
+                    with lock:
+                        stats["processed"] += 1
+                        if result.get("ok"):
+                            stats["ok"] += 1
+                        done = stats["processed"]
+                except Exception as exc:  # noqa: BLE001 - one tender, not the run
+                    log.warning("detail failed for %s: %s", tid, exc)
+                    with lock:
+                        stats["processed"] += 1
+                        stats["failed"] += 1
+                        done = stats["processed"]
+                if done % 500 == 0:
+                    _p(f"  [{done:,}/{total:,}] {stats['ok']:,} ok,"
+                       f" {stats['failed']:,} failed")
+                    wait_until_healthy(progress=_p)
+                    checkpoint_if_large(db_path, progress=_p)
+        finally:
+            conn.close()
+
+    threads = [threading.Thread(target=walk, daemon=True, name=f"detail-{i}")
+               for i in range(max(1, workers))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    _p(f"detail backfill done: {stats['ok']:,} ok, {stats['failed']:,} failed"
+       f" of {stats['processed']:,}")
+    return stats
+
+
 def run_detail(db_path=None, *, limit: int = 50, tender_id: str | None = None,
                download: bool = False) -> dict:
     from tqdm import tqdm
