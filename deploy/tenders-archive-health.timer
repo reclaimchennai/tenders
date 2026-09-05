@@ -1,0 +1,14 @@
+[Unit]
+Description=Check the archive's invariants every 15 minutes
+
+[Timer]
+# 15 minutes against a 45-minute extraction-stall threshold: frequent enough
+# that a wedge is caught within an hour rather than a working day, cheap
+# enough to ignore (a handful of indexed counts plus one statvfs).
+OnBootSec=5min
+OnUnitActiveSec=15min
+AccuracySec=1min
+Persistent=false
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,28 @@
+[Unit]
+Description=TN Tenders mirror — alarm on the archive's real failure modes
+Documentation=file:%h/projects/tender/INCIDENT-2026-09-02.md
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/projects/tender
+# Every incident in the first week of September 2026 was silent: units sat
+# "active" while extraction was wedged in kernel D state for five hours, a
+# network blip wrote a false "no recoverable text" verdict onto 257,458
+# documents, and nine orphaned temp directories held 20 GB while the disk
+# reached 5.1 GB free. None of it alarmed; all of it was found by hand.
+#
+# Exit 2 (CRITICAL) means something threatens a document the portal has
+# already deleted — the only loss here that cannot be undone. Exit 1 is a
+# warning. ~/ALERT-archive.txt carries the detail either way, so the state is
+# visible without reading journals.
+ExecStart=%h/projects/tender/.venv/bin/python %h/projects/tender/scripts/archive_health.py
+# A failing health check must be visible in `systemctl --user list-units
+# --failed`, which is exactly what a non-zero exit gives.
+SuccessExitStatus=0
+TimeoutStartSec=10min
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=512M
+
+[Install]
+WantedBy=default.target
