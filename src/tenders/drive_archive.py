@@ -81,6 +81,42 @@ MAX_SINGLE = 4 * 1024**3
 FETCH_WORKERS = 12
 
 
+def sweep_stale_temp(prefix: str = "drivearch-", age_s: float = 3600.0,
+                     progress=None) -> int:
+    """Remove temp directories a previous run left behind. Returns bytes freed.
+
+    The ``finally: shutil.rmtree`` in flush() covers every ordinary exit, but
+    not SIGKILL — and this job has been OOM-killed repeatedly, each time
+    orphaning a directory holding a partly-built 2 GiB tar plus its staged
+    documents. On 2026-09-05 nine such directories held 20 GB while the disk
+    sat at 5.1 GB free, which is how close that came to stopping the live
+    scraper from writing documents the portal deletes within days.
+
+    Only directories older than ``age_s`` are touched, so a concurrently
+    running archive build is never disturbed; systemd will not start a second
+    copy of a Type=oneshot unit anyway, but this job can also be run by hand.
+    """
+    import time
+    _p = progress or (lambda m: log.info("%s", m))
+    freed = 0
+    now = time.time()
+    for path in Path(tempfile.gettempdir()).glob(f"{prefix}*"):
+        if not path.is_dir():
+            continue
+        try:
+            if now - path.stat().st_mtime < age_s:
+                continue
+            size = sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
+            shutil.rmtree(path, ignore_errors=True)
+            freed += size
+            _p(f"  removed stale temp dir {path.name} ({size/2**30:.2f} GiB)")
+        except OSError:
+            continue
+    if freed:
+        _p(f"  reclaimed {freed/2**30:.2f} GiB from stale temp directories")
+    return freed
+
+
 def _sha256_file(path: Path, chunk: int = 4 * 1024**2) -> str:
     """Hash a file in chunks.
 
@@ -217,6 +253,9 @@ def run(db_path=None, *, limit: int = 0, max_archives: int = 0,
     db_path = db_path or cfg.db_path
     init_db(db_path)
     root = cfg.db_path.parent.parent
+    # Before anything else: a previous run killed mid-build leaves a 2 GiB tar
+    # behind, and enough of those fill the disk that live capture stops.
+    sweep_stale_temp(progress=_p)
     # Five writers share this database during a backfill and this job holds
     # its bytes on Drive before it writes anything, so waiting is always
     # cheaper than failing — see _record.

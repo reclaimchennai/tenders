@@ -565,7 +565,7 @@ def run_stage_sweep(db_path=None, *, limit: int = 50, tender_id: str | None = No
     from .db import init_db
     from .http_client import HttpClient, RequestCapExceeded
     from .index_fts import begin_immediate, commit, open_writer
-    from .site_guard import disk_ok
+    from .site_guard import BACKFILL_MIN_FREE_MB, disk_ok
     from .util import now_iso
 
     _p = progress or (lambda m: log.info("%s", m))
@@ -600,7 +600,7 @@ def run_stage_sweep(db_path=None, *, limit: int = 50, tender_id: str | None = No
                              (now_iso(), tid))
                 commit(conn)
                 continue
-            if not disk_ok():
+            if not disk_ok(min_free_mb=BACKFILL_MIN_FREE_MB):
                 _p("  disk below the safety floor; stopping this run cleanly"
                    " (documents already stored are safe; resume when space frees up)")
                 stats["aborted"] = True
@@ -875,7 +875,8 @@ def run_stage_sweep_parallel(db_path=None, *, limit: int = 5000, workers: int = 
     from .db import init_db
     from .http_client import HttpClient
     from .index_fts import open_writer
-    from .site_guard import checkpoint_if_large, disk_ok, wait_until_healthy
+    from .site_guard import (BACKFILL_MIN_FREE_MB, checkpoint_if_large,
+                             disk_ok, wait_until_healthy)
     from .util import now_iso
 
     _p = progress or (lambda m: log.info("%s", m))
@@ -935,7 +936,7 @@ def run_stage_sweep_parallel(db_path=None, *, limit: int = 5000, workers: int = 
                 res = results.get(timeout=5)
             except queue.Empty:
                 continue
-            if not disk_ok():
+            if not disk_ok(min_free_mb=BACKFILL_MIN_FREE_MB):
                 stats["aborted"] = True
                 _p("  disk below the safety floor; stopping this run cleanly"
                    " (documents already stored are safe; resume when space frees up)")

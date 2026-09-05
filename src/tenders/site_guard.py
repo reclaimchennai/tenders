@@ -82,9 +82,30 @@ WAL_CEILING_MB = 500.0
 # and no space left crashes every writer regardless of how healthy the site is.
 MIN_FREE_MB = 500.0
 
+# A much higher floor for *backfills*, which capture documents the portal will
+# still have tomorrow — stage summaries and award documents it serves for a
+# decade. The live scraper keeps the 500 MB floor above because what it
+# captures disappears from the portal within days of bidding closing and is
+# genuinely unrepeatable; it should be the last thing on this box to stop.
+#
+# 20 GB, not 500 MB, because 500 MB is a floor for "about to crash", not for
+# "safe". On 2026-09-05 the stage backfill captured at 37 documents/second
+# against extraction's 8.8/second, and since durable documents no longer go to
+# R2 they can only be freed after extraction reads them — so the local tree
+# grew to 98.9 GB and the disk reached 5.1 GB free with this guard never
+# firing, because 5.1 GB is still comfortably above 500 MB. At that point the
+# live scraper was a few hours from being unable to write at all.
+BACKFILL_MIN_FREE_MB = 20_000.0
+
 
 def disk_ok(path=".", *, min_free_mb: float = MIN_FREE_MB) -> bool:
-    """False if the filesystem holding ``path`` is below the free-space floor."""
+    """False if the filesystem holding ``path`` is below the free-space floor.
+
+    Backfills should pass ``min_free_mb=BACKFILL_MIN_FREE_MB``: they collect
+    documents the portal will still serve tomorrow, so pausing one costs a
+    delay, while letting the disk fill costs the live scraper the documents
+    that vanish within days.
+    """
     import shutil
 
     try:

@@ -407,13 +407,13 @@ def run_status_parallel(db_path=None, *, statuses: list[str] | None = None,
     stop = threading.Event()
 
     def walk() -> None:
-        from .site_guard import disk_ok
+        from .site_guard import BACKFILL_MIN_FREE_MB, disk_ok
 
         conn = open_writer(db_path)
         client = HttpClient(cfg, min_interval=interval, jitter=jitter)
         try:
             while not stop.is_set():
-                if not disk_ok():
+                if not disk_ok(min_free_mb=BACKFILL_MIN_FREE_MB):
                     with lock:
                         if not summary["aborted"]:
                             summary["aborted"] = True
