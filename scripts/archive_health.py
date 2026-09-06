@@ -90,6 +90,54 @@ def _restart_extraction(warn: list) -> None:
     log.warning("restarted tenders-extract.service after a detected stall")
 
 
+def _record_progress(cfg, backlog: int, free_bytes: int) -> None:
+    """Snapshot how far each stage has got, for /healthz to report.
+
+    Written here rather than by its own job because this pass already computes
+    most of these counts, and because two snapshots are what turn a raw number
+    into a *measured* rate — the only honest basis for an estimated finish.
+
+    Its own connection and its own try/except: a progress snapshot is
+    reporting, and reporting must never be the reason a health check fails.
+    """
+    import sqlite3
+    from tenders.db import connect
+    from tenders.util import now_iso
+
+    try:
+        conn = connect(cfg.db_path, busy_timeout_ms=60_000)
+    except sqlite3.Error as exc:
+        log.warning("progress snapshot skipped: %s", exc)
+        return
+    try:
+        q = lambda sql: conn.execute(sql).fetchone()[0]  # noqa: E731
+        row = (
+            now_iso(),
+            q("SELECT COUNT(*) FROM documents WHERE status='captured'"),
+            q("SELECT COUNT(*) FROM doc_text WHERE char_count > 0"),
+            backlog,
+            q("SELECT COUNT(*) FROM tenders"),
+            q("SELECT COUNT(*) FROM tenders WHERE status='detailed'"),
+            q("SELECT COUNT(*) FROM documents WHERE drive_archive IS NOT NULL"),
+            q("SELECT COUNT(*) FROM documents WHERE discarded_at IS NOT NULL"),
+            free_bytes,
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO pipeline_progress (at, docs_captured,"
+            " docs_extracted, docs_backlog, tenders_total, tenders_detailed,"
+            " docs_on_drive, docs_released, disk_free_bytes)"
+            " VALUES (?,?,?,?,?,?,?,?,?)", row)
+        # Keep a fortnight. Rates are computed from adjacent snapshots, so the
+        # history is only useful for seeing the shape of progress over days.
+        conn.execute("DELETE FROM pipeline_progress"
+                     " WHERE at < datetime('now', '-14 days')")
+        conn.commit()
+    except sqlite3.Error as exc:
+        log.warning("progress snapshot failed: %s", exc)
+    finally:
+        conn.close()
+
+
 def _gb(n: float) -> str:
     return f"{n / 2**30:.1f} GB"
 
@@ -204,6 +252,8 @@ def main() -> int:
         elif free < DISK_WARN_GB * 2**30:
             warn.append(f"only {_gb(free)} free; the backfill guard should have "
                         f"paused durable capture at 20 GB.")
+
+        _record_progress(cfg, backlog, free)
 
         # --- 6. Temp directories from killed runs, which caused the disk event.
         import tempfile

@@ -116,6 +116,31 @@ CREATE TABLE IF NOT EXISTS drive_archives (
     verified_at TEXT                -- when Drive last confirmed size match
 );
 
+-- Periodic snapshots of how far each pipeline stage has got.
+--
+-- Written by archive_health (which already computes these counts) and read by
+-- /healthz to report progress and an estimated finish. Deliberately a stored
+-- snapshot rather than a live query: /healthz was reduced to a bare SELECT 1
+-- on 2026-08-31 because gather_stats() took over a minute under backfill load
+-- and blocked the very watchdog meant to notice a stuck site. Counting
+-- 1.7M documents on a liveness probe would repeat that exactly; reading the
+-- newest row of this table is a single indexed lookup.
+--
+-- Two snapshots also give a *measured* rate rather than a guessed one, which
+-- is the only honest basis for an estimated finish time.
+CREATE TABLE IF NOT EXISTS pipeline_progress (
+    at                TEXT PRIMARY KEY,   -- ISO, when the snapshot was taken
+    docs_captured     INTEGER,
+    docs_extracted    INTEGER,            -- have usable text
+    docs_backlog      INTEGER,            -- captured but not yet extracted
+    tenders_total     INTEGER,
+    tenders_detailed  INTEGER,            -- have dates/values, so analysable
+    docs_on_drive     INTEGER,
+    docs_released     INTEGER,            -- bytes freed from R2 after extraction
+    disk_free_bytes   INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_progress_at ON pipeline_progress(at DESC);
+
 -- Superseded copies of a document. A tender's specification quietly edited
 -- mid-bid is exactly the kind of change this archive exists to preserve, so a
 -- re-published file never overwrites its predecessor: the old bytes are copied
@@ -367,6 +392,11 @@ CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(
 # callers that swallow that error (explode_zip did) silently skip irreplaceable
 # work. Waiting is always better than losing a document.
 BUSY_TIMEOUT_MS = 30_000
+
+# How many pre-migration database copies to keep. They exist to undo the
+# migration being applied, so the recent ones are the ones with any value;
+# older copies are superseded by the off-site backups on Drive.
+KEEP_PRE_MIGRATION_BACKUPS = 2
 
 
 # Read-side tuning for the web process. The archive is far larger than any
@@ -636,6 +666,37 @@ def backup_db(db_path: Path, tag: str) -> Path | None:
     """
     dest_dir = Path(db_path).parent / "backups"
     dest_dir.mkdir(parents=True, exist_ok=True)
+
+    # Refuse rather than fill the disk. This is a byte-for-byte copy of a
+    # database that is now 10.2 GB, and on 2026-09-06 three of them were taken
+    # within three minutes — 27.5 GB — because each init_db() call that found a
+    # pending migration took one. That took the filesystem from 28 GB free to
+    # 2.5 MB, stopped the live scraper from being able to write at all, and the
+    # third copy was itself truncated by the ENOSPC it caused. A backup that
+    # fills the disk protects nothing and breaks everything.
+    import shutil as _shutil
+    try:
+        db_bytes = Path(db_path).stat().st_size
+        free = _shutil.disk_usage(dest_dir).free
+    except OSError:
+        db_bytes, free = 0, None
+    if free is not None and free < db_bytes * 2:
+        log.warning("skipping pre-%s backup: %.1f GB free, database is %.1f GB"
+                    " — a copy needs headroom for itself and the live writes"
+                    " continuing beside it", tag, free / 2**30, db_bytes / 2**30)
+        return None
+
+    # Keep the most recent few. Nothing pruned these before, so copies from
+    # every schema change since August accumulated to 50 GB beside a database
+    # of 10 GB. The point of a pre-migration backup is to undo *this* migration.
+    try:
+        existing = sorted(dest_dir.glob(f"{Path(db_path).stem}-*-pre-*.db"))
+        for stale in existing[:-KEEP_PRE_MIGRATION_BACKUPS]:
+            stale.unlink(missing_ok=True)
+            log.info("pruned old pre-migration backup %s", stale.name)
+    except OSError as exc:
+        log.warning("could not prune old backups: %s", exc)
+
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
     dest = dest_dir / f"{Path(db_path).stem}-{stamp}-pre-{tag}.db"
     src = connect(db_path, read_only=True)

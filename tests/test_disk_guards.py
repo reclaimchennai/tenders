@@ -221,3 +221,46 @@ def test_a_count_mismatch_does_not_rebuild_the_index_on_every_pass(tmp_path, mon
     index_fts._sync_tenders_incremental(conn)
     assert calls == [1], "drift must still be corrected once the cooldown lapses"
     conn.close()
+
+
+def test_a_backup_is_refused_when_it_would_fill_the_disk(tmp_path, monkeypatch):
+    """The 2026-09-06 outage, as a test.
+
+    Three pre-migration copies of a 10.2 GB database were taken within three
+    minutes — one per init_db() call that found a pending migration — for
+    27.5 GB. The filesystem went from 28 GB free to 2.5 MB, the live scraper
+    could no longer write the documents that vanish from the portal within
+    days, and the third copy was itself truncated by the ENOSPC it caused. A
+    backup that fills the disk protects nothing.
+    """
+    from tenders import db as dbmod
+    import shutil as _shutil
+
+    src = tmp_path / "t.db"
+    dbmod.init_db(src, backup=False)
+    src.write_bytes(b"x" * 4096)
+
+    class _Usage:
+        free = 2048          # less than twice the database size
+
+    monkeypatch.setattr(_shutil, "disk_usage", lambda p: _Usage())
+    assert dbmod.backup_db(src, "schema") is None
+    assert not list((tmp_path / "backups").glob("*.db")) if (tmp_path / "backups").exists() else True
+
+
+def test_old_pre_migration_backups_are_pruned(tmp_path):
+    """Nothing pruned these before, so copies from every schema change since
+    August accumulated to 50 GB beside a 10 GB database."""
+    from tenders import db as dbmod
+
+    src = tmp_path / "t.db"
+    dbmod.init_db(src, backup=False)
+    dest = tmp_path / "backups"
+    dest.mkdir(exist_ok=True)
+    for stamp in ("20260101T000000", "20260102T000000", "20260103T000000"):
+        (dest / f"t-{stamp}-pre-schema.db").write_bytes(b"old")
+
+    dbmod.backup_db(src, "schema")
+    kept = sorted(p.name for p in dest.glob("t-*-pre-*.db"))
+    assert len(kept) <= dbmod.KEEP_PRE_MIGRATION_BACKUPS + 1, kept
+    assert "t-20260101T000000-pre-schema.db" not in kept, "oldest must be pruned"

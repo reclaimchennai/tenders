@@ -32,6 +32,7 @@ from ..db import ThreadLocalReader, init_db
 from ..redflags import limited_tender, short_window
 from ..shortnames import headline, main_place, pretty_name
 from ..stats import gather_stats
+from .progress import snapshot as progress_snapshot
 from .procurement import (
     TTL as PROCUREMENT_TTL,
     dashboard as procurement_dashboard,
@@ -794,5 +795,20 @@ def healthz():
     # its MIN_BODY_BYTES); {"ok": true} alone is 12. A timestamp is real
     # information — when the check last actually ran — rather than padding
     # chosen to clear a floor.
-    return JSONResponse({"ok": db_ok, "at": now_iso()},
-                        status_code=200 if db_ok else 503)
+    # Progress is read from stored snapshots, never computed here — see
+    # web/progress.py. Two indexed row reads keep this a liveness probe; the
+    # counts behind them are taken every 15 minutes by archive_health, which
+    # is allowed to be slow because nothing restarts a service based on it.
+    #
+    # Wrapped and optional on purpose: the probe's job is to say whether the
+    # app and the database are answering. A tracker that failed to read must
+    # never turn a healthy site into a 503 and get it restarted.
+    body = {"ok": db_ok, "at": now_iso()}
+    if db_ok:
+        try:
+            prog = progress_snapshot(_reader())
+            if prog:
+                body["progress"] = prog
+        except Exception:  # noqa: BLE001 - reporting never breaks the probe
+            pass
+    return JSONResponse(body, status_code=200 if db_ok else 503)
