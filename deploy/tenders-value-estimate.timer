@@ -2,19 +2,19 @@
 Description=Re-read notices for tenders whose value the portal never published
 
 [Timer]
+# Staggered onto its own slot in the hour. Five heavy writers previously shared OnUnitActiveSec=1h with 2-5 min of jitter, so they collided routinely and produced the lock contention and stale-snapshot failures that cost real work. Nothing here is urgent enough to need the hour it was taking. Every four hours: it enriches analysis fields, and a long-held connection here pinned the WAL once already.
+OnCalendar=*-*-* 00/4:55:00
+RandomizedDelaySec=120
+Persistent=false
 # Hourly, because the input is the text-extraction backlog rather than the
 # portal: a tender captured today has no extracted notice for hours (39,706
 # documents were pending when this was written, ~5 hours at the measured rate),
 # so its value cannot be recovered at capture time. Running hourly means a page
 # fills in its own estimate within an hour of its notice becoming readable,
 # instead of waiting for a nightly pass.
-OnBootSec=20min
-OnUnitActiveSec=1h
 
 # Persistent: a value that could have been recovered while the box was off is
 # still worth recovering, and the pass is cheap when there is nothing new.
-Persistent=true
-RandomizedDelaySec=300
 
 [Install]
 WantedBy=timers.target

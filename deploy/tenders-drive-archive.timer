@@ -3,16 +3,16 @@ Description=Hourly shipment of new documents to the Google Drive cold copy
 Documentation=file:%h/projects/tender/INCIDENT-2026-09-02.md
 
 [Timer]
+# Staggered onto its own slot in the hour. Five heavy writers previously shared OnUnitActiveSec=1h with 2-5 min of jitter, so they collided routinely and produced the lock contention and stale-snapshot failures that cost real work. Nothing here is urgent enough to need the hour it was taking. Every two hours: the third copy is 99.8% complete and only needs to keep pace with new capture.
+OnCalendar=*-*-* 00/2:25:00
+RandomizedDelaySec=120
+Persistent=false
 # Hourly. The copy chain is captured -> R2 (r2-sync, 4h) -> Drive (this) ->
 # eligible for release from R2 (tenders-retention). Running this more often
 # than r2-sync is harmless: it reads from the local file when it is still
 # there and from R2 otherwise, so a document reaches Drive by whichever route
 # is available first.
-OnBootSec=30min
-OnUnitActiveSec=1h
 AccuracySec=5min
-Persistent=false
-RandomizedDelaySec=240
 
 [Install]
 WantedBy=timers.target

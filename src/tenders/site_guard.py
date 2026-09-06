@@ -98,6 +98,68 @@ MIN_FREE_MB = 500.0
 BACKFILL_MIN_FREE_MB = 20_000.0
 
 
+# How much unextracted work the archive tolerates before it stops collecting
+# more of the kind that has to be extracted before it can be freed.
+#
+# This is the imbalance that caused the 2026-09-05 disk emergency. The stage
+# sweep captures at ~37 documents/second; extraction reads them at ~3.6. Since
+# durable documents no longer go to R2, extraction is the *only* thing that can
+# release them, so every second the sweep ran at full speed added ~33 documents
+# that could not be freed. The local tree reached 98.9 GB and the disk 5.1 GB
+# free, and the only reason it stopped was a human noticing.
+#
+# The disk floor catches that eventually, but only once the disk is nearly
+# gone. This catches it at the cause: a producer that outruns its consumer
+# stops until the consumer catches up. 50,000 documents is roughly 16 GB at the
+# observed ~330 KB average — large enough that the sweep runs in long useful
+# stretches, small enough that a full backlog never approaches the disk floor.
+MAX_EXTRACTION_BACKLOG = 50_000
+
+
+def extraction_backlog(db_path) -> int:
+    """Documents captured but not yet successfully extracted.
+
+    Counted rather than estimated because the number is the whole point: this
+    is what a producer checks before deciding it has produced enough.
+    """
+    import sqlite3
+
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=30)
+    except sqlite3.Error:
+        return 0  # cannot measure -> do not block collection on that basis
+    try:
+        conn.execute("PRAGMA busy_timeout = 30000")
+        return conn.execute(
+            "SELECT COUNT(*) FROM documents d"
+            " LEFT JOIN doc_text x ON x.document_id = d.id"
+            " WHERE d.status='captured'"
+            "   AND (x.document_id IS NULL OR x.method IN ('missing','deferred'))"
+        ).fetchone()[0]
+    except sqlite3.Error:
+        return 0
+    finally:
+        conn.close()
+
+
+def extraction_keeping_up(db_path, *, max_backlog: int = MAX_EXTRACTION_BACKLOG,
+                          progress=None) -> bool:
+    """False when there is more unextracted work than the archive should add to.
+
+    Only for producers of documents that must be extracted before they can be
+    released — the stage sweep above all. Metadata-only backfills (tender
+    detail, status enumeration) create no such work and must not be gated on
+    it, or they would stall behind a queue they are not filling.
+    """
+    _p = progress or (lambda m: log.info("%s", m))
+    backlog = extraction_backlog(db_path)
+    if backlog <= max_backlog:
+        return True
+    _p(f"  extraction backlog is {backlog:,} (ceiling {max_backlog:,});"
+       f" pausing collection until it drains")
+    return False
+
+
 def disk_ok(path=".", *, min_free_mb: float = MIN_FREE_MB) -> bool:
     """False if the filesystem holding ``path`` is below the free-space floor.
 

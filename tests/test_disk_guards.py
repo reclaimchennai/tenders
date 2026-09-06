@@ -100,3 +100,69 @@ def test_unrelated_temp_directories_are_left_alone(tmp_path, monkeypatch):
 
     drive_archive.sweep_stale_temp(age_s=3600.0)
     assert other.exists(), "the prefix must scope what this deletes"
+
+
+# ---------------------------------------------------------------------------
+# Producer/consumer balance
+# ---------------------------------------------------------------------------
+
+def _mk_db(tmp_path, captured, extracted):
+    import sqlite3
+    from tenders.db import init_db
+    from tenders.util import now_iso
+    db = tmp_path / "b.db"
+    init_db(db)
+    c = sqlite3.connect(db)
+    c.execute("INSERT INTO tenders (tender_id,title,source,status,first_seen_at,"
+              "last_updated_at) VALUES ('T','t','scraped','detailed',?,?)",
+              (now_iso(), now_iso()))
+    for i in range(captured):
+        c.execute("INSERT INTO documents (id,tender_id,filename,section,source,"
+                  "status,stored_path,byte_size) VALUES (?,'T',?,'Stage summary',"
+                  "'scraped','captured',?,10)", (i + 1, f"f{i}.pdf", f"data/docs/T/f{i}.pdf"))
+        if i < extracted:
+            c.execute("INSERT INTO doc_text (document_id,text,method,char_count,"
+                      "extracted_at) VALUES (?,'x','pdf_layer',1,?)", (i + 1, now_iso()))
+    c.commit()
+    c.close()
+    return db
+
+
+def test_collection_stops_when_extraction_falls_behind(tmp_path):
+    """The imbalance that caused the 2026-09-05 disk emergency.
+
+    The stage sweep captures at ~37 documents/second against extraction's
+    ~3.6. Durable documents no longer go to R2, so extraction is the only
+    thing that can release them — every second the sweep ran unchecked added
+    work that could not be freed, until the local tree hit 98.9 GB and the
+    disk 5.1 GB free. A producer must stop when its consumer is behind.
+    """
+    from tenders.site_guard import extraction_keeping_up
+    db = _mk_db(tmp_path, captured=60, extracted=0)
+    assert extraction_keeping_up(db, max_backlog=50) is False
+
+
+def test_collection_resumes_once_the_backlog_drains(tmp_path):
+    from tenders.site_guard import extraction_keeping_up
+    db = _mk_db(tmp_path, captured=60, extracted=55)
+    assert extraction_keeping_up(db, max_backlog=50) is True
+
+
+def test_documents_awaiting_a_retry_still_count_as_backlog(tmp_path):
+    """'missing' and 'deferred' rows are unfinished work holding local disk,
+    not completed extractions — counting them as done would let the producer
+    run while the queue it is filling never drains."""
+    import sqlite3
+    from tenders.site_guard import extraction_backlog
+    db = _mk_db(tmp_path, captured=10, extracted=10)
+    c = sqlite3.connect(db)
+    c.execute("UPDATE doc_text SET method='deferred', char_count=0 WHERE document_id<=6")
+    c.commit(); c.close()
+    assert extraction_backlog(db) == 6
+
+
+def test_an_unreadable_database_does_not_block_collection(tmp_path):
+    """Failing to measure the backlog must never be the reason the archive
+    stops collecting — same principle as the disk check."""
+    from tenders.site_guard import extraction_keeping_up
+    assert extraction_keeping_up(tmp_path / "nope.db") is True
