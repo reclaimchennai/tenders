@@ -24,7 +24,14 @@ WorkingDirectory=%h/projects/tender
 # so an empty queue is just a cheap poll every 30s until new tenders close.
 ExecStart=%h/projects/tender/.venv/bin/tenders-stages --workers 10 --interval 0.6 --jitter 0.3 --limit 3000
 Restart=always
-RestartSec=30
+# 15 minutes, not 30 seconds. This unit now declines to collect while the
+# extraction backlog is over its ceiling (site_guard.extraction_keeping_up),
+# and a clean "nothing to do" exit under Restart=always meant systemd relaunched
+# it every 30 seconds — a restart loop that did no work, burned a process
+# launch and a backlog query each time, and buried the journal. A backfill that
+# waits a quarter of an hour before re-checking loses nothing; the backlog it
+# is waiting on takes days to drain.
+RestartSec=900
 Nice=10
 IOSchedulingClass=idle
 # No MemoryHigh, deliberately. Exceeding a *soft* limit does not fail — it

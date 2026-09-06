@@ -166,3 +166,58 @@ def test_an_unreadable_database_does_not_block_collection(tmp_path):
     stops collecting — same principle as the disk check."""
     from tenders.site_guard import extraction_keeping_up
     assert extraction_keeping_up(tmp_path / "nope.db") is True
+
+
+def test_a_count_mismatch_does_not_rebuild_the_index_on_every_pass(tmp_path, monkeypatch):
+    """The 2026-09-06 starvation, as a test.
+
+    tenders_fts full-rebuilds when its row count disagrees with the tenders
+    table — a real safety net against a writer that bypasses the watermark.
+    But a backfill inserting tenders makes that disagreement permanent, so
+    every rebuild_fts call rebuilt all 722,000 rows under a write lock, more
+    tenders landed during the rebuild, and the next call rebuilt again.
+    Extraction sat inside that step for 42 minutes at a time, and the lock it
+    held produced the contention, stale snapshots and WAL growth chased for
+    days. The net has to stay; it must not fire on every pass.
+    """
+    import sqlite3
+    import time as _time
+    from tenders import index_fts
+
+    db = tmp_path / "f.db"
+    from tenders.db import init_db
+    from tenders.util import now_iso
+    init_db(db)
+    conn = sqlite3.connect(db)
+    conn.row_factory = sqlite3.Row
+    for i in range(5):
+        conn.execute("INSERT INTO tenders (tender_id,title,source,status,"
+                     "first_seen_at,last_updated_at) VALUES (?,?,'scraped',"
+                     "'detailed',?,?)", (f"T{i}", f"t{i}", now_iso(), now_iso()))
+    conn.commit()
+    index_fts._ensure_state_table(conn)
+    # A watermark exists and a full rebuild just ran: the counts disagree
+    # (nothing is indexed yet) but the net must not fire again immediately.
+    index_fts._state_set(conn, index_fts._TENDERS_WATERMARK_KEY, "2000-01-01 00:00:00")
+    index_fts._state_set(conn, index_fts._LAST_FULL_KEY, str(_time.time()))
+
+    calls = []
+    monkeypatch.setattr(index_fts, "_rebuild_tenders_full",
+                        lambda c: calls.append(1) or 0)
+    index_fts._sync_tenders_incremental(conn)
+    assert calls == [], "a recent full rebuild must suppress the next one"
+
+    # That first pass indexed the rows incrementally, which is the point: new
+    # tenders do not need a full rebuild. Create drift the watermark cannot
+    # explain — rows missing from the index with no recent last_updated_at —
+    # and let the cooldown lapse. The net must still fire.
+    conn.execute("DELETE FROM tenders_fts")
+    conn.execute("UPDATE tenders SET last_updated_at = '2000-01-01T00:00:00+00:00'")
+    conn.commit()
+    index_fts._state_set(conn, index_fts._TENDERS_WATERMARK_KEY,
+                         "2030-01-01 00:00:00")
+    index_fts._state_set(conn, index_fts._LAST_FULL_KEY,
+                         str(_time.time() - index_fts.FULL_REBUILD_COOLDOWN_S - 60))
+    index_fts._sync_tenders_incremental(conn)
+    assert calls == [1], "drift must still be corrected once the cooldown lapses"
+    conn.close()

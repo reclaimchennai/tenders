@@ -59,6 +59,24 @@ log = logging.getLogger("index_fts")
 BUSY_TIMEOUT_MS = 30_000
 
 _ALIGNED_KEY = "docs_fts_rowid_aligned"
+# When the last count-mismatch full rebuild of tenders_fts ran.
+_LAST_FULL_KEY = "tenders_fts_last_full_rebuild"
+
+# Minimum gap between count-triggered full rebuilds of tenders_fts.
+#
+# The count check below is a safety net against a writer that bypasses the
+# watermark, and it must stay. But `counted != indexed` is *permanently* true
+# while a backfill is inserting tenders — and on 2026-09-06 that turned the net
+# into a trap: the detail backfill added ~160,000 tenders, every rebuild_fts
+# call full-rebuilt all 722,000 rows holding a write lock, more tenders landed
+# during the rebuild, so the next call rebuilt again. Extraction sat inside
+# that step for 42 minutes at a stretch and the write lock it held is what
+# produced the lock contention, stale snapshots and WAL growth chased for days.
+#
+# A drift that a full rebuild fixes is not urgent — it costs some tenders being
+# briefly unsearchable, not lost. Once every six hours corrects it without
+# letting the correction consume the machine.
+FULL_REBUILD_COOLDOWN_S = 6 * 3600
 _EXTERNAL_KEY = "docs_fts_external_content"
 # Max tenders.last_updated_at that tenders_fts is known to cover.
 _TENDERS_WATERMARK_KEY = "tenders_fts_synced_through"
@@ -223,11 +241,30 @@ def _sync_tenders_incremental(conn, *, full: bool = False) -> int:
     indexed = conn.execute("SELECT count(*) FROM tenders_fts").fetchone()[0]
     watermark = _state_get(conn, _TENDERS_WATERMARK_KEY)
 
-    if full or watermark is None or counted != indexed:
-        if not full and watermark is not None and counted != indexed:
+    drifted = counted != indexed
+    if drifted and not full and watermark is not None:
+        # Only let a count mismatch force a full rebuild if one has not run
+        # recently — see FULL_REBUILD_COOLDOWN_S. During a backfill the counts
+        # never agree, and obeying that literally rebuilds forever.
+        import time as _time
+        last = _state_get(conn, _LAST_FULL_KEY)
+        try:
+            since = _time.time() - float(last) if last else None
+        except (TypeError, ValueError):
+            since = None
+        if since is not None and since < FULL_REBUILD_COOLDOWN_S:
+            log.info("tenders_fts has %d rows against %d tenders, but a full "
+                     "rebuild ran %.0f min ago; syncing incrementally instead",
+                     indexed, counted, since / 60)
+            drifted = False
+
+    if full or watermark is None or drifted:
+        if not full and watermark is not None and drifted:
             log.info("tenders_fts has %d rows against %d tenders; rebuilding",
                      indexed, counted)
         n = _rebuild_tenders_full(conn)
+        import time as _time
+        _state_set(conn, _LAST_FULL_KEY, str(_time.time()))
     else:
         changed = [r[0] for r in conn.execute(
             "SELECT tender_id FROM tenders"
