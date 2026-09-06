@@ -27,7 +27,15 @@ Restart=always
 RestartSec=30
 Nice=10
 IOSchedulingClass=idle
-MemoryHigh=1G
+# No MemoryHigh, deliberately. Exceeding a *soft* limit does not fail — it
+# throttles the cgroup and can park the process in uninterruptible D state
+# indefinitely, while systemd still reports the unit healthy and Restart=
+# never fires because nothing crashed. That wedged extraction three times
+# (5h, 5h, 4h50m) and wedged award_sweep for days, where it also held a WAL
+# read snapshot the whole time: the WAL grew to 9.4 GB and could not be
+# truncated until the process was killed, costing 9.4 GB of a disk that was
+# down to 19 GB free. MemoryMax alone is the better failure mode — a hard
+# limit is an OOM kill, which is loud, recoverable by Restart, and bounded.
 MemoryMax=2G
 
 [Install]
