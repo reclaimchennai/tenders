@@ -23,7 +23,10 @@ import time
 
 # Long enough to amortise process start, short enough that a kill is cheap.
 SLICE_SECONDS = 900
-WORKERS = 4
+# 3, down from 4. Four tesseract workers on scanned PDFs pushed the cgroup to
+# 2.88 GB against its old 2 GB MemoryHigh, which is what triggered the
+# throttling stalls. Three fits the 3 GB hard limit with headroom.
+WORKERS = 3
 IDLE_SLEEP = 300
 
 # Every Nth cycle also retries documents recorded as error/missing/timeout,

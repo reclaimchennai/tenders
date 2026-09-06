@@ -54,6 +54,42 @@ DISK_CRITICAL_GB = 4.0
 STALE_TEMP_HOURS = 2.0
 
 
+# How long to leave a restarted extractor alone before considering another.
+# Long enough that a genuinely broken job surfaces as a repeating warning
+# rather than an invisible restart loop.
+RESTART_COOLDOWN_MIN = 90
+
+RESTART_STAMP = Path.home() / ".archive-health-last-restart"
+
+
+def _recently_restarted() -> bool:
+    try:
+        age_min = (time.time() - RESTART_STAMP.stat().st_mtime) / 60
+    except OSError:
+        return False
+    return age_min < RESTART_COOLDOWN_MIN
+
+
+def _restart_extraction(warn: list) -> None:
+    """Restart the extraction unit, recording that we did."""
+    import subprocess
+    try:
+        out = subprocess.run(
+            ["systemctl", "--user", "restart", "tenders-extract.service"],
+            capture_output=True, text=True, timeout=120)
+    except Exception as exc:  # noqa: BLE001
+        warn.append(f"extraction looked wedged but the restart failed: {exc}")
+        return
+    if out.returncode != 0:
+        warn.append("extraction looked wedged but the restart failed: "
+                    f"{(out.stderr or '').strip()[:200]}")
+        return
+    RESTART_STAMP.touch()
+    warn.append("extraction looked wedged and was restarted automatically "
+                "(it commits per document, so at most one was in flight).")
+    log.warning("restarted tenders-extract.service after a detected stall")
+
+
 def _gb(n: float) -> str:
     return f"{n / 2**30:.1f} GB"
 
@@ -133,8 +169,28 @@ def main() -> int:
                 if idle_min > STALL_MINUTES:
                     warn.append(
                         f"extraction has written nothing for {idle_min:.0f} min "
-                        f"with {backlog:,} document(s) waiting — it has wedged "
-                        f"silently in kernel D state before, twice.")
+                        f"with {backlog:,} document(s) waiting.")
+                    # Detection alone was not enough. This wedged three times
+                    # between 4 and 6 September — 5h, 5h, 4h50m — always the
+                    # same way: workers parked in uninterruptible D state on a
+                    # memory-cgroup limit, with systemd reporting the unit
+                    # healthy because nothing had crashed. Each time a human
+                    # had to notice and restart it, and each time the whole
+                    # extraction backlog stood still until they did.
+                    #
+                    # Restarting is safe to automate specifically because
+                    # extraction commits per document: a restart costs at most
+                    # the one in flight, and run_extract re-selects whatever is
+                    # still unresolved. Narrow on purpose — only this unit, only
+                    # when genuinely idle with work waiting, and at most once
+                    # per RESTART_COOLDOWN_MIN so a job that is broken rather
+                    # than wedged is not restarted in a loop forever.
+                    if _recently_restarted():
+                        warn.append("extraction was already restarted within "
+                                    f"{RESTART_COOLDOWN_MIN} min and is still "
+                                    "idle — this is not a wedge, investigate it.")
+                    else:
+                        _restart_extraction(warn)
             except ValueError:
                 pass
 

@@ -12,25 +12,20 @@ Nice=10
 IOSchedulingClass=idle
 CPUSchedulingPolicy=batch
 
-# Memory budget. This is the unit that took the box down on 2026-08-15: it
-# reached 6.7GB resident with a 11.2GB peak (systemd still reports
-# MemoryPeak=12102848512) on a 15GB machine, which is what starved the web
-# frontend into its wedge. Nice=10 and IOSchedulingClass=idle above make it
-# yield CPU and disk, but neither of those bounds memory, and memory is what
-# actually broke.
+# No MemoryHigh, deliberately. It was 2G, and exceeding a *soft* limit does not
+# fail — it throttles the cgroup and leaves workers parked in uninterruptible
+# D state on mem_cgroup_handle_over_limit, indefinitely. That wedged extraction
+# three times between 4 and 6 September, each time for hours (5h, 5h, 4h50m),
+# and each time systemd reported the unit perfectly healthy because nothing had
+# crashed: Restart=on-failure cannot fire when nothing fails. The whole
+# extraction backlog — the critical path for releasing R2 storage and for /db's
+# analysis — simply stopped, silently.
 #
-# The legitimate requirement is one document at a time: pdf2image rasterises a
-# scanned PDF and Tesseract reads it, which is hundreds of megabytes to low
-# gigabytes for a big multi-page scan. MemoryHigh=2G covers that and throttles
-# with reclaim pressure instead of killing, so an unusually large document gets
-# slower rather than lost. MemoryMax=4G is a hard stop at roughly a third of the
-# runaway peak and a quarter of the box — comfortably above any single-document
-# need, far below "can take down the machine". Restart=on-failure with
-# RestartSec=120 above already covers an OOM kill (SIGKILL counts as a failure),
-# and the loop resumes from database state, so the cost of hitting this ceiling
-# is two minutes and no lost work.
-MemoryHigh=2G
-MemoryMax=4G
+# MemoryMax alone is the better failure mode. Exceeding a hard limit is an
+# OOM kill, which is loud, which Restart=on-failure recovers from, and which
+# costs at most one in-flight document because extraction commits per document.
+# A clean kill that restarts beats a silent hang every time.
+MemoryMax=3G
 
 [Install]
 WantedBy=default.target
