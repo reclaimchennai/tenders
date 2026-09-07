@@ -264,3 +264,53 @@ def test_old_pre_migration_backups_are_pruned(tmp_path):
     kept = sorted(p.name for p in dest.glob("t-*-pre-*.db"))
     assert len(kept) <= dbmod.KEEP_PRE_MIGRATION_BACKUPS + 1, kept
     assert "t-20260101T000000-pre-schema.db" not in kept, "oldest must be pruned"
+
+
+def test_the_fts_sync_commits_in_chunks_rather_than_one_long_lock(tmp_path, monkeypatch):
+    """The contention behind a week of "database is locked" failures.
+
+    _sync_tenders_incremental reindexed every changed tender in a single
+    transaction. That was fine when the only writer was the live scraper and
+    the set was seconds old, and badly wrong once the detail backfill started
+    changing tens of thousands: one pass on 2026-09-07 had 45,086 tenders to
+    reindex and held the exclusive write lock for minutes while every other
+    writer blocked. It also compounded — a pass killed before its single
+    commit advanced nothing, so the next had more to do and held the lock
+    longer, and the watermark had not moved in over a day.
+    """
+    import sqlite3
+    from tenders import index_fts
+    from tenders.db import init_db
+    from tenders.util import now_iso
+
+    db = tmp_path / "f.db"
+    init_db(db)
+    conn = sqlite3.connect(db)
+    conn.row_factory = sqlite3.Row
+    for i in range(250):
+        conn.execute("INSERT INTO tenders (tender_id,title,source,status,"
+                     "first_seen_at,last_updated_at) VALUES (?,?,'scraped',"
+                     "'detailed',?,?)",
+                     (f"T{i:04d}", f"t{i}", now_iso(), f"2026-01-01T00:{i//60:02d}:{i%60:02d}+00:00"))
+    conn.commit()
+    index_fts._ensure_state_table(conn)
+    index_fts._ensure_tenders_tokenizer(conn)
+    index_fts._state_set(conn, index_fts._TENDERS_WATERMARK_KEY, "2000-01-01 00:00:00")
+    # Counts must agree or the full-rebuild branch takes over.
+    conn.execute("INSERT INTO tenders_fts (tender_id) SELECT tender_id FROM tenders")
+    conn.commit()
+
+    monkeypatch.setattr(index_fts, "FTS_SYNC_CHUNK", 50)
+    commits = []
+    real_commit = index_fts.commit
+    monkeypatch.setattr(index_fts, "commit",
+                        lambda c: (commits.append(1), real_commit(c))[1])
+
+    index_fts._sync_tenders_incremental(conn)
+    assert len(commits) >= 5, f"250 rows at chunk 50 must commit repeatedly, got {len(commits)}"
+
+    # And progress is durable: the watermark advanced, so an interrupted pass
+    # resumes rather than redoing everything.
+    wm = index_fts._state_get(conn, index_fts._TENDERS_WATERMARK_KEY)
+    assert wm and wm > "2000-01-01 00:00:00", "each chunk must advance the watermark"
+    conn.close()

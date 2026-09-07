@@ -77,6 +77,11 @@ _LAST_FULL_KEY = "tenders_fts_last_full_rebuild"
 # briefly unsearchable, not lost. Once every six hours corrects it without
 # letting the correction consume the machine.
 FULL_REBUILD_COOLDOWN_S = 6 * 3600
+
+# Tenders reindexed per transaction. Small enough that the exclusive write
+# lock is released often — every other writer on this box waits behind it —
+# and large enough that the per-transaction overhead stays negligible.
+FTS_SYNC_CHUNK = 2_000
 _EXTERNAL_KEY = "docs_fts_external_content"
 # Max tenders.last_updated_at that tenders_fts is known to cover.
 _TENDERS_WATERMARK_KEY = "tenders_fts_synced_through"
@@ -262,32 +267,59 @@ def _sync_tenders_incremental(conn, *, full: bool = False) -> int:
         if not full and watermark is not None and drifted:
             log.info("tenders_fts has %d rows against %d tenders; rebuilding",
                      indexed, counted)
+        begin_immediate(conn)
         n = _rebuild_tenders_full(conn)
         import time as _time
         _state_set(conn, _LAST_FULL_KEY, str(_time.time()))
+        commit(conn)
     else:
-        changed = [r[0] for r in conn.execute(
-            "SELECT tender_id FROM tenders"
+        # Chunked, committing as it goes. The comment this replaces said "the
+        # set is small (what changed since the last pass, seconds ago)" — true
+        # when the only writer was the live scraper, and badly false once the
+        # detail backfill started changing tens of thousands of tenders. On
+        # 2026-09-07 one pass had 45,086 tenders to reindex, and doing that in
+        # a single transaction holds the exclusive write lock for minutes while
+        # every other writer on the box blocks. That was the contention behind
+        # a week of "database is locked" failures.
+        #
+        # Worse, it compounded: a pass killed before its single commit advanced
+        # nothing, so the next pass had even more to do and held the lock even
+        # longer. The watermark had not moved in over a day.
+        #
+        # Committing per chunk releases the lock repeatedly and makes progress
+        # durable, so an interrupted pass resumes rather than restarting.
+        changed = conn.execute(
+            "SELECT tender_id, last_updated_at FROM tenders"
             " WHERE last_updated_at IS NULL"
-            "    OR datetime(last_updated_at) >= datetime(?)", (watermark,))]
-        if changed:
-            # executemany over the id list rather than a correlated subquery:
-            # the set is small (what changed since the last pass, seconds ago)
-            # and this keeps the write lock held for exactly that many rows.
-            conn.executemany("DELETE FROM tenders_fts WHERE tender_id = ?",
-                             [(t,) for t in changed])
+            "    OR datetime(last_updated_at) >= datetime(?)"
+            " ORDER BY datetime(last_updated_at)", (watermark,)).fetchall()
+        for start in range(0, len(changed), FTS_SYNC_CHUNK):
+            chunk = changed[start:start + FTS_SYNC_CHUNK]
+            ids = [(r[0],) for r in chunk]
+            begin_immediate(conn)
+            conn.executemany("DELETE FROM tenders_fts WHERE tender_id = ?", ids)
             conn.executemany(
                 f"INSERT INTO tenders_fts ({_TENDER_FTS_COLUMNS})"
                 f" SELECT {_TENDER_FTS_COLUMNS} FROM tenders WHERE tender_id = ?",
-                [(t,) for t in changed])
-        n = indexed if not changed else \
-            conn.execute("SELECT count(*) FROM tenders_fts").fetchone()[0]
+                ids)
+            # Advance the watermark with each chunk so the work just committed
+            # is not repeated if this pass is interrupted. NULLs sort first and
+            # carry no timestamp to advance to, so they only move it once a
+            # dated row appears in the chunk.
+            high = max((r[1] for r in chunk if r[1]), default=None)
+            if high:
+                _state_set(conn, _TENDERS_WATERMARK_KEY, high)
+            commit(conn)
+        n = (indexed if not changed
+             else conn.execute("SELECT count(*) FROM tenders_fts").fetchone()[0])
 
     # Stored already normalised, so the watermark itself is never the thing
     # that reintroduces a format mismatch.
     high = conn.execute("SELECT max(datetime(last_updated_at)) FROM tenders").fetchone()[0]
     if high:
+        begin_immediate(conn)
         _state_set(conn, _TENDERS_WATERMARK_KEY, high)
+        commit(conn)
     return n
 
 
@@ -471,11 +503,11 @@ def rebuild_fts(db_path=None, *, full: bool = False) -> dict:
         _ensure_tenders_tokenizer(conn)
         _ensure_external_content(conn)
 
-        begin_immediate(conn)
+        # No transaction here: _sync_tenders_incremental manages its own, in
+        # chunks, committing as it goes. Wrapping it in one would defeat that
+        # entirely — a single transaction around 45,086 tenders is what held
+        # the exclusive write lock for minutes and blocked every other writer.
         n_meta = _sync_tenders_incremental(conn, full=full)
-        # Released before the (much longer) document pass so the live scraper
-        # is not blocked on the write lock any longer than necessary.
-        commit(conn)
 
         begin_immediate(conn)
         if full or not _flag(conn, _ALIGNED_KEY):
