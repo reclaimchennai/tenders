@@ -1,0 +1,17 @@
+[Unit]
+Description=TN Tenders mirror — re-fetch durable documents this archive released but can no longer serve
+Documentation=file:%h/projects/tender/INCIDENT-2026-09-02.md
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/projects/tender
+ExecStart=%h/projects/tender/.venv/bin/python %h/projects/tender/scripts/recover_released_gaps.py
+TimeoutStartSec=120min
+Nice=10
+IOSchedulingClass=idle
+CPUSchedulingPolicy=batch
+MemoryMax=1G
+
+[Install]
+WantedBy=default.target

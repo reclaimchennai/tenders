@@ -1,0 +1,19 @@
+[Unit]
+Description=Periodic re-fetch of released documents the archive can no longer serve
+Documentation=file:%h/projects/tender/INCIDENT-2026-09-02.md
+
+[Timer]
+# Every two hours. Each run re-queries, repairs what the disk allows, and
+# stops cleanly at the backfill floor — on 2026-09-07 that was ~300 documents
+# per run against a backlog of 3,078, because 94 GB of data/docs is documents
+# still awaiting extraction and cannot be released until their text is out.
+# So this is paced by extraction, not by the portal, and the right shape is a
+# timer that keeps trying rather than one long run that stops and stays
+# stopped.
+OnCalendar=*-*-* 00/2:50:00
+RandomizedDelaySec=300
+Persistent=false
+AccuracySec=5min
+
+[Install]
+WantedBy=timers.target
