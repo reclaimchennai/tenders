@@ -50,6 +50,11 @@ STALL_MINUTES = 45
 # inside that window is the pipeline working, not failing.
 DRIVE_GRACE_HOURS = 6
 
+# tenders-html-archive.timer runs every two hours and ships up to three tars a
+# run. Well past that means the shipper has stopped, which is how data/html
+# came to have no off-site copy at all for weeks without anyone noticing.
+HTML_ARCHIVE_STALE_HOURS = 12
+
 # Free space below this is a warning; the backfill guard sits at 20 GB, so
 # reaching this means the guard is not holding and live capture is next.
 DISK_WARN_GB = 12.0
@@ -254,6 +259,42 @@ def main() -> int:
                 f"{no_text:,} document(s) released without extracted text. The "
                 f"data was the reason for releasing the bytes; releasing first "
                 f"loses both.")
+
+        # --- 3b. The raw detail pages are reaching Drive too.
+        #
+        # These are the pages every parsed tender field was read from, and
+        # until 2026-09-07 they had no off-site copy at all. The failure mode
+        # worth alarming on is not "some page is unarchived" — new captures
+        # legitimately wait for the next timer — but "the shipper has stopped
+        # and nobody noticed", which is exactly how the original gap persisted
+        # for weeks. So: alarm when a backlog exists and nothing has been
+        # shipped for far longer than the timer's period.
+        html_pending = conn.execute(
+            "SELECT COUNT(*) FROM html_archived").fetchone()[0]
+        html_last = conn.execute(
+            "SELECT MAX(created_at) FROM html_archives").fetchone()[0]
+        if html_last:
+            import datetime as _dt
+            try:
+                seen = _dt.datetime.fromisoformat(html_last.replace("Z", "+00:00"))
+                if seen.tzinfo is None:
+                    seen = seen.replace(tzinfo=_dt.timezone.utc)
+                age_h = (_dt.datetime.now(_dt.timezone.utc) - seen).total_seconds() / 3600
+            except ValueError:
+                age_h = None
+            if age_h is not None and age_h > HTML_ARCHIVE_STALE_HOURS:
+                warn.append(
+                    f"no detail-page archive has shipped to Drive in "
+                    f"{age_h:.0f}h ({html_pending:,} page(s) archived so far). "
+                    f"tenders-html-archive.timer runs every two hours.")
+        # A recorded archive that Drive no longer confirms is not a backup.
+        html_unverified = conn.execute(
+            "SELECT COUNT(*) FROM html_archives WHERE verified_at IS NULL"
+        ).fetchone()[0]
+        if html_unverified:
+            critical.append(
+                f"{html_unverified:,} detail-page archive(s) are recorded but "
+                f"Drive does not confirm them at the recorded size.")
 
         # --- 4. Extraction actually progressing, not merely "active".
         backlog = conn.execute(
