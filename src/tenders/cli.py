@@ -285,6 +285,27 @@ def drive_archive_cmd() -> None:
                          dry_run=not args.apply, progress=print), indent=2))
 
 
+def html_archive_cmd() -> None:
+    p = _common_parser(
+        "Batch the raw detail pages under data/html into tar archives on "
+        "Google Drive. These are the pages every parsed tender field was read "
+        "from, and until this existed they had no off-site copy at all — "
+        "445,029 files cannot be synced one API call at a time")
+    p.add_argument("--limit", type=int, default=0,
+                   help="0 = every capture not yet on Drive")
+    p.add_argument("--max-archives", type=int, default=0,
+                   help="stop after this many tars (bounds one run)")
+    p.add_argument("--apply", action="store_true",
+                   help="actually build and upload; without this it only reports")
+    args = p.parse_args()
+    setup_logging(logging.DEBUG if args.verbose else logging.INFO)
+    from .html_archive import run
+
+    print(json.dumps(run(args.db, limit=args.limit,
+                         max_archives=args.max_archives,
+                         dry_run=not args.apply, progress=print), indent=2))
+
+
 def retention_cmd() -> None:
     p = _common_parser(
         "Release the bytes of documents the portal keeps for years (award and "

@@ -1,0 +1,80 @@
+# Excluded from nia's file-level backup.
+# NOTHING here is deleted from the server — these are simply not uploaded.
+
+# --- The backup system's own working files --------------------------------------
+# staging/ holds the generated dumps + archives, which are uploaded to their own
+# destinations (db-dumps/, archives/, secrets/). Without this rule the projects
+# sync would upload every one of them a SECOND time inside projects/backup/staging/,
+# roughly doubling each run. The scripts themselves ARE backed up -- only these
+# working directories are skipped.
+# (Added 2026-09-02: nia was missing this rule that raw already had, which was
+# quietly doubling the cost of every projects sync on this host.)
+backup/staging/**
+backup/logs/**
+backup/state/**
+backup/.lock
+
+# --- Regenerable dependency/build trees ----------------------------------------
+.venv/**
+venv/**
+node_modules/**
+__pycache__/**
+*.pyc
+.pytest_cache/**
+
+# --- Live SQLite database: backed up as a consistent dump instead ---------------
+# tenders.db is WAL-mode and written continuously by tenders-scraper, so a raw
+# copy can be torn. db-dumps/sqlite/tenders.db.zst holds a proper snapshot taken
+# through the sqlite online-backup API.
+tender/data/tenders.db
+tender/data/tenders.db-wal
+tender/data/tenders.db-shm
+
+# --- Tender documents: archived to Cloudflare R2 instead ------------------------
+# data/docs (515k+ files, ~140GB and growing ~2.5GB/day) is now mirrored to
+# r2:tenders/docs/ (Cloudflare R2, unmetered egress, no per-file rate limit like
+# Drive). Continuing to ALSO sync it here would re-create the exact failure that
+# took the disk to 0 bytes free on 2026-09-02: this single directory synced via
+# the Drive API (per-file rate limited, not per-byte) ran for 3+ days undetected
+# and starved the scrapers. R2 upload is verified (300/300 random-sample check,
+# byte-size match) and kept current going forward — see tender/ARCHITECTURE.md.
+# Local copies were removed after verification; the disk is the working set, R2
+# is the archive, and this Drive backup no longer needs to hold a third copy.
+tender/data/docs/**
+
+# tender/data/html — the raw detail pages, 359,465 files across 234,078
+# directories as of 2026-09-07 and growing with every tender the detail
+# backfill fills in. Excluded for exactly the reason data/docs above is:
+# Google Drive rate-limits per API call, not per byte, so a directory of this
+# shape cannot be synced file-by-file. It was already failing — reclaim-backup
+# hit its 4h SYNC_TIMEOUT and exited 124, which meant *nothing* was reaching
+# off-site backup, not just the HTML.
+#
+# These pages are the source the tender fields were parsed from, so they are
+# evidence in their own right, and excluding them from this file-level sync
+# was only ever half an answer.
+#
+# Since 2026-09-07 they ARE backed up, by the same tar-batching that carries
+# data/docs: src/tenders/html_archive.py, on tenders-html-archive.timer,
+# shipping to gdrive-1:reclaimchennai-backup/nia/tender-html. So this rule now
+# means "not through the per-file sync", not "not backed up" — which is what
+# it used to mean, and the distinction is the whole point.
+#
+# Do not remove this line to "restore" the HTML to this backup. Syncing
+# 446,796 files through an API that rate-limits per call is what took
+# reclaim-backup past its 4h SYNC_TIMEOUT and made it exit 124, which meant
+# nothing at all reached off-site backup, not just the HTML.
+tender/data/html/**
+
+# --- Secrets: backed up separately, encrypted ----------------------------------
+tender/data/secrets/**
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# --- OS / editor noise ----------------------------------------------------------
+.DS_Store
+._*
+*.swp

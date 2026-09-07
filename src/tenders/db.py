@@ -116,6 +116,37 @@ CREATE TABLE IF NOT EXISTS drive_archives (
     verified_at TEXT                -- when Drive last confirmed size match
 );
 
+-- The same batching, for the raw detail pages under data/html.
+--
+-- These were excluded from the Drive backup entirely (see backup/excludes.txt)
+-- for exactly the reason data/docs was: 445,029 files across 319,315
+-- directories cannot be synced file-by-file through an API that rate-limits
+-- per call, and trying took reclaim-backup past its 4h timeout, which meant
+-- *nothing* reached off-site backup, not just the HTML. So the pages that
+-- every parsed tender field was read from had no second copy anywhere.
+--
+-- Tracked per file rather than per tender: a tender accumulates a new
+-- timestamped capture each time its page is re-fetched, and those are separate
+-- evidence. Names are immutable once written, so the path is a safe key.
+CREATE TABLE IF NOT EXISTS html_archives (
+    name        TEXT PRIMARY KEY,   -- the .tar name on Drive
+    created_at  TEXT NOT NULL,
+    byte_size   INTEGER,            -- size of the tar as uploaded
+    file_count  INTEGER,
+    sha256      TEXT,               -- of the tar, so a restore can be verified
+    verified_at TEXT                -- when Drive last confirmed size match
+);
+
+CREATE TABLE IF NOT EXISTS html_archived (
+    path        TEXT PRIMARY KEY,   -- relative to the project root
+    archive     TEXT NOT NULL REFERENCES html_archives(name),
+    byte_size   INTEGER,
+    archived_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_html_archived_archive
+    ON html_archived(archive);
+
 -- Periodic snapshots of how far each pipeline stage has got.
 --
 -- Written by archive_health (which already computes these counts) and read by
