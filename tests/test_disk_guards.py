@@ -356,3 +356,61 @@ def test_pruning_old_backups_is_not_gated_behind_having_room_for_a_new_one(tmp_p
         "and it must keep the NEWEST, not whichever the glob happened to yield"
     # A snapshot's -wal is meaningless once the snapshot is gone.
     assert not (backups / "tenders-20260809T053342-pre-schema.db-wal").exists()
+
+
+def test_the_document_fts_sync_also_commits_in_chunks(tmp_path, monkeypatch):
+    """The other half of the same lock problem.
+
+    Chunking only the tenders side left the document side as one
+    INSERT..SELECT covering everything newly extracted, inside one
+    begin_immediate — and during a backfill that is not small: extraction adds
+    3,000 documents every 15 minutes and had 490,537 still queued. The write
+    lock stayed held for the whole statement, and the detail backfill was still
+    logging "database is locked" against it.
+    """
+    import sqlite3
+    from tenders import index_fts
+    from tenders.db import init_db
+    from tenders.util import now_iso
+
+    db = tmp_path / "d.db"
+    init_db(db)
+    conn = sqlite3.connect(db)
+    conn.row_factory = sqlite3.Row
+    conn.execute("INSERT INTO tenders (tender_id,title,source,status,"
+                 "first_seen_at,last_updated_at) VALUES ('T','t','scraped',"
+                 "'detailed',?,?)", (now_iso(), now_iso()))
+    for i in range(1, 181):
+        conn.execute("INSERT INTO documents (id,tender_id,filename,section,"
+                     "status,source,stored_path,byte_size,downloaded_at,"
+                     "first_seen_at) VALUES (?,'T',?,'N','captured','scraped',"
+                     "?,10,?,?)", (i, f"f{i}.pdf", f"data/docs/T/f{i}.pdf",
+                                   now_iso(), now_iso()))
+        conn.execute("INSERT INTO doc_text (document_id,text,method,char_count,"
+                     "extracted_at) VALUES (?,?,'pdf_layer',6,?)",
+                     (i, f"body{i}", now_iso()))
+    conn.commit()
+    index_fts._ensure_state_table(conn)
+    index_fts._ensure_external_content(conn)
+    # Setting the index up can populate it; start from empty so this exercises
+    # the incremental path with real work to do.
+    conn.execute("DELETE FROM docs_fts")
+    conn.commit()
+
+    monkeypatch.setattr(index_fts, "FTS_SYNC_CHUNK", 40)
+    commits = []
+    real_commit = index_fts.commit
+    monkeypatch.setattr(index_fts, "commit",
+                        lambda c: (commits.append(1), real_commit(c))[1])
+
+    n = index_fts._sync_docs_incremental(conn)
+    assert n == 180, f"every extracted document must be indexed, got {n}"
+    assert len(commits) >= 4, \
+        f"180 documents at chunk 40 must commit repeatedly, got {len(commits)}"
+
+    # Running it again is a no-op rather than a duplicate: the per-chunk
+    # re-check against docs_fts is what makes an interrupted pass resumable.
+    commits.clear()
+    assert index_fts._sync_docs_incremental(conn) == 180
+    assert conn.execute("SELECT count(*) FROM docs_fts").fetchone()[0] == 180
+    conn.close()

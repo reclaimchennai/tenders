@@ -438,13 +438,53 @@ def _sync_docs_incremental(conn) -> int:
     if stale:
         log.info("docs_fts has %d stale entr(ies); rebuilding", stale)
         conn.execute("DROP TABLE temp._fts_have")
-        return _rebuild_docs_full(conn)
+        begin_immediate(conn)
+        try:
+            n = _rebuild_docs_full(conn)
+            commit(conn)
+        except Exception:
+            conn.rollback()
+            raise
+        return n
 
-    conn.execute(
-        f"INSERT INTO docs_fts ({_FTS_COLUMNS}) {_SOURCE_SELECT} "
-        "WHERE document_id NOT IN (SELECT doc_id FROM temp._fts_have)"
-    )
+    # Chunked and committed as it goes, for the same reason the tenders sync
+    # is: one INSERT..SELECT covering everything newly extracted is a single
+    # statement holding the exclusive write lock for as long as it takes, and
+    # "everything newly extracted" is not small during a backfill — extraction
+    # is adding 3,000 documents every 15 minutes and had 490,537 still queued
+    # on 2026-09-07. Committing per chunk keeps the lock available to the live
+    # scraper and the detail backfill, and makes the work durable: a pass that
+    # is interrupted keeps what it indexed instead of redoing it next time.
+    #
+    # Correctness does not depend on the id list staying accurate while we go:
+    # each chunk re-checks the index, so a document that index_document
+    # happened to index in between is skipped rather than double-inserted.
+    #
+    # The re-check reads the %_docsize shadow table, NOT docs_fts. On an
+    # external-content table a query against docs_fts is answered from the
+    # *content view*, so "WHERE rowid NOT IN (SELECT rowid FROM docs_fts)" is
+    # always empty and would silently skip every row — which is precisely what
+    # it did on the first attempt at this, indexing nothing while reporting
+    # success. _snapshot_rowids reads the same shadow table for the same
+    # reason.
+    pending = [r[0] for r in conn.execute(
+        f"SELECT document_id FROM {_SOURCE_VIEW}"
+        " WHERE document_id NOT IN (SELECT doc_id FROM temp._fts_have)"
+        " ORDER BY document_id").fetchall()]
     conn.execute("DROP TABLE temp._fts_have")
+
+    for start in range(0, len(pending), FTS_SYNC_CHUNK):
+        chunk = pending[start:start + FTS_SYNC_CHUNK]
+        marks = ",".join("?" * len(chunk))
+        begin_immediate(conn)
+        conn.execute(
+            f"INSERT INTO docs_fts ({_FTS_COLUMNS}) {_SOURCE_SELECT}"
+            f" WHERE document_id IN ({marks})"
+            "  AND document_id NOT IN (SELECT id FROM docs_fts_docsize"
+            f"                         WHERE id IN ({marks}))",
+            chunk + chunk)
+        commit(conn)
+
     return _indexed_count(conn)
 
 
@@ -509,12 +549,15 @@ def rebuild_fts(db_path=None, *, full: bool = False) -> dict:
         # the exclusive write lock for minutes and blocked every other writer.
         n_meta = _sync_tenders_incremental(conn, full=full)
 
-        begin_immediate(conn)
+        # Same as above: the incremental path commits in chunks and must not
+        # be wrapped. Only the full rebuild — which is all-or-nothing by
+        # nature, since it empties the index first — takes a transaction.
         if full or not _flag(conn, _ALIGNED_KEY):
+            begin_immediate(conn)
             n_docs = _rebuild_docs_full(conn)
+            commit(conn)
         else:
             n_docs = _sync_docs_incremental(conn)
-        commit(conn)
     finally:
         conn.close()
 
