@@ -289,33 +289,58 @@ def verify_archives(db_path=None, *, progress=None) -> dict:
         _p(f"  could not parse the listing: {exc}")
         return stats
 
+    # Compare in memory first, then write once. A per-row UPDATE loop against
+    # a database under continuous write load lost the whole pass to a single
+    # "database is locked" on 2026-09-07 — the exception aborted the loop and
+    # nothing at all was stamped, which silently left every document
+    # un-releasable. The comparison needs no database at all, so it should not
+    # be holding a connection while it runs.
+    ok, bad = [], []
     conn = connect(db_path, busy_timeout_ms=120_000)
     try:
         rows = conn.execute("SELECT name, byte_size FROM drive_archives").fetchall()
-        stats["archives"] = len(rows)
-        now = now_iso()
-        for r in rows:
-            size = remote.get(r["name"])
-            if size is None:
-                stats["missing"] += 1
-                _p(f"  ARCHIVE MISSING FROM DRIVE: {r['name']} — every document"
-                   f" in it is now un-releasable until this is resolved")
-            elif r["byte_size"] and size != r["byte_size"]:
-                stats["size_mismatch"] += 1
-                _p(f"  ARCHIVE SIZE MISMATCH: {r['name']} is {size} on Drive,"
-                   f" {r['byte_size']} when written")
-            else:
-                conn.execute("UPDATE drive_archives SET verified_at=? WHERE name=?",
-                             (now, r["name"]))
-                stats["verified"] += 1
-                continue
-            conn.execute("UPDATE drive_archives SET verified_at=NULL WHERE name=?",
-                         (r["name"],))
-        conn.commit()
-    except sqlite3.Error as exc:
-        _p(f"  verification could not be recorded: {exc}")
     finally:
         conn.close()
+    stats["archives"] = len(rows)
+    for r in rows:
+        size = remote.get(r["name"])
+        if size is None:
+            stats["missing"] += 1
+            bad.append(r["name"])
+            _p(f"  ARCHIVE MISSING FROM DRIVE: {r['name']} — every document"
+               f" in it is now un-releasable until this is resolved")
+        elif r["byte_size"] and size != r["byte_size"]:
+            stats["size_mismatch"] += 1
+            bad.append(r["name"])
+            _p(f"  ARCHIVE SIZE MISMATCH: {r['name']} is {size} on Drive,"
+               f" {r['byte_size']} when written")
+        else:
+            ok.append(r["name"])
+            stats["verified"] += 1
+
+    now = now_iso()
+    for attempt in range(1, 6):
+        conn = connect(db_path, busy_timeout_ms=120_000)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.executemany("UPDATE drive_archives SET verified_at=? WHERE name=?",
+                             [(now, n) for n in ok])
+            conn.executemany("UPDATE drive_archives SET verified_at=NULL WHERE name=?",
+                             [(n,) for n in bad])
+            conn.commit()
+            break
+        except sqlite3.Error as exc:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+            if attempt == 5:
+                _p(f"  verification could not be recorded after retries: {exc}")
+                stats["verified"] = 0
+            else:
+                time.sleep(2 * attempt)
+        finally:
+            conn.close()
     _p(f"  drive archives: {stats['verified']:,} verified, {stats['missing']:,}"
        f" missing, {stats['size_mismatch']:,} size mismatch")
     return stats

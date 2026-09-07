@@ -46,6 +46,12 @@ log = logging.getLogger("objstore")
 # pool, against the same bucket.
 HEAD_WORKERS = 24
 
+# Methods that mean extraction has not finished with a document and will try
+# again. Sourced from extract_text so the two can never drift apart.
+def _retryable_sql() -> str:
+    from .extract_text import RETRYABLE_METHODS
+    return ", ".join(f"'{m}'" for m in RETRYABLE_METHODS)
+
 RCLONE_CONF = Path.home() / ".config" / "rclone" / "rclone.conf"
 # The rclone remote and bucket the migration writes to.
 REMOTE = os.environ.get("TENDERS_R2_REMOTE", "r2")
@@ -344,11 +350,26 @@ def reclaim(db_path=None, *, limit: int = 0, min_age_days: int = 0,
     if not configured():
         _p("no object store configured; nothing to do")
         return stats
+    _RETRYABLE_SQL = _retryable_sql()
     try:
         sql = ("SELECT d.id, d.stored_path, d.byte_size FROM documents d"
                " WHERE d.status='captured' AND d.stored_path IS NOT NULL"
-               " AND EXISTS (SELECT 1 FROM doc_text x"
-               "             WHERE x.document_id = d.id AND x.method <> 'missing')")
+               # Extraction must have *finished* with this document, whatever
+               # the outcome — not merely "not missing". method<>'missing' let
+               # through 'error', 'timeout' and 'deferred', all of which mean
+               # extraction has not succeeded and will be retried; deleting the
+               # local copy under them races the retry, which is the exact
+               # ordering this guard exists to prevent. ('deferred' was added
+               # on 2026-09-05 for transport failures and this check was not
+               # updated with it.)
+               #
+               # Terminal-but-empty outcomes still qualify: a zip-bundle has no
+               # text of its own because explode_zip indexed its members as
+               # their own documents, so requiring char_count>0 would strand
+               # 14,794 of them locally forever.
+               f" AND EXISTS (SELECT 1 FROM doc_text x"
+               f"             WHERE x.document_id = d.id"
+               f"               AND x.method NOT IN ({_RETRYABLE_SQL}))")
         if min_age_days:
             sql += (f" AND d.downloaded_at < datetime('now','-{int(min_age_days)} days')")
         # By stored_path, matching the order the uploader walks the tree.

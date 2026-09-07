@@ -165,3 +165,40 @@ def test_a_document_recorded_as_missing_is_not_treated_as_extracted(archive, mon
     stats = objstore.reclaim(archive["db"], dry_run=False)
     assert stats["removed"] == 0
     assert archive["doc"].exists()
+
+
+@pytest.mark.parametrize("method", ["error", "timeout", "deferred", "missing"])
+def test_a_document_still_awaiting_retry_is_never_reclaimed(archive, monkeypatch, method):
+    """Extraction must have *finished* with a document, whatever the outcome.
+
+    The check was `method <> 'missing'`, which let through 'error', 'timeout'
+    and 'deferred' — all of which mean extraction has not succeeded and will be
+    tried again. Deleting the local copy under any of them races the retry.
+    'deferred' was added on 2026-09-05 for transport failures and this guard
+    was not updated alongside it.
+    """
+    conn = sqlite3.connect(archive["db"])
+    conn.execute("UPDATE doc_text SET method=?, text='', char_count=0"
+                 " WHERE document_id=1", (method,))
+    conn.commit()
+    conn.close()
+    size = archive["doc"].stat().st_size
+    monkeypatch.setattr(objstore, "head", lambda p, **k: {"size": size, "etag": "x"})
+    stats = objstore.reclaim(archive["db"], dry_run=False)
+    assert stats["removed"] == 0, f"{method} means extraction is not finished"
+    assert archive["doc"].exists()
+
+
+@pytest.mark.parametrize("method", ["zip-bundle", "rar-bundle"])
+def test_a_bundle_with_no_text_of_its_own_is_still_reclaimable(archive, monkeypatch, method):
+    """The opposite error. explode_zip indexes a bundle's members as their own
+    documents, so the bundle legitimately has no text — requiring char_count>0
+    would strand 14,794 of them on local disk forever."""
+    conn = sqlite3.connect(archive["db"])
+    conn.execute("UPDATE doc_text SET method=?, text='', char_count=0"
+                 " WHERE document_id=1", (method,))
+    conn.commit()
+    conn.close()
+    size = archive["doc"].stat().st_size
+    monkeypatch.setattr(objstore, "head", lambda p, **k: {"size": size, "etag": "x"})
+    assert objstore.reclaim(archive["db"], dry_run=False)["removed"] == 1
