@@ -188,6 +188,18 @@ def main() -> int:
         log.critical("EMERGENCY: no database at %s", db_path)
         return EXIT_UNUSABLE
 
+    # Pre-migration snapshots are pruned here, on a timer, rather than only
+    # inside backup_db. backup_db skips itself when free space is under 2x the
+    # database, and its prune sat after that early return, so the mechanism
+    # that reclaims the space stopped exactly when the space ran short. Doing
+    # it daily means the policy holds whether or not a migration ever runs
+    # again — see db.prune_pre_migration_backups for why this is safe.
+    from tenders.db import prune_pre_migration_backups
+    pruned = prune_pre_migration_backups(db_path)
+    if pruned["removed"]:
+        log.info("pruned %d old pre-migration backup(s), freed %s",
+                 len(pruned["removed"]), human(pruned["freed_bytes"]))
+
     before = report_sizes(db_path)
     threshold = int(args.wal_max_mb * 1024 * 1024)
     log.info("db=%s  wal=%s  shm=%s  (%s)",

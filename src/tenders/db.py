@@ -399,6 +399,43 @@ BUSY_TIMEOUT_MS = 30_000
 KEEP_PRE_MIGRATION_BACKUPS = 2
 
 
+def prune_pre_migration_backups(db_path, keep: int = KEEP_PRE_MIGRATION_BACKUPS) -> dict:
+    """Drop all but the newest ``keep`` pre-migration snapshots.
+
+    Separate from backup_db so it can run on a schedule rather than only as a
+    side effect of taking a backup — the case that matters is precisely the one
+    where no backup is being taken because there is no room for one.
+
+    Safe to run unattended because of what these files are: a snapshot taken
+    immediately before one schema migration, to undo that migration. Once the
+    migration has run and the archive has been serving from the result for days
+    the snapshot has no remaining job, and it is not the off-site backup —
+    db-dumps/sqlite/tender_data_tenders.db.zst on Drive is, refreshed nightly
+    from the live database through the same online-backup API.
+
+    Names sort chronologically (``tenders-YYYYMMDDTHHMMSS-pre-tag.db``), so
+    lexicographic order is age order.
+    """
+    dest_dir = Path(db_path).parent / "backups"
+    freed, removed = 0, []
+    try:
+        existing = sorted(dest_dir.glob(f"{Path(db_path).stem}-*-pre-*.db"))
+        for stale in existing[:-keep] if keep else existing:
+            try:
+                freed += stale.stat().st_size
+            except OSError:
+                pass
+            stale.unlink(missing_ok=True)
+            # The -wal/-shm beside a snapshot are meaningless without it.
+            for side in ("-wal", "-shm"):
+                stale.with_name(stale.name + side).unlink(missing_ok=True)
+            removed.append(stale.name)
+            log.info("pruned old pre-migration backup %s", stale.name)
+    except OSError as exc:
+        log.warning("could not prune old backups: %s", exc)
+    return {"removed": removed, "freed_bytes": freed}
+
+
 # Read-side tuning for the web process. The archive is far larger than any
 # working set a page needs, so the wins come from not re-reading the same pages:
 # a 64 MB page cache holds the hot b-tree interiors and the FTS term index, and
@@ -674,6 +711,17 @@ def backup_db(db_path: Path, tag: str) -> Path | None:
     # 2.5 MB, stopped the live scraper from being able to write at all, and the
     # third copy was itself truncated by the ENOSPC it caused. A backup that
     # fills the disk protects nothing and breaks everything.
+    # Prune BEFORE the space check, not after. These two guards were added on
+    # the same day and in the wrong order, which deadlocked them: pruning ran
+    # only as a step of taking a new backup, and the space check returned
+    # before reaching it, so once free space fell below 2x the database the
+    # only thing that could reclaim the space stopped running. On 2026-09-07
+    # that had settled at 34 GB of backups beside 18 GB free, holding the
+    # detail backfill under its own disk floor indefinitely. Pruning first is
+    # also simply the right order: old copies are what makes room for the new
+    # one.
+    prune_pre_migration_backups(db_path)
+
     import shutil as _shutil
     try:
         db_bytes = Path(db_path).stat().st_size
@@ -685,17 +733,6 @@ def backup_db(db_path: Path, tag: str) -> Path | None:
                     " — a copy needs headroom for itself and the live writes"
                     " continuing beside it", tag, free / 2**30, db_bytes / 2**30)
         return None
-
-    # Keep the most recent few. Nothing pruned these before, so copies from
-    # every schema change since August accumulated to 50 GB beside a database
-    # of 10 GB. The point of a pre-migration backup is to undo *this* migration.
-    try:
-        existing = sorted(dest_dir.glob(f"{Path(db_path).stem}-*-pre-*.db"))
-        for stale in existing[:-KEEP_PRE_MIGRATION_BACKUPS]:
-            stale.unlink(missing_ok=True)
-            log.info("pruned old pre-migration backup %s", stale.name)
-    except OSError as exc:
-        log.warning("could not prune old backups: %s", exc)
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
     dest = dest_dir / f"{Path(db_path).stem}-{stamp}-pre-{tag}.db"

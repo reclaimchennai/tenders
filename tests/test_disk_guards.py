@@ -314,3 +314,45 @@ def test_the_fts_sync_commits_in_chunks_rather_than_one_long_lock(tmp_path, monk
     wm = index_fts._state_get(conn, index_fts._TENDERS_WATERMARK_KEY)
     assert wm and wm > "2000-01-01 00:00:00", "each chunk must advance the watermark"
     conn.close()
+
+
+def test_pruning_old_backups_is_not_gated_behind_having_room_for_a_new_one(tmp_path, monkeypatch):
+    """Two guards added the same day deadlocked each other.
+
+    backup_db refuses to copy when free space is under 2x the database, and it
+    prunes old snapshots to KEEP_PRE_MIGRATION_BACKUPS — but the refusal
+    returned *before* the prune, and the prune ran nowhere else. So once the
+    disk got tight the only mechanism that could reclaim space stopped running,
+    and the backups it would have removed were the reason space was tight:
+    34 GB of snapshots beside 18 GB free, holding the detail backfill under its
+    own 20 GB floor with no way out.
+    """
+    from tenders import db as dbmod
+
+    backups = tmp_path / "data" / "backups"
+    backups.mkdir(parents=True)
+    live = tmp_path / "data" / "tenders.db"
+    live.write_bytes(b"x" * 4096)
+    for stamp in ("20260809T053342", "20260821T060804", "20260903T043340",
+                  "20260906T143127"):
+        p = backups / f"tenders-{stamp}-pre-schema.db"
+        p.write_bytes(b"y" * 1024)
+        p.with_name(p.name + "-wal").write_bytes(b"")
+
+    # No room for a new copy: exactly the state that used to skip the prune.
+    monkeypatch.setattr(dbmod._shutil if hasattr(dbmod, "_shutil") else dbmod,
+                        "__name__", "db", raising=False)
+    import shutil
+    monkeypatch.setattr(shutil, "disk_usage",
+                        lambda p: type("U", (), {"free": 1, "total": 2, "used": 1})())
+
+    assert dbmod.backup_db(live, tag="schema") is None, "still refuses the copy"
+
+    left = sorted(p.name for p in backups.glob("tenders-*-pre-*.db"))
+    assert len(left) == dbmod.KEEP_PRE_MIGRATION_BACKUPS, \
+        f"the prune must run even when the backup is skipped, left {left}"
+    assert left == ["tenders-20260903T043340-pre-schema.db",
+                    "tenders-20260906T143127-pre-schema.db"], \
+        "and it must keep the NEWEST, not whichever the glob happened to yield"
+    # A snapshot's -wal is meaningless once the snapshot is gone.
+    assert not (backups / "tenders-20260809T053342-pre-schema.db-wal").exists()
