@@ -29,7 +29,20 @@ WorkingDirectory=%h/projects/tender
 # --limit 0 is the whole backlog. The CLI's default is 50, which is right
 # for a human spot-check and useless here — without it this unit
 # processed 50 tenders and exited in four seconds.
-ExecStart=%h/projects/tender/.venv/bin/tenders-detail --workers 6 --limit 0 --interval 0.5 --jitter 0.3
+# Throttled 2026-09-07. At --workers 6 --interval 0.5 this issues ~12
+# requests/second at tntenders.gov.in, and the portal started returning
+# 503s: none at all before this backfill reached full speed at 09:57,
+# then 17 in the 11:00 hour, 32 in the 13:00 hour, 44 in the first 17
+# minutes of 14:00. The live scraper was seeing them too, and what the
+# live scraper captures vanishes from the portal within days and cannot
+# be re-fetched — so overloading the source threatens exactly the
+# documents this archive exists to keep, quite apart from what it does
+# to a public service.
+#
+# ~3 requests/second instead. The backfill collects tender detail the
+# portal will still serve next year, so it is the side that should
+# wait. Finishing in days rather than a day is the correct trade.
+ExecStart=%h/projects/tender/.venv/bin/tenders-detail --workers 3 --limit 0 --interval 1.0 --jitter 0.5
 TimeoutStartSec=infinity
 Nice=10
 IOSchedulingClass=idle

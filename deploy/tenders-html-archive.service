@@ -1,0 +1,18 @@
+[Unit]
+Description=TN Tenders mirror — ship raw detail pages to the Google Drive cold copy as tar archives
+Documentation=file:%h/projects/tender/INCIDENT-2026-09-02.md
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/projects/tender
+ExecStart=%h/projects/tender/.venv/bin/python -c "from tenders.html_archive import verify_archives; verify_archives(progress=print)"
+ExecStart=%h/projects/tender/.venv/bin/tenders-html-archive --apply --max-archives 3
+TimeoutStartSec=90min
+Nice=10
+IOSchedulingClass=idle
+CPUSchedulingPolicy=batch
+MemoryMax=1G
+
+[Install]
+WantedBy=default.target

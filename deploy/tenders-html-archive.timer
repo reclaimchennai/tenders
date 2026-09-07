@@ -1,0 +1,14 @@
+[Unit]
+Description=Periodic shipment of new detail pages to the Google Drive cold copy
+Documentation=file:%h/projects/tender/INCIDENT-2026-09-02.md
+
+[Timer]
+# Offset from tenders-drive-archive's 00/2:25 so the two never build a 2 GiB
+# tar at the same time on a disk that has been full once.
+OnCalendar=*-*-* 01/2:40:00
+RandomizedDelaySec=180
+Persistent=false
+AccuracySec=5min
+
+[Install]
+WantedBy=timers.target
