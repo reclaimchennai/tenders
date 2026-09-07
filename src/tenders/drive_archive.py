@@ -326,13 +326,20 @@ def verify_archives(db_path=None, *, progress=None) -> dict:
     # A single-row UPDATE slips between other writers' commits, and because
     # verified_at is per-archive, partial progress is real progress rather than
     # a half-applied transaction.
+    # A short timeout, deliberately. This is bookkeeping, and the database is
+    # under continuous write load from extraction — the first attempt used
+    # 120s per row across 288 rows and sat blocked for 56 minutes at 0% CPU
+    # having recorded nothing. Failing fast and leaving the rest for the next
+    # pass is strictly better: verified_at is per-archive so partial progress
+    # accumulates, and the seven-day window retention checks against gives
+    # every archive many chances to be stamped.
     now = now_iso()
     recorded = 0
-    conn = connect(db_path, busy_timeout_ms=120_000)
+    conn = connect(db_path, busy_timeout_ms=15_000)
     try:
         for names, value in ((ok, now), (bad, None)):
             for name in names:
-                for attempt in range(1, 4):
+                for attempt in range(1, 3):
                     try:
                         conn.execute(
                             "UPDATE drive_archives SET verified_at=? WHERE name=?",
@@ -345,8 +352,8 @@ def verify_archives(db_path=None, *, progress=None) -> dict:
                             conn.rollback()
                         except sqlite3.Error:
                             pass
-                        if attempt < 3:
-                            time.sleep(1.5 * attempt)
+                        if attempt < 2:
+                            time.sleep(1.0)
     finally:
         conn.close()
     if recorded < len(ok) + len(bad):

@@ -16,6 +16,13 @@ WorkingDirectory=%h/projects/tender
 # scrapers produce in an hour, so steady state finishes in minutes; it exists
 # so the initial ~328 GB backfill proceeds in resumable, time-bounded chunks
 # rather than one job that either finishes in fourteen hours or dies.
+# Verify first, upload second. retention will not release a document's last
+# bytes unless the tar holding them has been confirmed present on Drive within
+# seven days (drive_archives.verified_at), so if this never runs, nothing is
+# ever releasable and local disk never drains. Writes are fail-fast and
+# per-archive, so a contended pass records what it can and the rest is picked
+# up here two hours later.
+ExecStart=%h/projects/tender/.venv/bin/python -c "from tenders.drive_archive import verify_archives; verify_archives(progress=print)"
 ExecStart=%h/projects/tender/.venv/bin/tenders-drive-archive --apply --max-archives 12
 TimeoutStartSec=90min
 # Builds a 2 GiB tar in a temp dir and streams from R2; must never be the
