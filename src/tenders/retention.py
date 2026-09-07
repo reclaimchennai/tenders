@@ -48,6 +48,7 @@ from pathlib import Path
 from . import objstore
 from .config import load_config
 from .db import connect, init_db
+from .drive_archive import VERIFY_MAX_AGE_DAYS
 from .site_guard import checkpoint_if_large
 from .util import now_iso
 
@@ -79,7 +80,13 @@ IRREPLACEABLE = ("NIT Document", "Work Item Documents", "PreBid Meeting Document
 #   * for a stage document, ``tenders.stage_summary_at`` is set, which is when
 #     stage_summary parsed the bid table into ``stage_summary_json``.
 #
-#   * ``drive_archive`` names the tar on Google Drive that holds its bytes.
+#   * ``drive_archive`` names the tar on Google Drive that holds its bytes,
+#     AND that tar has been confirmed present on Drive at its recorded size
+#     within VERIFY_MAX_AGE_DAYS. Until 2026-09-07 only the name was checked,
+#     which is a database string written at upload time — a tar deleted,
+#     truncated or never fully written still satisfied it, and this function
+#     would then delete the last two copies of the document anyway. "We
+#     uploaded this once" is not the same claim as "it is there now".
 #     This is the "just in case" copy, and it is a hard precondition: R2 is one
 #     Cloudflare account, and releasing a document on the strength of the
 #     portal alone would leave the archive with no copy of its own of something
@@ -96,11 +103,14 @@ _ELIGIBLE = """
       FROM documents d
       JOIN doc_text x ON x.document_id = d.id AND x.char_count > 0
       JOIN tenders  t ON t.tender_id   = d.tender_id
+      JOIN drive_archives a ON a.name = d.drive_archive
      WHERE d.status = 'captured'
        AND d.stored_path IS NOT NULL
        AND d.discarded_at IS NULL
        AND d.section IN (?, ?)
        AND d.drive_archive IS NOT NULL
+       AND a.verified_at IS NOT NULL
+       AND a.verified_at > datetime('now', ?)
        AND ( (d.section = 'Award of Contract' AND t.award_probed_at IS NOT NULL)
           OR (d.section = 'Stage summary'     AND t.stage_summary_at IS NOT NULL) )
 """
@@ -123,7 +133,7 @@ def eligible_count(db_path=None, *, before: str | None = None) -> dict:
     cfg = load_config()
     conn = connect(db_path or cfg.db_path, read_only=True)
     sql = _ELIGIBLE
-    params: list = list(PORTAL_DURABLE)
+    params: list = [*PORTAL_DURABLE, f"-{VERIFY_MAX_AGE_DAYS} days"]
     if before:
         sql += " AND t.published_date < ?"
         params.append(before)
@@ -206,7 +216,7 @@ def discard(db_path=None, *, limit: int = 0, before: str | None = None,
         _p("no object store configured; refusing to discard")
         return stats
     sql = _ELIGIBLE
-    params: list = list(PORTAL_DURABLE)
+    params: list = [*PORTAL_DURABLE, f"-{VERIFY_MAX_AGE_DAYS} days"]
     if before:
         sql += " AND t.published_date < ?"
         params.append(before)

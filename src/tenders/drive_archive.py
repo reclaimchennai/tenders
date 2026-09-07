@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import concurrent.futures as cf
 import hashlib
+import json
 import logging
 import shutil
 import sqlite3
@@ -236,6 +237,88 @@ def _record(conn, name: str, size: int, digest: str, written: list[int],
                 time.sleep(delay)
                 delay = min(delay * 2, 60.0)
     return False
+
+
+# A verification older than this is no longer evidence that the cold copy is
+# there. Drive is the only thing standing behind a durable document once
+# retention has removed it from local disk and R2, so "we uploaded this once"
+# is not the same claim as "it is there now".
+VERIFY_MAX_AGE_DAYS = 7
+
+
+def verify_archives(db_path=None, *, progress=None) -> dict:
+    """Check every recorded archive really is on Drive, at the recorded size.
+
+    Until 2026-09-07 retention released a document's bytes — deleting both the
+    local file and the R2 object — on the strength of documents.drive_archive
+    being non-NULL. That is a tar *name* written at upload time. Nothing ever
+    asked Drive whether the tar was still there, so a tar deleted, truncated
+    or never fully written would still have satisfied the precondition, and
+    the last two copies of a document would have gone anyway.
+
+    Deliberately per-archive, not per-document: one listing of the remote
+    covers all 289 archives and therefore all 1.7M documents in them. Size is
+    the check — a mismatch means the upload was truncated or the object was
+    replaced, and either way it is not the archive we recorded.
+
+    A failure clears verified_at rather than leaving a stale timestamp
+    standing, because the whole point is that retention must not act on
+    evidence that has gone quiet.
+    """
+    import sqlite3
+
+    _p = progress or (lambda m: log.info("%s", m))
+    cfg = load_config()
+    db_path = db_path or cfg.db_path
+    stats = {"archives": 0, "verified": 0, "missing": 0, "size_mismatch": 0}
+
+    try:
+        out = subprocess.run(
+            ["rclone", "lsjson", DRIVE_REMOTE, "--files-only",
+             "--timeout", "5m", "--retries", "3"],
+            capture_output=True, text=True, timeout=1800)
+    except Exception as exc:  # noqa: BLE001
+        _p(f"  could not list {DRIVE_REMOTE}: {exc}")
+        return stats
+    if out.returncode != 0:
+        _p(f"  listing {DRIVE_REMOTE} failed: {(out.stderr or '').strip()[:200]}")
+        return stats
+    try:
+        remote = {e["Name"]: e.get("Size", -1) for e in json.loads(out.stdout or "[]")}
+    except ValueError as exc:
+        _p(f"  could not parse the listing: {exc}")
+        return stats
+
+    conn = connect(db_path, busy_timeout_ms=120_000)
+    try:
+        rows = conn.execute("SELECT name, byte_size FROM drive_archives").fetchall()
+        stats["archives"] = len(rows)
+        now = now_iso()
+        for r in rows:
+            size = remote.get(r["name"])
+            if size is None:
+                stats["missing"] += 1
+                _p(f"  ARCHIVE MISSING FROM DRIVE: {r['name']} — every document"
+                   f" in it is now un-releasable until this is resolved")
+            elif r["byte_size"] and size != r["byte_size"]:
+                stats["size_mismatch"] += 1
+                _p(f"  ARCHIVE SIZE MISMATCH: {r['name']} is {size} on Drive,"
+                   f" {r['byte_size']} when written")
+            else:
+                conn.execute("UPDATE drive_archives SET verified_at=? WHERE name=?",
+                             (now, r["name"]))
+                stats["verified"] += 1
+                continue
+            conn.execute("UPDATE drive_archives SET verified_at=NULL WHERE name=?",
+                         (r["name"],))
+        conn.commit()
+    except sqlite3.Error as exc:
+        _p(f"  verification could not be recorded: {exc}")
+    finally:
+        conn.close()
+    _p(f"  drive archives: {stats['verified']:,} verified, {stats['missing']:,}"
+       f" missing, {stats['size_mismatch']:,} size mismatch")
+    return stats
 
 
 def run(db_path=None, *, limit: int = 0, max_archives: int = 0,
