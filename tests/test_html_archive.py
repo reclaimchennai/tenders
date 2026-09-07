@@ -132,3 +132,59 @@ def test_recording_survives_a_busy_database(tree, monkeypatch):
     assert conn.execute(
         "SELECT count(*) FROM html_archived").fetchone()[0] == 1
     conn.close()
+
+
+def test_the_drive_recovery_batches_its_writes(tmp_path):
+    """It must not be the reason a live capture fails.
+
+    recover_from_drive committed once per document, which is thousands of lock
+    acquisitions per archive. On 2026-09-07 that contention reached the live
+    scraper and a Tendernotice PDF failed to capture with "database is locked".
+    Those documents are non-durable — the portal deletes them within days of
+    bidding closing — so a repair job for already-safe bytes must never be what
+    costs one. It recovered on retry; batching keeps the pressure off.
+    """
+    import importlib.util
+    import sqlite3
+    from tenders.db import init_db
+    from tenders.util import now_iso
+
+    spec = importlib.util.spec_from_file_location(
+        "recover_from_drive", "scripts/recover_from_drive.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    assert 1 < mod.WRITE_BATCH <= 100, \
+        "batched, but not so large the lock is held for a long span"
+
+    db = tmp_path / "b.db"
+    init_db(db)
+    conn = sqlite3.connect(db)
+    conn.execute("INSERT INTO tenders (tender_id,title,source,status,"
+                 "first_seen_at,last_updated_at) VALUES ('T','t','scraped',"
+                 "'detailed',?,?)", (now_iso(), now_iso()))
+    for i in range(1, 6):
+        conn.execute("INSERT INTO documents (id,tender_id,filename,section,"
+                     "status,source,first_seen_at) VALUES (?,'T',?,'N',"
+                     "'captured','scraped',?)", (i, f"f{i}.pdf", now_iso()))
+    conn.commit()
+
+    commits = {"n": 0}
+    real = conn.commit
+
+    class Counting:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def commit(self):
+            commits["n"] += 1
+            return real()
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    rows = [(i, f"text {i}", "pdf_layer") for i in range(1, 6)]
+    assert mod._store_batch(Counting(conn), rows) is True
+    assert commits["n"] == 1, "one transaction for the whole batch, not five"
+    assert conn.execute("SELECT count(*) FROM doc_text").fetchone()[0] == 5
+    conn.close()

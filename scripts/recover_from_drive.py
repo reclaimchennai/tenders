@@ -43,31 +43,45 @@ def _members_for(rows) -> dict:
     return {r["stored_path"]: r["id"] for r in rows if r["stored_path"]}
 
 
-def _store_text(conn, doc_id: int, text: str, method: str,
-                attempts: int = 6) -> bool:
-    """Write one doc_text row, tolerating a busy database.
+# Rows per transaction. One commit per document meant thousands of lock
+# acquisitions per archive, and on 2026-09-07 that contention reached the live
+# scraper: a Tendernotice PDF failed to capture with "database is locked".
+# That document is non-durable — the portal deletes it within days of bidding
+# closing — so this repair job must never be the reason one is missed. It
+# recovered on retry, and batching keeps the pressure off in the first place.
+#
+# Bounded low deliberately. The transaction holds the write lock for its whole
+# span, so a large batch trades many short holds for one long one, which is
+# the mistake this session already fixed once in the FTS indexer.
+WRITE_BATCH = 25
+
+
+def _store_batch(conn, rows, attempts: int = 6) -> bool:
+    """Write a batch of doc_text rows, tolerating a busy database.
 
     Retried rather than allowed to raise. This run shares the archive with the
     extraction loop, the live scraper and the detail backfill, and a single
     lock timeout used to abort the whole pass — on 2026-09-07 it died partway
     through the largest archive, after streaming 2 GB, because one write among
-    thousands could not get the lock. The tar is still on Drive so nothing was
-    lost, but the streaming was wasted and the pass had to start over.
+    thousands could not get the lock.
 
     Nothing is destroyed if this ultimately fails: the bytes remain on Drive
-    and the document is simply picked up again by the next run.
+    and the documents are simply picked up again by the next run.
     """
     import sqlite3
     import time as _time
     from tenders.util import now_iso
 
+    if not rows:
+        return True
     delay = 1.0
     for attempt in range(1, attempts + 1):
         try:
-            conn.execute(
+            now = now_iso()
+            conn.executemany(
                 "INSERT OR REPLACE INTO doc_text (document_id, text, method,"
                 " char_count, extracted_at) VALUES (?,?,?,?,?)",
-                (doc_id, text, method, len(text), now_iso()))
+                [(d, t, m, len(t), now) for d, t, m in rows])
             conn.commit()
             return True
         except sqlite3.OperationalError:
@@ -91,6 +105,7 @@ def restore_and_extract(archive: str, rows, cfg, conn, *, root: Path) -> dict:
              "deferred": 0}
     log.info("%s: streaming for %d document(s)", archive, len(wanted))
 
+    pending_rows: list[tuple[int, str, str]] = []
     proc = subprocess.Popen(
         ["rclone", "cat", f"{DRIVE_REMOTE}/{archive}"],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -120,18 +135,17 @@ def restore_and_extract(archive: str, rows, cfg, conn, *, root: Path) -> dict:
                     stats["extracted"] += 1
                 else:
                     stats["empty"] += 1
-                if not _store_text(conn, doc_id, text, method):
-                    log.warning("could not record text for %s; leaving it for "
-                                "the next run", member.name)
-                    stats["extracted"] -= 1 if text else 0
-                    stats["empty"] -= 0 if text else 1
-                    stats["deferred"] += 1
-                    dest.unlink(missing_ok=True)
-                    continue
+                pending_rows.append((doc_id, text, method))
+                if len(pending_rows) >= WRITE_BATCH:
+                    if not _store_batch(conn, pending_rows):
+                        stats["deferred"] += len(pending_rows)
+                    pending_rows = []
                 # Durable document: the bytes belong on Drive, not on this
                 # disk, and holding them here is what filled it before.
                 dest.unlink(missing_ok=True)
     finally:
+        if pending_rows and not _store_batch(conn, pending_rows):
+            stats["deferred"] += len(pending_rows)
         if proc.stdout:
             proc.stdout.close()
         proc.wait()
