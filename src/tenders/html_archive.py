@@ -36,6 +36,7 @@ from pathlib import Path
 
 from .config import load_config
 from .db import connect, init_db
+from .site_guard import BACKFILL_MIN_FREE_MB, disk_ok
 from .util import now_iso
 
 log = logging.getLogger(__name__)
@@ -243,6 +244,16 @@ def run(db_path=None, *, limit: int = 0, max_archives: int = 0,
             stats["bytes"] = sum(b for _, b in rows)
             return stats
 
+        # A 2 GiB tar is staged on the same disk this is meant to protect, and
+        # every byte it holds is already on that disk anyway — an HTML backup
+        # is never worth a squeeze on the live scraper, whose captures vanish
+        # from the portal within days. Checked before each tar rather than
+        # once, because the run builds several and the disk moves underneath
+        # it: extraction and the detail backfill are both writing throughout.
+        if not disk_ok(min_free_mb=BACKFILL_MIN_FREE_MB):
+            _p("  disk below the backfill floor; not starting")
+            return stats
+
         batch: list[tuple[str, int]] = []
         batch_bytes = 0
 
@@ -295,6 +306,9 @@ def run(db_path=None, *, limit: int = 0, max_archives: int = 0,
             batch.append((rel, size))
             batch_bytes += size
             if batch_bytes >= MAX_ARCHIVE_BYTES:
+                if not disk_ok(min_free_mb=BACKFILL_MIN_FREE_MB):
+                    _p("  disk below the backfill floor; stopping cleanly")
+                    return stats
                 if not flush():
                     return stats
                 if max_archives and stats["archives"] >= max_archives:

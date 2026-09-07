@@ -188,3 +188,26 @@ def test_the_drive_recovery_batches_its_writes(tmp_path):
     assert commits["n"] == 1, "one transaction for the whole batch, not five"
     assert conn.execute("SELECT count(*) FROM doc_text").fetchone()[0] == 5
     conn.close()
+
+
+def test_the_html_archiver_yields_to_the_disk_floor(tree, monkeypatch):
+    """A backup of bytes already on this disk is never worth a squeeze on it.
+
+    Each archive is a 2 GiB tar staged on the same filesystem the live scraper
+    writes to, and what the scraper captures vanishes from the portal within
+    days. Every other batch job on this box stops at BACKFILL_MIN_FREE_MB; this
+    one shipped without checking, which on 2026-09-07 would have run straight
+    into a disk that had just dropped from 28 GB to 14 GB.
+    """
+    uploaded = []
+    monkeypatch.setattr(html_archive, "_upload",
+                        lambda *a, **k: uploaded.append(1) or True)
+    monkeypatch.setattr(html_archive, "disk_ok", lambda **k: False)
+
+    stats = html_archive.run(tree["db"], dry_run=False)
+    assert stats["archived"] == 0 and not uploaded, \
+        "nothing may be built or shipped below the floor"
+
+    conn = connect(tree["db"], read_only=True)
+    assert conn.execute("SELECT count(*) FROM html_archives").fetchone()[0] == 0
+    conn.close()
