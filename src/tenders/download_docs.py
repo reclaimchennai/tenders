@@ -522,7 +522,8 @@ def store_document(conn, cfg, doc_id: int, target: Path, content: bytes,
     sha = hashlib.sha256(content).hexdigest()
     row = conn.execute(
         "SELECT id, tender_id, filename, sha256, stored_path, content_type,"
-        " downloaded_at, status FROM documents WHERE id=?", (doc_id,)).fetchone()
+        " downloaded_at, status, discarded_at FROM documents WHERE id=?",
+        (doc_id,)).fetchone()
     prev_sha = row["sha256"] if row else None
 
     # A server-generated zip re-hashes differently every fetch; compare what it
@@ -549,7 +550,25 @@ def store_document(conn, cfg, doc_id: int, target: Path, content: bytes,
         outcome = "modified"
 
     now = now_iso()
-    if outcome == "unchanged":
+    # "Unchanged" is only a reason to skip the write if we are actually still
+    # holding the bytes. For a released document we are not: retention deleted
+    # the local file and the R2 object, and the row serves a 410. Re-fetching
+    # such a document returns byte-identical content, so this branch declared
+    # it unchanged and wrote nothing — leaving it released, with the bytes we
+    # had just downloaded thrown away.
+    #
+    # That made every recovery path silently ineffective. On 2026-09-07 a
+    # re-probe of 1,399 tenders whose award documents exist in neither R2,
+    # Drive nor local disk reported all of them recovered and restored exactly
+    # none: the fetch succeeded, the sha matched, and the function returned
+    # here. The count of unrecoverable documents did not move by one.
+    #
+    # Deliberately keyed on discarded_at rather than on the file being absent.
+    # A document reclaimed to R2 also has no local file, but it is held and
+    # servable, and rewriting it on every recheck would refill the disk that
+    # reclaim exists to free.
+    still_held = row is None or row["discarded_at"] is None
+    if outcome == "unchanged" and still_held:
         # Nothing was written, so stored_path must keep pointing at the file
         # that actually exists — re-checks are told the bytes are still good and
         # when to look again, and nothing else about the row moves.
@@ -585,6 +604,11 @@ def store_document(conn, cfg, doc_id: int, target: Path, content: bytes,
     elif outcome == "new":
         record_event(conn, doc_id, row["tender_id"] if row else None,
                      "captured", sha[:12], at=now)
+    elif outcome == "unchanged":
+        # Reached only via the released path above: same bytes, but this
+        # archive is holding them again rather than serving a 410 for them.
+        record_event(conn, doc_id, row["tender_id"] if row else None,
+                     "recaptured", sha[:12], at=now)
     return outcome
 
 

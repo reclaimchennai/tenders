@@ -473,3 +473,71 @@ def test_reindexing_a_tender_does_not_scan_the_whole_index_per_row(tmp_path, mon
     assert conn.execute("SELECT count(*) FROM tenders_fts").fetchone()[0] == 40, \
         "the fallback path must not duplicate rows either"
     conn.close()
+
+
+def test_refetching_a_released_document_actually_restores_it(tmp_path, monkeypatch):
+    """The bug that made every recovery path silently ineffective.
+
+    store_document short-circuits on "unchanged" when the fetched bytes hash to
+    what the row already records. That is right while the archive still holds
+    the file, and wrong once retention has released it: the local file and the
+    R2 object are both gone and the row serves a 410, but a re-fetch returns
+    byte-identical content, so the function declared it unchanged, wrote
+    nothing, and threw away the bytes it had just downloaded.
+
+    On 2026-09-07 a re-probe of 1,399 tenders whose award documents exist in
+    neither R2, Drive nor local disk reported every one of them recovered and
+    restored none — the count of unrecoverable documents did not move by one.
+    """
+    import sqlite3
+    from tenders import download_docs
+    from tenders.config import Config
+    from tenders.db import init_db
+    from tenders.util import now_iso
+
+    root = tmp_path
+    (root / "data" / "docs").mkdir(parents=True)
+    db = root / "data" / "t.db"
+    init_db(db)
+    cfg = Config(raw={"site": {}, "scrape": {}, "forward": {}, "ocr": {}, "web": {},
+                      "paths": {"db": str(db), "docs": str(root / "data" / "docs"),
+                                "html": str(root / "html"), "captcha": str(root / "cap")}})
+    content = b"%PDF-1.4 award"
+    import hashlib
+    sha = hashlib.sha256(content).hexdigest()
+
+    conn = sqlite3.connect(db)
+    conn.row_factory = sqlite3.Row
+    conn.execute("INSERT INTO tenders (tender_id,title,source,status,first_seen_at,"
+                 "last_updated_at) VALUES ('T','t','scraped','detailed',?,?)",
+                 (now_iso(), now_iso()))
+    # A released document: retention deleted both copies and set discarded_at,
+    # but sha256 still records what the bytes were.
+    conn.execute("INSERT INTO documents (id,tender_id,filename,section,status,"
+                 "source,stored_path,sha256,byte_size,downloaded_at,first_seen_at,"
+                 "discarded_at) VALUES (1,'T','AOC.pdf','Award of Contract',"
+                 "'captured','scraped','data/docs/T/aoc/AOC.pdf',?,?,?,?,?)",
+                 (sha, len(content), now_iso(), now_iso(), now_iso()))
+    conn.commit()
+
+    target = root / "data" / "docs" / "T" / "aoc" / "AOC.pdf"
+    assert not target.exists(), "the released document has no local file"
+
+    download_docs.store_document(conn, cfg, 1, target, content, "application/pdf")
+    conn.commit()
+
+    assert target.exists(), "the re-fetched bytes must actually be written"
+    assert target.read_bytes() == content
+    row = conn.execute("SELECT discarded_at, stored_path, byte_size FROM documents"
+                       " WHERE id=1").fetchone()
+    assert row["discarded_at"] is None, \
+        "a document whose bytes we hold again must stop serving a 410"
+    assert row["byte_size"] == len(content)
+
+    # And the ordinary case is untouched: a held document whose bytes match is
+    # still skipped, or every recheck would rewrite the whole archive.
+    target.unlink()
+    assert download_docs.store_document(
+        conn, cfg, 1, target, content, "application/pdf") == "unchanged"
+    assert not target.exists(), "a held document must not be rewritten on recheck"
+    conn.close()

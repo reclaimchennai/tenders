@@ -43,13 +43,52 @@ def _members_for(rows) -> dict:
     return {r["stored_path"]: r["id"] for r in rows if r["stored_path"]}
 
 
+def _store_text(conn, doc_id: int, text: str, method: str,
+                attempts: int = 6) -> bool:
+    """Write one doc_text row, tolerating a busy database.
+
+    Retried rather than allowed to raise. This run shares the archive with the
+    extraction loop, the live scraper and the detail backfill, and a single
+    lock timeout used to abort the whole pass — on 2026-09-07 it died partway
+    through the largest archive, after streaming 2 GB, because one write among
+    thousands could not get the lock. The tar is still on Drive so nothing was
+    lost, but the streaming was wasted and the pass had to start over.
+
+    Nothing is destroyed if this ultimately fails: the bytes remain on Drive
+    and the document is simply picked up again by the next run.
+    """
+    import sqlite3
+    import time as _time
+    from tenders.util import now_iso
+
+    delay = 1.0
+    for attempt in range(1, attempts + 1):
+        try:
+            conn.execute(
+                "INSERT OR REPLACE INTO doc_text (document_id, text, method,"
+                " char_count, extracted_at) VALUES (?,?,?,?,?)",
+                (doc_id, text, method, len(text), now_iso()))
+            conn.commit()
+            return True
+        except sqlite3.OperationalError:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+            if attempt < attempts:
+                _time.sleep(delay)
+                delay = min(delay * 2, 30.0)
+    return False
+
+
 def restore_and_extract(archive: str, rows, cfg, conn, *, root: Path) -> dict:
     """Stream one tar from Drive and extract text for its wanted members."""
     from tenders.extract_text import extract_one
     from tenders.util import now_iso
 
     wanted = _members_for(rows)
-    stats = {"restored": 0, "extracted": 0, "empty": 0, "absent": 0}
+    stats = {"restored": 0, "extracted": 0, "empty": 0, "absent": 0,
+             "deferred": 0}
     log.info("%s: streaming for %d document(s)", archive, len(wanted))
 
     proc = subprocess.Popen(
@@ -81,11 +120,14 @@ def restore_and_extract(archive: str, rows, cfg, conn, *, root: Path) -> dict:
                     stats["extracted"] += 1
                 else:
                     stats["empty"] += 1
-                conn.execute(
-                    "INSERT OR REPLACE INTO doc_text (document_id, text, method,"
-                    " char_count, extracted_at) VALUES (?,?,?,?,?)",
-                    (doc_id, text, method, len(text), now_iso()))
-                conn.commit()
+                if not _store_text(conn, doc_id, text, method):
+                    log.warning("could not record text for %s; leaving it for "
+                                "the next run", member.name)
+                    stats["extracted"] -= 1 if text else 0
+                    stats["empty"] -= 0 if text else 1
+                    stats["deferred"] += 1
+                    dest.unlink(missing_ok=True)
+                    continue
                 # Durable document: the bytes belong on Drive, not on this
                 # disk, and holding them here is what filled it before.
                 dest.unlink(missing_ok=True)
@@ -143,9 +185,14 @@ def main() -> int:
     total = {"restored": 0, "extracted": 0, "empty": 0, "absent": 0}
     try:
         for archive, arows in sorted(by_archive.items()):
-            s = restore_and_extract(archive, arows, cfg, conn, root=root)
+            try:
+                s = restore_and_extract(archive, arows, cfg, conn, root=root)
+            except Exception as exc:  # noqa: BLE001 - one archive, not the run
+                log.warning("%s failed: %s; continuing with the rest",
+                            archive, exc)
+                continue
             for k in total:
-                total[k] += s[k]
+                total[k] += s.get(k, 0)
             log.info("%s: %s", archive, s)
     finally:
         conn.close()
