@@ -541,3 +541,48 @@ def test_refetching_a_released_document_actually_restores_it(tmp_path, monkeypat
         conn, cfg, 1, target, content, "application/pdf") == "unchanged"
     assert not target.exists(), "a held document must not be rewritten on recheck"
     conn.close()
+
+
+def test_one_migration_noticed_by_several_processes_takes_one_backup(tmp_path, monkeypatch):
+    """The 2026-09-02 outage's actual shape, which the disk guard misses.
+
+    A schema change is one logical event, but every process that calls
+    init_db notices it independently. On 2026-09-07 the detail backfill and
+    the archiver each found the same migration pending and each took a full
+    10.81 GB copy, 50 seconds apart, byte for byte the same database — 21.6 GB
+    for one migration. That took free space from 28 GB to 14 GB and stopped
+    the award recovery on its disk floor.
+
+    The existing free-space guard cannot catch this: at 28 GB free with an
+    11 GB database there is ample room for the first copy, and for the second.
+    What makes the second redundant is not space but time — a snapshot from
+    moments ago is a snapshot of the same state.
+    """
+    import time
+    from tenders import db as dbmod
+
+    backups = tmp_path / "data" / "backups"
+    backups.mkdir(parents=True)
+    live = tmp_path / "data" / "tenders.db"
+    import sqlite3
+    sqlite3.connect(live).close()
+
+    import shutil
+    monkeypatch.setattr(shutil, "disk_usage",
+                        lambda p: type("U", (), {"free": 10**12, "total": 10**12,
+                                                 "used": 0})())
+
+    first = dbmod.backup_db(live, tag="schema")
+    assert first is not None and first.exists(), "the first migration is backed up"
+
+    second = dbmod.backup_db(live, tag="schema")
+    assert second is None, "a second process must not duplicate the snapshot"
+    assert len(list(backups.glob("*-pre-*.db"))) == 1
+
+    # Once the cooldown has passed a genuinely later migration is backed up
+    # again — this suppresses duplicates, it does not disable the mechanism.
+    old = time.time() - (dbmod.BACKUP_COOLDOWN_S + 60)
+    import os
+    os.utime(first, (old, old))
+    third = dbmod.backup_db(live, tag="schema")
+    assert third is not None, "a later migration must still be protected"

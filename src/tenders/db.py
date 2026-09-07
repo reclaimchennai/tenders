@@ -429,6 +429,12 @@ BUSY_TIMEOUT_MS = 30_000
 # older copies are superseded by the off-site backups on Drive.
 KEEP_PRE_MIGRATION_BACKUPS = 2
 
+# How recently a pre-migration backup must have been taken for another to be
+# redundant. Sized to cover a deploy in which several services restart and
+# notice the same migration within moments of each other, which is the way
+# duplicates actually arise.
+BACKUP_COOLDOWN_S = 900
+
 
 def prune_pre_migration_backups(db_path, keep: int = KEEP_PRE_MIGRATION_BACKUPS) -> dict:
     """Drop all but the newest ``keep`` pre-migration snapshots.
@@ -752,6 +758,29 @@ def backup_db(db_path: Path, tag: str) -> Path | None:
     # also simply the right order: old copies are what makes room for the new
     # one.
     prune_pre_migration_backups(db_path)
+
+    # One schema change is one logical event, however many processes notice it.
+    # On 2026-09-07 the detail backfill and the archiver each called init_db,
+    # each found the same migration pending, and each took a full 10.81 GB
+    # copy — 50 seconds apart, byte for byte the same database. That is the
+    # 2026-09-02 failure exactly (three copies in three minutes, 27.5 GB, disk
+    # to 2.5 MB free), and the existing disk guard does not prevent it: at
+    # 28 GB free with an 11 GB database there was ample room for the first
+    # copy, and for the second.
+    #
+    # A snapshot from moments ago is a snapshot of the same state, so the
+    # second copy protects nothing that the first does not.
+    import time as _time
+    try:
+        newest = max((p.stat().st_mtime for p in dest_dir.glob(
+            f"{Path(db_path).stem}-*-pre-*.db")), default=None)
+    except OSError:
+        newest = None
+    if newest is not None and _time.time() - newest < BACKUP_COOLDOWN_S:
+        log.info("skipping pre-%s backup: one was taken %.0fs ago and the "
+                 "database has not meaningfully moved since", tag,
+                 _time.time() - newest)
+        return None
 
     import shutil as _shutil
     try:
