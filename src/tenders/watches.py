@@ -847,7 +847,17 @@ def run_watches(db_path: Path | None = None, *, cfg=None, dry_run: bool = False,
                 stats["deferred"] += 1
                 continue
 
-        stats["pruned"] = prune(conn, days=opts["prune_days"])
+        # Housekeeping, and the least important thing this pass does. It ran
+        # outside the per-subscription guard above and so could still fail the
+        # whole run on "database is locked" — which it did on 2026-09-07, after
+        # every subscription had already been processed successfully. Deleting
+        # expired watch_matches rows a few hours later costs nothing; losing
+        # the notifications that were already computed costs the alerts.
+        try:
+            stats["pruned"] = prune(conn, days=opts["prune_days"])
+        except sqlite3.OperationalError as exc:
+            log.warning("prune skipped this pass (%s); rows expire next run", exc)
+            stats["pruned"] = 0
     finally:
         conn.close()
     return stats
