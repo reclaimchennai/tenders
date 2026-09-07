@@ -414,3 +414,62 @@ def test_the_document_fts_sync_also_commits_in_chunks(tmp_path, monkeypatch):
     assert index_fts._sync_docs_incremental(conn) == 180
     assert conn.execute("SELECT count(*) FROM docs_fts").fetchone()[0] == 180
     conn.close()
+
+
+def test_reindexing_a_tender_does_not_scan_the_whole_index_per_row(tmp_path, monkeypatch):
+    """The quadratic statement that made the FTS pass unable to finish at all.
+
+    tenders_fts declares tender_id UNINDEXED, so
+    "DELETE FROM tenders_fts WHERE tender_id = ?" cannot use the index and
+    SQLite scans every row to find one. At 45,086 changed tenders against a
+    721,929-row index that is 45,086 full scans in a single pass: it pinned a
+    core at 100% and held the write lock for the entire time, and chunking the
+    transaction did not help because the work itself was quadratic.
+
+    Resolving rowids in one scan up front makes each delete an ordinary rowid
+    lookup. The property under test is behavioural, not merely performance:
+    the index must still end up correct, with no duplicate left behind.
+    """
+    import sqlite3
+    from tenders import index_fts
+    from tenders.db import init_db
+    from tenders.util import now_iso
+
+    db = tmp_path / "q.db"
+    init_db(db)
+    conn = sqlite3.connect(db)
+    conn.row_factory = sqlite3.Row
+    index_fts._ensure_state_table(conn)
+    index_fts._ensure_tenders_tokenizer(conn)
+    for i in range(40):
+        conn.execute("INSERT INTO tenders (tender_id,title,source,status,"
+                     "first_seen_at,last_updated_at) VALUES (?,?,'scraped',"
+                     "'detailed',?,?)",
+                     (f"T{i:03d}", f"drainage work {i}", now_iso(),
+                      f"2026-02-01T00:00:{i % 60:02d}+00:00"))
+    conn.commit()
+    conn.execute(f"INSERT INTO tenders_fts ({index_fts._TENDER_FTS_COLUMNS})"
+                 f" SELECT {index_fts._TENDER_FTS_COLUMNS} FROM tenders")
+    conn.commit()
+
+    ids = [f"T{i:03d}" for i in range(40)]
+    rowids = index_fts._tender_fts_rowids(conn, ids)
+    assert len(rowids) == 40, "every indexed tender must resolve to a rowid"
+
+    # Re-syncing must replace, not duplicate.
+    index_fts._state_set(conn, index_fts._TENDERS_WATERMARK_KEY,
+                         "2026-01-01 00:00:00")
+    index_fts._sync_tenders_incremental(conn)
+    assert conn.execute("SELECT count(*) FROM tenders_fts").fetchone()[0] == 40
+    hits = conn.execute("SELECT count(*) FROM tenders_fts"
+                        " WHERE tenders_fts MATCH 'drainage'").fetchone()[0]
+    assert hits == 40, f"all rows must still be searchable, got {hits}"
+
+    # With no usable shadow table the deletes must still be correct, just slow.
+    index_fts._state_set(conn, index_fts._TENDERS_WATERMARK_KEY,
+                         "2026-01-01 00:00:00")
+    monkeypatch.setattr(index_fts, "_tender_fts_rowids", lambda c, t: {})
+    index_fts._sync_tenders_incremental(conn)
+    assert conn.execute("SELECT count(*) FROM tenders_fts").fetchone()[0] == 40, \
+        "the fallback path must not duplicate rows either"
+    conn.close()

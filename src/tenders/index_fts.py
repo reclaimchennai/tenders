@@ -210,6 +210,54 @@ def _rebuild_tenders_full(conn) -> int:
     return conn.execute("SELECT count(*) FROM tenders_fts").fetchone()[0]
 
 
+def _tender_fts_rowids(conn, tender_ids) -> dict:
+    """Map tender_id -> tenders_fts rowid, in a single scan.
+
+    ``DELETE FROM tenders_fts WHERE tender_id = ?`` looks harmless and is the
+    single most expensive statement in this module. tender_id is declared
+    UNINDEXED, so fts5 cannot use the index to find the row and SQLite scans
+    the whole table for every delete — 45,086 scans of a 721,929-row index in
+    one pass on 2026-09-07, which pinned a core at 100% and held the write
+    lock for as long as it ran. Chunking the transaction did not help: the
+    work itself was quadratic, so the pass simply never finished.
+
+    Resolving the rowids up front turns that into one scan for the whole pass,
+    after which each delete is an ordinary O(log n) rowid lookup.
+
+    Reads the %_content shadow table, whose layout is not contractual — hence
+    the fallback to the slow-but-correct form if it is not shaped as expected.
+    _snapshot_rowids reads %_docsize for the same reason and hedges the same
+    way. c0 is the first declared column, tender_id.
+    """
+    if not tender_ids:
+        return {}
+    wanted = set(tender_ids)
+    try:
+        rows = conn.execute("SELECT id, c0 FROM tenders_fts_content").fetchall()
+    except Exception:  # noqa: BLE001 - shadow table layout is not contractual
+        log.warning("tenders_fts_content not readable; falling back to "
+                    "per-id deletes, which are slow but correct")
+        return {}
+    out = {}
+    for rid, tid in rows:
+        if tid in wanted:
+            out[tid] = rid
+    return out
+
+
+def _delete_tender_fts_rows(conn, tender_ids, rowids) -> None:
+    """Remove index entries for ``tender_ids``, by rowid where it is known."""
+    by_rowid = [(rowids[t],) for t in tender_ids if t in rowids]
+    if by_rowid:
+        conn.executemany("DELETE FROM tenders_fts WHERE rowid = ?", by_rowid)
+    # Anything the map did not cover (never indexed, or no shadow table) still
+    # has to go through the scanning form, so a missing map degrades to the
+    # old behaviour rather than to a silently under-maintained index.
+    missing = [(t,) for t in tender_ids if t not in rowids]
+    if missing:
+        conn.executemany("DELETE FROM tenders_fts WHERE tender_id = ?", missing)
+
+
 def _sync_tenders_incremental(conn, *, full: bool = False) -> int:
     """Index only the tenders that changed since the last sync.
 
@@ -293,11 +341,12 @@ def _sync_tenders_incremental(conn, *, full: bool = False) -> int:
             " WHERE last_updated_at IS NULL"
             "    OR datetime(last_updated_at) >= datetime(?)"
             " ORDER BY datetime(last_updated_at)", (watermark,)).fetchall()
+        rowids = _tender_fts_rowids(conn, [r[0] for r in changed])
         for start in range(0, len(changed), FTS_SYNC_CHUNK):
             chunk = changed[start:start + FTS_SYNC_CHUNK]
             ids = [(r[0],) for r in chunk]
             begin_immediate(conn)
-            conn.executemany("DELETE FROM tenders_fts WHERE tender_id = ?", ids)
+            _delete_tender_fts_rows(conn, [r[0] for r in chunk], rowids)
             conn.executemany(
                 f"INSERT INTO tenders_fts ({_TENDER_FTS_COLUMNS})"
                 f" SELECT {_TENDER_FTS_COLUMNS} FROM tenders WHERE tender_id = ?",
