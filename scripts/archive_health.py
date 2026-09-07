@@ -45,6 +45,11 @@ IRREPLACEABLE = ("NIT Document", "Work Item Documents", "PreBid Meeting Document
 # continuously, and its own slice ceiling is 900s.
 STALL_MINUTES = 45
 
+# How long a newly captured document may go without a Drive copy before that
+# is worth alarming about. drive-archive runs every two hours, so anything
+# inside that window is the pipeline working, not failing.
+DRIVE_GRACE_HOURS = 6
+
 # Free space below this is a warning; the backfill guard sits at 20 GB, so
 # reaching this means the guard is not holding and live capture is next.
 DISK_WARN_GB = 12.0
@@ -60,6 +65,47 @@ STALE_TEMP_HOURS = 2.0
 RESTART_COOLDOWN_MIN = 90
 
 RESTART_STAMP = Path.home() / ".archive-health-last-restart"
+
+
+def _extraction_cpu_advancing(sample_s: float = 8.0) -> bool | None:
+    """True if the extraction unit is actually burning CPU right now.
+
+    This is what separates the two things that look identical from the
+    outside. A wedge parks workers in uninterruptible D state consuming
+    nothing; a long FTS index pass consumes a full core for many minutes while
+    writing no doc_text rows at all — and doc_text writes are what the idle
+    check measures. Without this, a legitimate indexing pass reads as a stall,
+    and the restart below then kills the indexing before it can finish, so it
+    starts over and never completes. That happened on 2026-09-07.
+
+    None means the question could not be answered, and the caller treats that
+    as "do not restart": acting on a signal that failed to arrive is how a
+    monitor becomes the outage.
+    """
+    import subprocess
+    import time as _time
+
+    def _cpu_ns():
+        try:
+            out = subprocess.run(
+                ["systemctl", "--user", "show", "tenders-extract.service",
+                 "-p", "CPUUsageNSec", "--value"],
+                capture_output=True, text=True, timeout=20)
+        except Exception:  # noqa: BLE001
+            return None
+        raw = (out.stdout or "").strip()
+        return int(raw) if raw.isdigit() else None
+
+    first = _cpu_ns()
+    if first is None:
+        return None
+    _time.sleep(sample_s)
+    second = _cpu_ns()
+    if second is None:
+        return None
+    # A tenth of a core over the sample is plenty to distinguish "working" from
+    # "parked in D state", without calling a briefly-idle loop wedged.
+    return (second - first) > sample_s * 1e8
 
 
 def _recently_restarted() -> bool:
@@ -157,13 +203,23 @@ def main() -> int:
     try:
         # --- 1. Irreplaceable documents must never be held in one place only.
         ph = ",".join("?" * len(IRREPLACEABLE))
+        # A freshly captured document legitimately has no Drive copy yet —
+        # drive-archive runs every two hours. What matters is not "is it on
+        # Drive" but "how many independent copies exist": local plus R2 is two,
+        # and two is not an emergency. Flagging every new document CRITICAL for
+        # its first couple of hours is how a monitor trains its reader to
+        # ignore it, and then the real one goes unread.
         orphan = conn.execute(
             f"SELECT COUNT(*) FROM documents WHERE status='captured'"
-            f"  AND section IN ({ph}) AND drive_archive IS NULL", IRREPLACEABLE
+            f"  AND section IN ({ph}) AND drive_archive IS NULL"
+            f"  AND discarded_at IS NULL"
+            f"  AND downloaded_at < datetime('now', ?)",
+            (*IRREPLACEABLE, f"-{DRIVE_GRACE_HOURS} hours")
         ).fetchone()[0]
         if orphan:
             critical.append(
-                f"{orphan:,} irreplaceable document(s) have no Google Drive copy. "
+                f"{orphan:,} irreplaceable document(s) captured more than "
+                f"{DRIVE_GRACE_HOURS}h ago still have no Google Drive copy. "
                 f"These vanish from the portal within days of bidding closing; "
                 f"a single-copy failure loses them permanently.")
 
@@ -233,7 +289,18 @@ def main() -> int:
                     # when genuinely idle with work waiting, and at most once
                     # per RESTART_COOLDOWN_MIN so a job that is broken rather
                     # than wedged is not restarted in a loop forever.
-                    if _recently_restarted():
+                    busy = _extraction_cpu_advancing()
+                    if busy is None:
+                        warn.append("could not read the extraction unit's CPU"
+                                    " time, so not restarting it — a monitor"
+                                    " acting on a signal that failed to arrive"
+                                    " is how it becomes the outage.")
+                    elif busy:
+                        warn.append("extraction is consuming CPU, so this is a"
+                                    " long indexing pass rather than a wedge —"
+                                    " it writes no doc_text rows while it runs."
+                                    " Not restarting.")
+                    elif _recently_restarted():
                         warn.append("extraction was already restarted within "
                                     f"{RESTART_COOLDOWN_MIN} min and is still "
                                     "idle — this is not a wedge, investigate it.")

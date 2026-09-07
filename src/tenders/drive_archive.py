@@ -318,29 +318,41 @@ def verify_archives(db_path=None, *, progress=None) -> dict:
             ok.append(r["name"])
             stats["verified"] += 1
 
+    # One small autocommit write per archive, not one BEGIN IMMEDIATE over all
+    # 288. The batched form asks for an exclusive window that simply never
+    # opens while extraction is committing per document — it failed five
+    # retries running on 2026-09-07 and recorded nothing at all, which left
+    # every document un-releasable despite the copies being provably intact.
+    # A single-row UPDATE slips between other writers' commits, and because
+    # verified_at is per-archive, partial progress is real progress rather than
+    # a half-applied transaction.
     now = now_iso()
-    for attempt in range(1, 6):
-        conn = connect(db_path, busy_timeout_ms=120_000)
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            conn.executemany("UPDATE drive_archives SET verified_at=? WHERE name=?",
-                             [(now, n) for n in ok])
-            conn.executemany("UPDATE drive_archives SET verified_at=NULL WHERE name=?",
-                             [(n,) for n in bad])
-            conn.commit()
-            break
-        except sqlite3.Error as exc:
-            try:
-                conn.rollback()
-            except sqlite3.Error:
-                pass
-            if attempt == 5:
-                _p(f"  verification could not be recorded after retries: {exc}")
-                stats["verified"] = 0
-            else:
-                time.sleep(2 * attempt)
-        finally:
-            conn.close()
+    recorded = 0
+    conn = connect(db_path, busy_timeout_ms=120_000)
+    try:
+        for names, value in ((ok, now), (bad, None)):
+            for name in names:
+                for attempt in range(1, 4):
+                    try:
+                        conn.execute(
+                            "UPDATE drive_archives SET verified_at=? WHERE name=?",
+                            (value, name))
+                        conn.commit()
+                        recorded += 1
+                        break
+                    except sqlite3.Error:
+                        try:
+                            conn.rollback()
+                        except sqlite3.Error:
+                            pass
+                        if attempt < 3:
+                            time.sleep(1.5 * attempt)
+    finally:
+        conn.close()
+    if recorded < len(ok) + len(bad):
+        _p(f"  recorded {recorded} of {len(ok) + len(bad)} archive verifications;"
+           f" the rest retry next pass")
+        stats["verified"] = min(stats["verified"], recorded)
     _p(f"  drive archives: {stats['verified']:,} verified, {stats['missing']:,}"
        f" missing, {stats['size_mismatch']:,} size mismatch")
     return stats
