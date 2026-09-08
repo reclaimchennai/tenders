@@ -59,6 +59,37 @@ RETRY_EVERY_N_CYCLES = 4
 MIN_CYCLE_SECONDS = 60
 
 
+
+def sweep_ocr_temp(age_s: float = 3600.0) -> int:
+    """Delete orphaned pytesseract/poppler temp files. Returns bytes freed.
+
+    Only touches entries older than an hour, so a slice running concurrently
+    in another worker never has its working files pulled out from under it.
+    """
+    import tempfile
+    import shutil as _shutil
+    from pathlib import Path as _Path
+
+    root = _Path(tempfile.gettempdir())
+    now = time.time()
+    freed = 0
+    for pattern in ("tess_*", "tender-ocr-*", "extract-r2-*"):
+        for p in root.glob(pattern):
+            try:
+                if now - p.stat().st_mtime < age_s:
+                    continue
+                if p.is_dir():
+                    size = sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
+                    _shutil.rmtree(p, ignore_errors=True)
+                else:
+                    size = p.stat().st_size
+                    p.unlink(missing_ok=True)
+                freed += size
+            except OSError:
+                continue
+    return freed
+
+
 def main() -> int:
     from tenders.config import setup_logging
 
@@ -92,6 +123,19 @@ def main() -> int:
         # extracting — on a quiet queue, potentially for hours. Both sides are
         # incremental now, so a pass with nothing to do writes nothing, which
         # is what makes running it unconditionally the cheap option.
+        # Sweep OCR leftovers before indexing. pytesseract stages each page
+        # as a temp PPM and a worker killed mid-call orphans it; at 200 dpi an
+        # A0 drawing is 178 MB, and these had reached 2.5 GB by 2026-09-08 on
+        # a disk down to 13 GB. The extraction loop is the right owner: it is
+        # what creates them, and it comes round every slice rather than daily.
+        try:
+            freed = sweep_ocr_temp()
+            if freed:
+                log.info("swept %.1f MiB of orphaned OCR temp files",
+                         freed / 2**20)
+        except Exception as exc:  # noqa: BLE001 - housekeeping, never fatal
+            log.warning("OCR temp sweep failed: %s", exc)
+
         try:
             log.info("index: %s", json.dumps(rebuild_fts()))
         except Exception as exc:  # noqa: BLE001

@@ -272,13 +272,33 @@ def _extract_pdf(path: Path, cfg) -> tuple[str, str]:
                         path, first_page=batch[0] + 1, last_page=batch[-1] + 1,
                         dpi=200, output_folder=tmp, paths_only=True,
                     )
-                    for offset, image_path in enumerate(pages):
-                        page_no = batch[0] + offset
-                        if page_no >= len(texts):
-                            continue
-                        with Image.open(image_path) as image:
-                            texts[page_no] = pytesseract.image_to_string(image)
-                        done += 1
+                    # pytesseract writes the image out as its own temp PPM
+                    # before shelling out, and it takes that path from
+                    # tempfile's default — the system temp dir, outside the
+                    # TemporaryDirectory above. When OCR_BUDGET_S or the
+                    # per-document timeout fires mid-call, or a worker is
+                    # killed, that file is orphaned: at 200 dpi an A0 drawing
+                    # is a 178 MB PPM, and 19 of them had accumulated to 2.5 GB
+                    # by 2026-09-08, growing about one an hour on a disk that
+                    # was down to 13 GB.
+                    #
+                    # Pointing tempfile at our own directory puts the PPM
+                    # inside the tree that is removed when this block exits,
+                    # however it exits. Process-local and restored immediately;
+                    # extraction workers are single-threaded processes, so
+                    # there is no other user of this global to disturb.
+                    prev_tmpdir = tempfile.tempdir
+                    tempfile.tempdir = tmp
+                    try:
+                        for offset, image_path in enumerate(pages):
+                            page_no = batch[0] + offset
+                            if page_no >= len(texts):
+                                continue
+                            with Image.open(image_path) as image:
+                                texts[page_no] = pytesseract.image_to_string(image)
+                            done += 1
+                    finally:
+                        tempfile.tempdir = prev_tmpdir
             # Only claim 'ocr' if OCR actually contributed; a failed attempt
             # left the text layer in place and should be labelled as such.
             if done:

@@ -626,3 +626,49 @@ def test_the_award_sweep_stops_at_the_disk_floor(tmp_path, monkeypatch):
     stats = enrich_awards.run_enrich(db, limit=5, progress=lambda m: None)
     assert probed == [], f"nothing may be fetched below the floor, got {probed}"
     assert stats["probed"] == 0 and stats["awards"] == 0
+
+
+def test_orphaned_ocr_temp_files_are_swept(tmp_path, monkeypatch):
+    """2.5 GB of leaked PPMs on a disk that was down to 13 GB.
+
+    pytesseract stages each page as its own temp PPM before shelling out, and
+    takes that path from tempfile's default — the system temp dir, not the
+    TemporaryDirectory the caller set up. A worker killed mid-call, or the OCR
+    budget firing, orphans it. At 200 dpi an A0 tender drawing is a 178 MB
+    PPM; 19 had accumulated by 2026-09-08, about one an hour.
+
+    The source is fixed by pointing tempfile at the caller's own directory, but
+    a SIGKILLed worker can still leave one behind, so the loop that creates
+    them also sweeps them.
+    """
+    import importlib.util
+    import os
+    import time
+
+    spec = importlib.util.spec_from_file_location(
+        "extract_loop", "scripts/extract_loop.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
+
+    old = tmp_path / "tess_abcd_input.PPM"
+    old.write_bytes(b"x" * 4096)
+    stale = time.time() - 7200
+    os.utime(old, (stale, stale))
+    olddir = tmp_path / "tender-ocr-xyz"
+    olddir.mkdir()
+    (olddir / "page.ppm").write_bytes(b"y" * 2048)
+    os.utime(olddir, (stale, stale))
+
+    # In-flight work must survive: a slice running right now owns these.
+    fresh = tmp_path / "tess_efgh_input.PPM"
+    fresh.write_bytes(b"z" * 1024)
+    unrelated = tmp_path / "something-else.txt"
+    unrelated.write_bytes(b"keep")
+
+    freed = mod.sweep_ocr_temp()
+    assert freed >= 4096 + 2048
+    assert not old.exists() and not olddir.exists()
+    assert fresh.exists(), "a file younger than the age cutoff is still in use"
+    assert unrelated.exists(), "only OCR leftovers may be removed"
