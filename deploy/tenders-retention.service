@@ -17,7 +17,20 @@ WorkingDirectory=%h/projects/tender
 # against the original, a fetch that needs checking against the file it came
 # from. Thirty days of the newest documents is a small amount of disk to keep
 # that option open, and the rest is released.
-ExecStart=%h/projects/tender/.venv/bin/tenders-retention --apply --older-than-days 30
+# Bounded so the run ENDS. Unbounded, it never completed: every cycle since
+# 2026-09-05 hit TimeoutStartSec and was SIGTERMed, 12 in the last day
+# alone, and because the timer fires on the same two-hour period as the
+# timeout, retention was effectively running around the clock. It was
+# doing correct work throughout — 165,281 documents released in 24h — but
+# with no quiet gap at all, and it showed up as lock contention on the
+# live scraper, whose captures cannot be re-fetched.
+#
+# 8,000 per run against an observed ~10,000/hour: finishes in roughly
+# fifty minutes and leaves the rest of the cycle quiet. Throughput drops
+# from ~165k/day to ~96k/day, which clears the current 642,733 backlog in
+# under a week instead of four days — the right trade for a cleanup job
+# that must never compete with live capture.
+ExecStart=%h/projects/tender/.venv/bin/tenders-retention --apply --older-than-days 30 --limit 8000
 TimeoutStartSec=2h
 Nice=10
 IOSchedulingClass=idle
