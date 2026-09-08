@@ -405,6 +405,8 @@ def reparse_stored(db_path=None, *, progress=None) -> dict:
 def run_enrich(db_path=None, *, limit: int = 50, tender_id: str | None = None,
                progress=None) -> dict:
     """Probe ``limit`` un-probed tenders for an award. Resumable and idempotent."""
+    from .site_guard import BACKFILL_MIN_FREE_MB, disk_ok
+
     _p = progress or (lambda m: log.info("%s", m))
     cfg = load_config()
     db_path = db_path or cfg.db_path
@@ -424,6 +426,21 @@ def run_enrich(db_path=None, *, limit: int = 50, tender_id: str | None = None,
             queue = candidates(conn, limit)
         _p(f"awards: probing {len(queue)} tender(s)")
         for row in queue:
+            # The same floor the stage sweep already honours, and for a
+            # sharper reason. An award document is durable, so pausing costs a
+            # delay — the portal serves these for a decade. But it is also
+            # excluded from the R2 sync by design (durable sections are kept
+            # on Drive, not R2), which means reclaim can never free its local
+            # copy: only retention can, and retention is run by hand. So every
+            # award document this fetches is disk that does not come back on
+            # its own, unlike an ordinary captured document.
+            #
+            # Overnight on 2026-09-08 data/docs grew 94 -> 99 GB with the
+            # detail backfill correctly paused at its floor, because this loop
+            # had no floor to pause at. Free space went 20 GB -> 14 GB.
+            if not disk_ok(min_free_mb=BACKFILL_MIN_FREE_MB):
+                _p("  disk below the backfill floor; stopping award sweep")
+                break
             try:
                 res = probe_tender(conn, client, cfg, row["tender_id"],
                                    row["sp_token"])

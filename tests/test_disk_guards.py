@@ -586,3 +586,43 @@ def test_one_migration_noticed_by_several_processes_takes_one_backup(tmp_path, m
     os.utime(first, (old, old))
     third = dbmod.backup_db(live, tag="schema")
     assert third is not None, "a later migration must still be protected"
+
+
+def test_the_award_sweep_stops_at_the_disk_floor(tmp_path, monkeypatch):
+    """The one download loop on this box that had no floor.
+
+    The stage sweep honours BACKFILL_MIN_FREE_MB; the award sweep did not, and
+    it needs the floor more sharply. An award document is excluded from the R2
+    sync by design — durable sections live on Drive, not R2 — so reclaim can
+    never free its local copy. Only retention can, and retention is run by
+    hand. Every award document this fetches is disk that does not come back on
+    its own.
+
+    Overnight on 2026-09-08 data/docs grew 94 -> 99 GB with the detail backfill
+    correctly paused at its floor, because this loop had no floor to pause at.
+    Free space went 20 GB -> 14 GB.
+    """
+    from tenders import enrich_awards
+
+    probed = []
+    monkeypatch.setattr(enrich_awards, "probe_tender",
+                        lambda *a, **k: probed.append(a[3]) or {"award": True})
+    monkeypatch.setattr(enrich_awards, "candidates",
+                        lambda conn, limit: [{"tender_id": f"T{i}",
+                                              "sp_token": "tok"} for i in range(5)])
+    monkeypatch.setattr(enrich_awards, "HttpClient",
+                        lambda cfg: type("C", (), {"request_count": 0})())
+
+    from tenders.config import Config
+    db = tmp_path / "a.db"
+    cfg = Config(raw={"site": {}, "scrape": {}, "forward": {}, "ocr": {}, "web": {},
+                      "paths": {"db": str(db), "docs": str(tmp_path / "docs"),
+                                "html": str(tmp_path / "html"),
+                                "captcha": str(tmp_path / "cap")}})
+    monkeypatch.setattr(enrich_awards, "load_config", lambda *a, **k: cfg)
+    import tenders.site_guard as sg
+    monkeypatch.setattr(sg, "disk_ok", lambda **k: False)
+
+    stats = enrich_awards.run_enrich(db, limit=5, progress=lambda m: None)
+    assert probed == [], f"nothing may be fetched below the floor, got {probed}"
+    assert stats["probed"] == 0 and stats["awards"] == 0

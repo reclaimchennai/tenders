@@ -39,6 +39,11 @@ def tree(tmp_path, monkeypatch):
                                 "html": str(html), "captcha": str(root / "cap")}})
     monkeypatch.setattr("tenders.config.load_config", lambda *a, **k: cfg)
     monkeypatch.setattr(html_archive, "load_config", lambda *a, **k: cfg)
+    # Pinned, not inherited from whatever this machine happens to have free:
+    # the archiver stops at the backfill floor, so on a tight disk every test
+    # here would silently exercise the early return instead of the path it
+    # names. The floor itself is covered by its own test below.
+    monkeypatch.setattr(html_archive, "disk_ok", lambda **k: True)
     return {"root": root, "db": db}
 
 
