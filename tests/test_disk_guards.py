@@ -789,3 +789,68 @@ def test_the_integrity_pass_never_audits_a_released_document(tmp_path, monkeypat
     assert doc["status"] == "captured", "a released document is not a failed capture"
     assert doc["sha256"] == "abc", "its recorded hash must not be cleared"
     conn.close()
+
+
+def test_a_failed_capture_attempt_still_records_its_backoff(tmp_path, monkeypatch):
+    """A livelock: the backoff needs the lock that the backoff exists to relieve.
+
+    next_capture_at is what stops a tender being picked again immediately. When
+    the write recording it failed with "database is locked", the tender stayed
+    due, the next tick retried it, and that write failed too — so the backoff
+    could never be applied, under exactly the contention it was meant to ease.
+
+    On 2026-09-08, 36 of 99 lock failures in half an hour were two tenders in
+    this loop, one at capture_attempts=15 with no download_url on any of its
+    documents: a tender that can never complete, retried as fast as the loop
+    came round and spending a portal request each time.
+    """
+    import sqlite3
+    from tenders import capture_retry
+    from tenders.db import init_db
+    from tenders.util import now_iso
+
+    db = tmp_path / "c.db"
+    init_db(db)
+    conn = sqlite3.connect(db)
+    conn.row_factory = sqlite3.Row
+    conn.execute("INSERT INTO tenders (tender_id,title,source,status,"
+                 "first_seen_at,last_updated_at,capture_attempts) VALUES "
+                 "('T','t','scraped','detailed',?,?,3)", (now_iso(), now_iso()))
+    conn.execute("INSERT INTO documents (id,tender_id,filename,section,status,"
+                 "source,first_seen_at) VALUES (1,'T','n.pdf','N','lost',"
+                 "'scraped',?)", (now_iso(),))
+    conn.commit()
+
+    calls = {"n": 0}
+
+    class Flaky:
+        """Fails the first two UPDATEs, as a competing writer would."""
+
+        def __init__(self, inner):
+            self._inner = inner
+
+        def execute(self, sql, *args):
+            if sql.startswith("UPDATE tenders SET capture_attempts"):
+                calls["n"] += 1
+                if calls["n"] <= 2:
+                    raise sqlite3.OperationalError("database is locked")
+            return self._inner.execute(sql, *args)
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    monkeypatch.setattr(capture_retry, "_is_complete", lambda c, t: False)
+    import time as _t
+    monkeypatch.setattr(_t, "sleep", lambda s: None)
+
+    row = conn.execute("SELECT capture_attempts FROM tenders"
+                       " WHERE tender_id='T'").fetchone()
+    assert capture_retry._record_attempt(Flaky(conn), row, "T") is True
+    assert calls["n"] == 3, "it must retry rather than drop the backoff"
+
+    got = conn.execute("SELECT capture_attempts, next_capture_at FROM tenders"
+                       " WHERE tender_id='T'").fetchone()
+    assert got["capture_attempts"] == 4, "the attempt must be counted"
+    assert got["next_capture_at"] is not None, \
+        "without this the tender is due again immediately and the loop re-forms"
+    conn.close()

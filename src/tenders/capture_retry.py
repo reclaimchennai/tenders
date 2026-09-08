@@ -119,6 +119,48 @@ def _is_complete(conn, tender_id: str) -> bool:
     return outstanding is None
 
 
+# Set by _record_attempt so the caller's tally does not need a second read.
+_last_was_complete = [0]
+
+
+def _record_attempt(conn, row, tender_id: str, attempts_max: int = 6) -> bool:
+    """Record the outcome of one capture attempt, tolerating a busy database.
+
+    Returns False only if every attempt failed, in which case the tender stays
+    due and will be tried again sooner than the schedule intends — degraded,
+    but never worse than the behaviour this replaces.
+    """
+    import sqlite3
+    import time as _time
+
+    delay = 0.5
+    for attempt in range(1, attempts_max + 1):
+        try:
+            if _is_complete(conn, tender_id):
+                _last_was_complete[0] = 1
+                conn.execute(
+                    "UPDATE tenders SET capture_attempts=0, next_capture_at=NULL"
+                    " WHERE tender_id=?", (tender_id,))
+            else:
+                _last_was_complete[0] = 0
+                attempts = (row["capture_attempts"] or 0) + 1
+                conn.execute(
+                    "UPDATE tenders SET capture_attempts=?, next_capture_at=?"
+                    " WHERE tender_id=?",
+                    (attempts, next_attempt_after(attempts), tender_id))
+            conn.commit()
+            return True
+        except sqlite3.OperationalError:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+            if attempt < attempts_max:
+                _time.sleep(delay)
+                delay = min(delay * 2, 10.0)
+    return False
+
+
 def run_due_captures(conn, client, cfg, *, limit: int = 10, progress=None) -> dict:
     """Advance every tender currently due for a capture attempt, once each.
 
@@ -145,18 +187,23 @@ def run_due_captures(conn, client, cfg, *, limit: int = 10, progress=None) -> di
         except Exception as exc:  # noqa: BLE001
             log.warning("capture retry failed for %s: %s", tender_id, exc)
         attempted += 1
-        if _is_complete(conn, tender_id):
-            completed += 1
-            conn.execute(
-                "UPDATE tenders SET capture_attempts=0, next_capture_at=NULL"
-                " WHERE tender_id=?", (tender_id,))
+        # Retried, because losing this write is not "one lost update" — it is
+        # the backoff itself. next_capture_at is what stops a tender being
+        # picked again immediately, so a failure here leaves it due, and the
+        # next tick retries it, and fails to record that too. The backoff can
+        # never be applied because applying it needs the lock that is
+        # contended, which is exactly the pressure it exists to relieve.
+        #
+        # Seen on 2026-09-08: 36 of 99 lock failures in half an hour were two
+        # tenders being retried in a tight loop, one of them at
+        # capture_attempts=15 with no download_url on any of its documents —
+        # a tender that can never complete, retried as fast as the loop came
+        # round, spending portal requests each time.
+        if not _record_attempt(conn, row, tender_id):
+            log.warning("could not record capture attempt for %s; it will be "
+                        "retried too soon", tender_id)
         else:
-            attempts = (row["capture_attempts"] or 0) + 1
-            conn.execute(
-                "UPDATE tenders SET capture_attempts=?, next_capture_at=?"
-                " WHERE tender_id=?",
-                (attempts, next_attempt_after(attempts), tender_id))
-        conn.commit()
+            completed += _last_was_complete[0]
     if attempted:
         _p(f"  capture_retry: {attempted} due tender(s), {completed} now complete")
     return {"attempted": attempted, "completed": completed}
