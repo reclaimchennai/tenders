@@ -54,7 +54,7 @@ from pathlib import Path
 from . import objstore
 from .config import load_config
 from .db import connect, init_db
-from .site_guard import checkpoint_if_large
+from .site_guard import BACKFILL_MIN_FREE_MB, checkpoint_if_large, disk_ok
 from .util import now_iso
 
 log = logging.getLogger("drive_archive")
@@ -397,6 +397,22 @@ def run(db_path=None, *, limit: int = 0, max_archives: int = 0,
             stats["bytes"] = sum(r["byte_size"] or 0 for r in rows)
             return stats
 
+        # This job costs disk before it saves any: each archive stages up to
+        # 2 GiB of documents fetched back from R2 and then writes a tar beside
+        # them, roughly 4 GiB transient per archive, and the unit runs with
+        # --max-archives 12. On 2026-09-08 it took free space from 13.2 GB to
+        # 7.7 GB in about two minutes, with 5.7 GB staged in one temp dir.
+        #
+        # Third module found without this check, after html_archive and
+        # enrich_awards. Every loop here that writes bulk to local disk needs
+        # it: what the live scraper captures vanishes from the portal within
+        # days, and a cold-copy job is never worth denying it room. Jobs that
+        # only free disk — retention, objstore.reclaim — correctly have no
+        # floor; stopping those under pressure would be backwards.
+        if not disk_ok(min_free_mb=BACKFILL_MIN_FREE_MB):
+            _p("  disk below the backfill floor; not starting")
+            return stats
+
         batch: list = []
         batch_bytes = 0
 
@@ -500,6 +516,12 @@ def run(db_path=None, *, limit: int = 0, max_archives: int = 0,
         for row in rows:
             size = row["byte_size"] or 0
             if batch and batch_bytes + size > TARGET_BYTES:
+                # Re-checked per archive, not once at the top: a run builds up
+                # to twelve of them and the disk moves underneath it while
+                # extraction and the live scraper write throughout.
+                if not disk_ok(min_free_mb=BACKFILL_MIN_FREE_MB):
+                    _p("  disk below the backfill floor; stopping cleanly")
+                    return stats
                 if not flush():
                     return stats
                 if max_archives and stats["archives"] >= max_archives:

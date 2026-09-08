@@ -68,6 +68,11 @@ def test_the_connection_is_reopened_between_archives(env, monkeypatch):
 
     monkeypatch.setattr(mod, "connect", counting_connect)
     monkeypatch.setattr(mod, "checkpoint_if_large", lambda *a, **k: False)
+    # Pinned rather than inherited from this machine: the archiver stops at
+    # the backfill floor, so on a tight disk every test here would silently
+    # exercise the early return instead of the path it names. The floor has
+    # its own test in test_disk_guards.
+    monkeypatch.setattr(mod, "disk_ok", lambda **k: True)
 
     out = mod.run(env, dry_run=False)
 

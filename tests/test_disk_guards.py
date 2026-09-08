@@ -918,3 +918,42 @@ def test_a_reclaimed_document_is_not_treated_as_a_corrupt_one(tmp_path, monkeypa
     assert doc["status"] == "captured" and doc["sha256"] == "abc"
     assert txt is not None and txt["char_count"] == 11
     conn.close()
+
+
+def test_the_drive_archiver_stops_at_the_disk_floor(tmp_path, monkeypatch):
+    """The third module found without a floor, and the most expensive.
+
+    Each archive stages up to 2 GiB of documents fetched back from R2 and then
+    writes a tar beside them — roughly 4 GiB transient — and the unit runs with
+    --max-archives 12. On 2026-09-08 it took free space from 13.2 GB to 7.7 GB
+    in about two minutes, with 5.7 GB sitting in one staging directory, while
+    every other backfill on the box was correctly paused at its own floor.
+
+    A cold-copy job is never worth denying the live scraper room: what the
+    scraper captures vanishes from the portal within days and cannot be
+    re-fetched, while these documents are already held and merely being
+    copied.
+    """
+    from tenders import drive_archive
+    from tenders.config import Config
+    from tenders.db import init_db
+
+    db = tmp_path / "d.db"
+    init_db(db)
+    cfg = Config(raw={"site": {}, "scrape": {}, "forward": {}, "ocr": {}, "web": {},
+                      "paths": {"db": str(db), "docs": str(tmp_path / "docs"),
+                                "html": str(tmp_path / "html"),
+                                "captcha": str(tmp_path / "cap")}})
+    monkeypatch.setattr(drive_archive, "load_config", lambda *a, **k: cfg)
+    monkeypatch.setattr(drive_archive, "sweep_stale_temp", lambda **k: 0)
+    monkeypatch.setattr(drive_archive, "_pending",
+                        lambda conn, limit=0: [{"id": 1, "byte_size": 10,
+                                                "stored_path": "data/docs/a.pdf"}])
+    uploaded = []
+    monkeypatch.setattr(drive_archive, "_upload",
+                        lambda *a, **k: uploaded.append(1) or True)
+    monkeypatch.setattr(drive_archive, "disk_ok", lambda **k: False)
+
+    stats = drive_archive.run(db, dry_run=False, progress=lambda m: None)
+    assert stats["archives"] == 0 and not uploaded, \
+        "nothing may be staged or shipped below the floor"
