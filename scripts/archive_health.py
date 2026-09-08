@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import logging
 import sys
+import subprocess
 import time
 from pathlib import Path
 
@@ -54,6 +55,12 @@ DRIVE_GRACE_HOURS = 6
 # run. Well past that means the shipper has stopped, which is how data/html
 # came to have no off-site copy at all for weeks without anyone noticing.
 HTML_ARCHIVE_STALE_HOURS = 12
+
+# Kills per hour that mean a loop rather than bad luck. One an hour is the
+# normal background rate here: a genuinely huge drawing arrives, MemoryMax
+# fires, Restart=on-failure recovers, and that is the design working. Six is
+# well clear of that and well under the twelve that emptied the disk.
+CRASH_LOOP_PER_HOUR = 6
 
 # Free space below this is a warning; the backfill guard sits at 20 GB, so
 # reaching this means the guard is not holding and live capture is next.
@@ -362,6 +369,36 @@ def main() -> int:
                         f"paused durable capture at 20 GB.")
 
         _record_progress(cfg, backlog, free)
+
+        # --- 5b. A service crash-looping, which nothing here watched for.
+        #
+        # On 2026-09-08 tenders-extract was OOM-killed twelve times in an hour
+        # on a single 92 MP page, each restart orphaning ~530 MB of renders,
+        # and took the disk from 19 GB free to 1.7 GB. Every guard involved was
+        # correct and sized for a *rare* event: MemoryMax with
+        # Restart=on-failure absorbs the occasional kill, the temp sweep had an
+        # hour's grace, this check ran every fifteen minutes. A poison input
+        # turns a rare-event guard into a metronome, and nothing was watching
+        # the restart rate itself — the one signal that distinguishes "a big
+        # document went by" from "the same document is killing us on a loop".
+        for unit in ("tenders-extract", "tenders-scraper", "tenders-web"):
+            try:
+                out = subprocess.run(
+                    ["journalctl", "--user", "-u", f"{unit}.service",
+                     "--since", "1 hour ago", "--no-pager"],
+                    capture_output=True, text=True, timeout=60)
+                kills = out.stdout.count("oom-kill")
+            except (subprocess.SubprocessError, OSError):
+                continue
+            if kills >= CRASH_LOOP_PER_HOUR:
+                critical.append(
+                    f"{unit} was killed {kills} time(s) in the last hour — a "
+                    f"crash loop, not an occasional heavy document. Each "
+                    f"restart leaks its working files; this is what filled the "
+                    f"disk on 2026-09-08.")
+            elif kills >= 3:
+                warn.append(f"{unit} was killed {kills} time(s) in the last "
+                            f"hour; watch for a poison input.")
 
         # --- 6. Temp directories from killed runs, which caused the disk event.
         import tempfile

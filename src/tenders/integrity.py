@@ -157,7 +157,19 @@ def run_verify(db_path=None, *, limit: int = DEFAULT_BATCH,
     conn = connect(db_path)
     root = cfg.db_path.parent.parent
 
-    where = ["status = 'captured'"]
+    # A released document is excluded, not audited. Its local file is gone on
+    # purpose — retention removed it once the text was extracted and a verified
+    # Drive copy existed — so every check here fails it as "missing", and the
+    # repair path then clears its hash, flips it to lost/pending, and deletes
+    # doc_text. That destroys precisely the thing the release was made to
+    # preserve: the data is the reason we let the bytes go.
+    #
+    # It had already taken the text off 987 documents released on 2026-09-03
+    # (781 flipped to 'lost', 206 to 'pending'), and it did it again to the
+    # ones recovered from Drive on 2026-09-07 within hours of recovering them —
+    # the repair and the corruption were racing each other, and only the
+    # standing CRITICAL count going back up made it visible.
+    where = ["status = 'captured'", "discarded_at IS NULL"]
     params: list = []
     if tender_id:
         where.append("tender_id = ?")

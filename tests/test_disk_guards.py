@@ -728,3 +728,64 @@ def test_the_extraction_loop_sweeps_leftovers_at_startup(tmp_path, monkeypatch):
     freed = mod.sweep_ocr_temp(age_s=0.0)
     assert freed >= 8192 and not orphan.exists(), \
         "a fresh orphan must go: at startup there is no in-flight work to spare"
+
+
+def test_the_integrity_pass_never_audits_a_released_document(tmp_path, monkeypatch):
+    """It was deleting the extracted text that retention exists to preserve.
+
+    A released document's local file is gone on purpose: retention removed it
+    once the text was extracted and a verified Drive copy existed. The
+    integrity pass reads that as a missing file, and its repair path clears the
+    hash, flips the row to lost/pending, and deletes doc_text — destroying the
+    only thing the release kept.
+
+    987 documents released on 2026-09-03 had already lost their text this way
+    (781 'lost', 206 'pending'), and the ones recovered from Drive on
+    2026-09-07 lost theirs again within hours. The repair and the corruption
+    were racing, which is why the standing CRITICAL count went back up after
+    being driven to zero.
+    """
+    import sqlite3
+    from tenders import integrity
+    from tenders.config import Config
+    from tenders.db import init_db
+    from tenders.util import now_iso
+
+    db = tmp_path / "i.db"
+    init_db(db)
+    cfg = Config(raw={"site": {}, "scrape": {}, "forward": {}, "ocr": {}, "web": {},
+                      "paths": {"db": str(db), "docs": str(tmp_path / "docs"),
+                                "html": str(tmp_path / "html"),
+                                "captcha": str(tmp_path / "cap")}})
+    monkeypatch.setattr(integrity, "load_config", lambda *a, **k: cfg)
+
+    conn = sqlite3.connect(db)
+    conn.execute("INSERT INTO tenders (tender_id,title,source,status,"
+                 "first_seen_at,last_updated_at) VALUES ('T','t','scraped',"
+                 "'detailed',?,?)", (now_iso(), now_iso()))
+    # Released: text extracted, Drive copy verified, local bytes let go.
+    conn.execute("INSERT INTO documents (id,tender_id,filename,section,status,"
+                 "source,stored_path,sha256,byte_size,downloaded_at,"
+                 "first_seen_at,discarded_at,drive_archive) VALUES "
+                 "(1,'T','AOC.pdf','Award of Contract','captured','scraped',"
+                 "'data/docs/T/aoc/AOC.pdf','abc',10,?,?,?,'t-00001.tar')",
+                 (now_iso(), now_iso(), now_iso()))
+    conn.execute("INSERT INTO doc_text (document_id,text,method,char_count,"
+                 "extracted_at) VALUES (1,'the award text','pdf_layer',14,?)",
+                 (now_iso(),))
+    conn.commit()
+    conn.close()
+
+    integrity.run_verify(db, repair=True, progress=lambda m: None)
+
+    conn = sqlite3.connect(db)
+    conn.row_factory = sqlite3.Row
+    doc = conn.execute("SELECT status, sha256, discarded_at FROM documents"
+                       " WHERE id=1").fetchone()
+    txt = conn.execute("SELECT char_count FROM doc_text"
+                       " WHERE document_id=1").fetchone()
+    assert txt is not None and txt["char_count"] == 14, \
+        "the extracted text is the whole point of the release; it must survive"
+    assert doc["status"] == "captured", "a released document is not a failed capture"
+    assert doc["sha256"] == "abc", "its recorded hash must not be cleared"
+    conn.close()
