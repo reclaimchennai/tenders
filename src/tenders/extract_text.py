@@ -295,7 +295,8 @@ def _extract_pdf(path: Path, cfg) -> tuple[str, str]:
                             if page_no >= len(texts):
                                 continue
                             with Image.open(image_path) as image:
-                                texts[page_no] = pytesseract.image_to_string(image)
+                                texts[page_no] = pytesseract.image_to_string(
+                                    _fit_for_ocr(image, path.name))
                             done += 1
                     finally:
                         tempfile.tempdir = prev_tmpdir
@@ -349,6 +350,44 @@ def _extract_plain(path: Path) -> tuple[str, str]:
         except UnicodeDecodeError:
             continue
     return data.decode("utf-8", errors="replace").strip(), "text"
+
+
+# Decoded pixels one page may occupy before OCR. A tender drawing at 200 dpi
+# is routinely A0/A1, and on 2026-09-08 one rendered to 92,607,408 pixels —
+# about 278 MB decoded as RGB. Two workers reached it at once and the unit's
+# 3 GB MemoryMax fired.
+#
+# That alone would be survivable; MemoryMax plus Restart=on-failure exists to
+# absorb exactly that, and the box had taken roughly one such kill an hour for
+# a day without trouble. What made it an outage is that the killed process
+# leaves its half-built page renders behind, and the restart picks the same
+# document and dies the same way: twelve kills in the 02:00 hour, about 530 MB
+# of orphaned temp each, which took the disk from 19 GB free to 1.7 GB.
+# A poison document is not a rare event to ride out, it is a loop.
+#
+# 40 MP is roughly A0 at 150 dpi — comfortably readable for OCR, and small
+# enough that three workers on the largest pages stay well inside the cap.
+OCR_MAX_PIXELS = 40_000_000
+
+
+def _fit_for_ocr(image, name: str):
+    """Downscale a page that is too large to OCR safely. Never skips it.
+
+    Downscaled rather than skipped because the alternative is losing the
+    document's text entirely, and the pages that trip this are site plans and
+    schedules — exactly the drawings a reader is most likely to want searched.
+    LANCZOS keeps small type legible at the ratios involved here.
+    """
+    w, h = image.size
+    if w * h <= OCR_MAX_PIXELS:
+        return image
+    from PIL import Image as _Image
+
+    scale = (OCR_MAX_PIXELS / float(w * h)) ** 0.5
+    new = (max(1, int(w * scale)), max(1, int(h * scale)))
+    log.info("%s: page is %d MP, downscaling to %d MP for OCR",
+             name, w * h // 1_000_000, new[0] * new[1] // 1_000_000)
+    return image.resize(new, _Image.LANCZOS)
 
 
 def _tesseract_ok() -> bool:

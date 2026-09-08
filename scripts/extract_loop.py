@@ -100,6 +100,37 @@ def main() -> int:
     from tenders.extract_text import run_extract
     from tenders.index_fts import rebuild_fts
 
+    # A startup sweep with no age grace. Nothing under these prefixes can
+
+    # belong to this process yet, so anything present was orphaned by a
+
+    # previous run — and the run that matters is the one killed by the OOM
+
+    # killer, which restarts every RestartSec and leaves another ~530 MB
+
+    # behind each time. On 2026-09-08 that loop ran twelve times in an hour
+
+    # on one 92 MP page and took the disk from 19 GB free to 1.7 GB. The
+
+    # per-slice sweep could not help: its one-hour grace is longer than the
+
+    # whole crash cycle, and a process that dies before finishing a slice
+
+    # never reaches it anyway.
+
+    try:
+
+        freed = sweep_ocr_temp(age_s=0.0)
+
+        if freed:
+
+            log.warning("swept %.1f MiB left by a previous run", freed / 2**20)
+
+    except Exception as exc:  # noqa: BLE001 - housekeeping, never fatal
+
+        log.warning("startup OCR temp sweep failed: %s", exc)
+
+
     cycle = 0
     while True:
         started = time.monotonic()

@@ -672,3 +672,59 @@ def test_orphaned_ocr_temp_files_are_swept(tmp_path, monkeypatch):
     assert not old.exists() and not olddir.exists()
     assert fresh.exists(), "a file younger than the age cutoff is still in use"
     assert unrelated.exists(), "only OCR leftovers may be removed"
+
+
+def test_an_oversized_page_is_downscaled_rather_than_left_to_kill_the_worker():
+    """The poison document that took the disk from 19 GB to 1.7 GB.
+
+    A tender drawing at 200 dpi is routinely A0/A1. On 2026-09-08 one page
+    rendered to 92,607,408 pixels — about 278 MB decoded as RGB — and two
+    workers reached it at once, firing the unit's 3 GB MemoryMax.
+
+    The kill itself was survivable; the box had absorbed roughly one an hour
+    for a day. What made it an outage is that the killed process leaves its
+    page renders behind and the restart picks the same document: twelve kills
+    in an hour, ~530 MB orphaned each time.
+
+    Downscaled rather than skipped, because the pages that trip this are site
+    plans and schedules — the drawings a reader most wants searched.
+    """
+    from PIL import Image
+    from tenders.extract_text import OCR_MAX_PIXELS, _fit_for_ocr
+
+    huge = Image.new("RGB", (10760, 8608))  # the page actually observed
+    assert huge.size[0] * huge.size[1] > OCR_MAX_PIXELS
+    out = _fit_for_ocr(huge, "drawing.pdf")
+    assert out.size[0] * out.size[1] <= OCR_MAX_PIXELS
+    assert out.size[0] > 0 and out.size[1] > 0
+    # Aspect ratio preserved, or the OCR reads distorted glyphs.
+    assert abs((out.size[0] / out.size[1]) - (10760 / 8608)) < 0.01
+
+    ordinary = Image.new("RGB", (1700, 2200))
+    assert _fit_for_ocr(ordinary, "notice.pdf") is ordinary, \
+        "an ordinary page must not be touched, let alone resampled"
+
+
+def test_the_extraction_loop_sweeps_leftovers_at_startup(tmp_path, monkeypatch):
+    """A crash loop must not be able to fill the disk, whatever causes it.
+
+    The per-slice sweep cannot help here: its one-hour grace is longer than
+    the whole OOM-restart cycle, and a process killed before it finishes a
+    slice never reaches the sweep at all. At startup nothing under these
+    prefixes can belong to this process, so age zero is the correct grace.
+    """
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "extract_loop", "scripts/extract_loop.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
+
+    orphan = tmp_path / "tender-ocr-fromdeadrun"
+    orphan.mkdir()
+    (orphan / "page.ppm").write_bytes(b"x" * 8192)
+
+    freed = mod.sweep_ocr_temp(age_s=0.0)
+    assert freed >= 8192 and not orphan.exists(), \
+        "a fresh orphan must go: at startup there is no in-flight work to spare"
