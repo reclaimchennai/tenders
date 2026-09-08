@@ -854,3 +854,67 @@ def test_a_failed_capture_attempt_still_records_its_backoff(tmp_path, monkeypatc
     assert got["next_capture_at"] is not None, \
         "without this the tender is due again immediately and the loop re-forms"
     conn.close()
+
+
+def test_a_reclaimed_document_is_not_treated_as_a_corrupt_one(tmp_path, monkeypatch):
+    """The integrity pass was stripping healthy documents at scale.
+
+    This audit answers "is the file we hold intact". A document reclaimed to
+    R2 is one we deliberately no longer hold: objstore.reclaim removes the
+    local copy only after verifying the bucket has the same bytes, and the web
+    layer serves it from there. Reading that absence as corruption made the
+    pass destructive — it clears sha256, flips the row to lost/pending and
+    deletes doc_text, so the document is stripped of its text and requeued for
+    capture, re-fetched, re-extracted, reclaimed, and stripped again.
+
+    One bounded run of 4,000 on 2026-09-08 returned 4,000 invalid and 4,000
+    requeued, every one a healthy reclaimed document. 7,463 were found in that
+    state and restored.
+
+    A document whose bytes are genuinely gone everywhere is a real problem,
+    but it belongs to archive_health, which can see R2 and Drive — not to this
+    pass, which would "repair" it by deleting the evidence.
+    """
+    import sqlite3
+    from tenders import integrity
+    from tenders.config import Config
+    from tenders.db import init_db
+    from tenders.util import now_iso
+
+    db = tmp_path / "r.db"
+    init_db(db)
+    cfg = Config(raw={"site": {}, "scrape": {}, "forward": {}, "ocr": {}, "web": {},
+                      "paths": {"db": str(db), "docs": str(tmp_path / "docs"),
+                                "html": str(tmp_path / "html"),
+                                "captcha": str(tmp_path / "cap")}})
+    monkeypatch.setattr(integrity, "load_config", lambda *a, **k: cfg)
+
+    conn = sqlite3.connect(db)
+    conn.execute("INSERT INTO tenders (tender_id,title,source,status,"
+                 "first_seen_at,last_updated_at) VALUES ('T','t','scraped',"
+                 "'detailed',?,?)", (now_iso(), now_iso()))
+    # Reclaimed to R2: still held by the archive, just not on this disk.
+    # discarded_at is NULL — this is tiering, not release.
+    conn.execute("INSERT INTO documents (id,tender_id,filename,section,status,"
+                 "source,stored_path,sha256,byte_size,downloaded_at,"
+                 "first_seen_at) VALUES (1,'T','Tendernotice_1.pdf','NIT',"
+                 "'captured','scraped','data/docs/T/n.pdf','abc',10,?,?)",
+                 (now_iso(), now_iso()))
+    conn.execute("INSERT INTO doc_text (document_id,text,method,char_count,"
+                 "extracted_at) VALUES (1,'notice text','pdf_layer',11,?)",
+                 (now_iso(),))
+    conn.commit()
+    conn.close()
+
+    res = integrity.run_verify(db, repair=True, progress=lambda m: None)
+    assert res["invalid"] == 0 and res["requeued"] == 0, \
+        "an absent local file is tiered storage, not corruption"
+    assert res["skipped_remote"] == 1
+
+    conn = sqlite3.connect(db)
+    conn.row_factory = sqlite3.Row
+    doc = conn.execute("SELECT status, sha256 FROM documents WHERE id=1").fetchone()
+    txt = conn.execute("SELECT char_count FROM doc_text WHERE document_id=1").fetchone()
+    assert doc["status"] == "captured" and doc["sha256"] == "abc"
+    assert txt is not None and txt["char_count"] == 11
+    conn.close()

@@ -186,11 +186,34 @@ def run_verify(db_path=None, *, limit: int = DEFAULT_BATCH,
 
     rows = conn.execute(sql, params).fetchall()
     result = {"checked": 0, "valid": 0, "invalid": 0, "requeued": 0,
-              "reasons": {}, "examples": []}
+              "skipped_remote": 0, "reasons": {}, "examples": []}
     try:
         for row in rows:
             ok, reason, _sha, _size = verify_document(row, root, deep=deep)
             result["checked"] += 1
+            if reason == "missing_file":
+                # Not an integrity failure. This audit answers "is the file we
+                # hold intact", and a document reclaimed to R2 is one we
+                # deliberately no longer hold: objstore.reclaim deletes the
+                # local copy only after verifying the bucket has the same
+                # bytes, and the web layer serves it from there.
+                #
+                # Treating absence as corruption made this pass destructive at
+                # scale. It clears sha256, flips the row to lost/pending, and
+                # deletes doc_text — so every reclaimed document was stripped
+                # of its extracted text and requeued for capture, and the next
+                # extraction pass re-fetched and re-extracted it so it could be
+                # reclaimed and stripped again. A treadmill that quietly
+                # consumed much of the extraction backlog. One bounded run of
+                # 4,000 on 2026-09-08 was 4,000 invalid and 4,000 requeued,
+                # every one of them a healthy reclaimed document.
+                #
+                # A document whose bytes are genuinely gone everywhere is a
+                # real problem, but it is archive_health's to report — it can
+                # see R2 and Drive — not this pass's to "repair" by deleting
+                # the evidence.
+                result["skipped_remote"] = result.get("skipped_remote", 0) + 1
+                continue
             if ok:
                 result["valid"] += 1
                 if repair:
