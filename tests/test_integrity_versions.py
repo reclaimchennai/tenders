@@ -182,7 +182,7 @@ def test_integrity_leaves_valid_files_alone(sandbox):
     conn.commit()
     res = run_verify(cfg.db_path, limit=0, max_age_hours=0, progress=lambda _m: None)
     assert res == {"checked": 1, "valid": 1, "invalid": 0, "requeued": 0,
-                   "reasons": {}, "examples": []}
+                   "skipped_remote": 0, "reasons": {}, "examples": []}
     assert conn.execute("SELECT status FROM documents WHERE id=?",
                         (doc_id,)).fetchone()["status"] == "captured"
 
