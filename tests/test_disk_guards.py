@@ -957,3 +957,54 @@ def test_the_drive_archiver_stops_at_the_disk_floor(tmp_path, monkeypatch):
     stats = drive_archive.run(db, dry_run=False, progress=lambda m: None)
     assert stats["archives"] == 0 and not uploaded, \
         "nothing may be staged or shipped below the floor"
+
+
+def test_a_kill_rate_alone_is_not_a_crash_loop(tmp_path, monkeypatch):
+    """The alarm has to distinguish "stuck" from "having a hard time".
+
+    What made 2026-09-08 an outage was the same document being picked after
+    every restart: nothing advanced between kills, and each restart leaked its
+    page renders until the disk was full. By 2026-09-10 the extraction queue
+    had worked down to its tail — the documents left being the ones that had
+    repeatedly deferred, huge scanned drawings — and eight kills in an hour
+    came alongside 4,158 documents successfully extracted in that same hour.
+
+    Paging on the kill rate alone would have raised a CRITICAL on a pipeline
+    that was 86% done and working fine, which is how an alarm stops being
+    believed.
+    """
+    import sqlite3
+    from tenders.db import init_db
+    from tenders.util import now_iso
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "archive_health", "scripts/archive_health.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    db = tmp_path / "h.db"
+    init_db(db)
+    conn = sqlite3.connect(db)
+    conn.row_factory = sqlite3.Row
+    conn.execute("INSERT INTO tenders (tender_id,title,source,status,"
+                 "first_seen_at,last_updated_at) VALUES ('T','t','scraped',"
+                 "'detailed',?,?)", (now_iso(), now_iso()))
+    conn.execute("INSERT INTO documents (id,tender_id,filename,section,status,"
+                 "source,first_seen_at) VALUES (1,'T','a.pdf','N','captured',"
+                 "'scraped',?)", (now_iso(),))
+    conn.commit()
+
+    # Nothing extracted in the last hour: genuinely stuck.
+    assert mod._progress_in_last_hour(conn, "tenders-extract") is False
+
+    conn.execute("INSERT INTO doc_text (document_id,text,method,char_count,"
+                 "extracted_at) VALUES (1,'x','pdf_layer',1,?)", (now_iso(),))
+    conn.commit()
+    assert mod._progress_in_last_hour(conn, "tenders-extract") is True, \
+        "rows landing in doc_text mean the queue tail is heavy, not stuck"
+
+    # A unit with no progress signal must not be assumed stuck — a false
+    # CRITICAL costs more than a missed one for an alarm meant to be believed.
+    assert mod._progress_in_last_hour(conn, "tenders-scraper") is True
+    conn.close()

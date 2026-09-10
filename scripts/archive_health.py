@@ -196,6 +196,26 @@ def _record_progress(cfg, backlog: int, free_bytes: int) -> None:
         conn.close()
 
 
+def _progress_in_last_hour(conn, unit: str) -> bool:
+    """Has this unit actually done any work in the last hour?
+
+    Only extraction has a cheap, unambiguous progress signal — rows landing in
+    doc_text. For anything else, assume it is advancing rather than raise a
+    CRITICAL on a metric we do not have: a false alarm here costs more than a
+    missed one, because the whole point of this check is to be believed.
+    """
+    if unit != "tenders-extract":
+        return True
+    try:
+        n = conn.execute(
+            "SELECT COUNT(*) FROM doc_text"
+            " WHERE datetime(extracted_at) > datetime('now', '-60 minutes')"
+        ).fetchone()[0]
+    except Exception:  # noqa: BLE001 - a monitor must not fail on its own query
+        return True
+    return n > 0
+
+
 def _gb(n: float) -> str:
     return f"{n / 2**30:.1f} GB"
 
@@ -390,15 +410,30 @@ def main() -> int:
                 kills = out.stdout.count("oom-kill")
             except (subprocess.SubprocessError, OSError):
                 continue
-            if kills >= CRASH_LOOP_PER_HOUR:
+            if kills < 3:
+                continue
+            # A kill rate alone does not mean a loop. What made 2026-09-08 an
+            # outage was the same document being picked after every restart,
+            # so nothing advanced between kills and each restart leaked its
+            # renders. By 2026-09-10 the extraction queue had worked down to
+            # its tail, where the documents left are the ones that repeatedly
+            # deferred — huge scanned drawings — and eight kills an hour came
+            # with 4,158 documents successfully extracted in that same hour.
+            # That is a rough patch, not a loop, and paging on it teaches the
+            # reader to ignore the alarm that matters.
+            #
+            # So: the kill rate is the symptom, progress is the discriminator.
+            advancing = _progress_in_last_hour(conn, unit)
+            if kills >= CRASH_LOOP_PER_HOUR and not advancing:
                 critical.append(
-                    f"{unit} was killed {kills} time(s) in the last hour — a "
-                    f"crash loop, not an occasional heavy document. Each "
+                    f"{unit} was killed {kills} time(s) in the last hour and "
+                    f"has advanced nothing in that time — a crash loop. Each "
                     f"restart leaks its working files; this is what filled the "
                     f"disk on 2026-09-08.")
-            elif kills >= 3:
-                warn.append(f"{unit} was killed {kills} time(s) in the last "
-                            f"hour; watch for a poison input.")
+            elif kills >= CRASH_LOOP_PER_HOUR:
+                warn.append(
+                    f"{unit} was killed {kills} time(s) in the last hour but is "
+                    f"still advancing; the queue tail is heavy, not stuck.")
 
         # --- 6. Temp directories from killed runs, which caused the disk event.
         import tempfile
