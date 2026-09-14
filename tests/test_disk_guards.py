@@ -1008,3 +1008,40 @@ def test_a_kill_rate_alone_is_not_a_crash_loop(tmp_path, monkeypatch):
     # CRITICAL costs more than a missed one for an alarm meant to be believed.
     assert mod._progress_in_last_hour(conn, "tenders-scraper") is True
     conn.close()
+
+
+def test_the_retry_pass_is_bounded_so_it_can_finish(monkeypatch):
+    """Four days of retrying 218,000 documents and recording almost none.
+
+    The retry backlog is documents recorded 'missing' from the 2026-09-03
+    races. Queueing all of them put the process past its 3G MemoryMax about
+    70 seconds in, before the loop had committed more than a handful; systemd
+    restarted it, the cycle counter reset to zero, four quick small cycles
+    followed, and the fifth queued all 218,000 again.
+
+    The backlog read 218,799 / 218,781 / 218,793 / 218,790 across successive
+    attempts — motion without progress. The work was never impossible: a
+    20-document sample found all 20 present in both R2 and a Drive tar. The
+    pass simply never got far enough to record anything.
+    """
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "extract_loop", "scripts/extract_loop.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    assert 0 < mod.RETRY_LIMIT <= 20_000, \
+        "a retry pass must be small enough that one slice finishes it"
+
+    # The call site must actually pass the bound: a retry cycle is limited, an
+    # ordinary cycle is not, because its queue is only what the scraper has
+    # just brought in.
+    src = open("scripts/extract_loop.py").read()
+    assert "limit=RETRY_LIMIT if retry else 0" in src, \
+        "the retry bound must reach run_extract, or the pass is unbounded again"
+
+    # And run_extract must honour a limit at all.
+    import inspect
+    from tenders.extract_text import run_extract
+    assert "limit" in inspect.signature(run_extract).parameters

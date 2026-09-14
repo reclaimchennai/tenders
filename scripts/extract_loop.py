@@ -47,6 +47,23 @@ IDLE_SLEEP = 300
 # already-running time on.
 RETRY_EVERY_N_CYCLES = 4
 
+# How many documents one retry pass may take. Bounded because an unbounded one
+# could not finish: the retry backlog is 218,182 documents recorded 'missing'
+# from the 2026-09-03 races, and queueing all of them put the process past its
+# 3G MemoryMax about 70 seconds in — before the extraction loop had committed
+# more than a handful. systemd restarted it, the cycle counter reset to zero,
+# four quick small cycles followed, and the fifth queued all 218,000 again.
+#
+# That ran for four days and moved the backlog by roughly nothing: the count
+# read 218,799 / 218,781 / 218,793 / 218,790 across successive attempts. The
+# work was never impossible — a 20-document sample found all 20 present in both
+# R2 and a Drive tar — it just never got far enough to record anything.
+#
+# 3,000 is what one slice comfortably finishes, so every pass ends by committing
+# its chunk and the next pass starts from a genuinely smaller backlog. About a
+# day to clear at the current cadence, against four days of no progress at all.
+RETRY_LIMIT = 3_000
+
 # Floor on how often the loop may come back round. SLICE_SECONDS is a *ceiling*
 # on a slice, not a floor: run_extract returns as soon as the queue is empty, so
 # with the scraper trickling in 1-3 new documents a slice finished in ~8s and
@@ -138,7 +155,8 @@ def main() -> int:
         retry = (cycle % RETRY_EVERY_N_CYCLES == 0)
         try:
             res = run_extract(max_seconds=SLICE_SECONDS, workers=WORKERS,
-                              retry=retry)
+                              retry=retry,
+                              limit=RETRY_LIMIT if retry else 0)
         except Exception as exc:  # noqa: BLE001 - a bad document must not end the loop
             log.warning("extract slice failed: %s", exc)
             time.sleep(60)
