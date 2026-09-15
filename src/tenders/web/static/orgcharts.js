@@ -175,20 +175,22 @@
   // export has to redraw the legend on the canvas — the on-page legend is HTML
   // beside the SVG, so serialising the SVG alone dropped it from every saved
   // image, leaving four unlabelled colours.
-  function chartShell(id, title, items, svg) {
+  function chartShell(id, title, items, svg, legendBelow) {
     charts[id] = { title: title, items: items };
     var legend = (items || []).map(function (it) {
       return '<span><i class="oc-sw" style="background:' + it.color + '"></i>' +
         esc(it.label) + "</span>";
     }).join("");
-    return (legend ? '<div class="oc-legend">' + legend + "</div>" : "") +
+    var legendHtml = legend ? '<div class="oc-legend">' + legend + "</div>" : "";
+    return (legendBelow ? "" : legendHtml) +
       '<div class="oc-chartwrap"><button type="button" class="oc-shot" data-chart="' +
       esc(id) + '" title="Save this chart as an image">' +
       '<svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">' +
       '<path fill="currentColor" d="M7 3h6l1 2h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H3a1 1 0' +
       ' 0 1-1-1V6a1 1 0 0 1 1-1h3l1-2Zm3 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8Zm0 2a2 2 0 1 1' +
       ' 0 4 2 2 0 0 1 0-4Z"/></svg><span>Save image</span></button>' +
-      '<div class="oc-scroll">' + svg + "</div></div>";
+      '<div class="oc-scroll">' + svg + "</div></div>" +
+      (legendBelow ? legendHtml : "");
   }
 
   function exportChart(btn) {
@@ -459,7 +461,7 @@
       total += r.tenders;
       if (r.bidders <= 2) thin += r.tenders;
     });
-    var s = '<div class="oc-tablewrap"><table class="kv db-table oc-table"><thead><tr><th>Bidders</th>' +
+    var s = '<div class="oc-tablewrap"><table class="db-table oc-table"><thead><tr><th>Bidders</th>' +
       '<th class="num">Tenders</th><th class="num">Share</th></tr></thead><tbody>';
     ["1", "2", "3", "4", "5", "6+"].forEach(function (k) {
       if (!buckets[k]) return;
@@ -487,7 +489,7 @@
     if (!max) return "";
     max = niceMax(max, 4).max;
 
-    var W = 400, H = 260, x0 = 52, yTop = 18, yBase = 196;
+    var W = 400, H = 260, x0 = 52, yTop = 30, yBase = 196;
     var band = (W - x0 - 18) / order.length;
     var s = svgOpen(W, H, "Distribution of bidders per tender");
     s += axisY(x0, W - 10, yTop, yBase, max, 4);
@@ -527,7 +529,11 @@
     pts.forEach(function (p, i) {
       s += '<circle cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) +
         '" r="3.5" fill="' + series(0) + '" stroke="' + T.panel + '" stroke-width="2"/>';
-      s += txt(p[0], p[1] - 11, (Math.round(1000 * vals[i] / total) / 10) + "%",
+      // Clear of both the marker and the spline. The curve overshoots a point
+      // when its neighbours are higher, so 11px above the point was not above
+      // the line: at bidders=3 the label sat on top of it. 20px, and the chart
+      // reserves the headroom for it.
+      s += txt(p[0], p[1] - 20, (Math.round(1000 * vals[i] / total) / 10) + "%",
                T.text, 11, 600, "middle");
       s += txt(p[0], yBase + 19, order[i], T.muted, 12, null, "middle");
     });
@@ -574,8 +580,11 @@
     var leg = rows.map(function (x, i) {
       return swatch(i, x.value + " · " + (Math.round(1000 * x.n / total) / 10) + "%");
     });
+    // Chart above legend for the pies. With the legend on top, a one-line
+    // legend and a three-line legend pushed their donuts to different heights
+    // and the row stopped reading as a set.
     return '<div class="oc-pie"><h3 class="oc-h3">' + esc(title) + "</h3>" +
-      chartShell(id, title, leg, s) + "</div>";
+      chartShell(id, title, leg, s, true) + "</div>";
   }
 
   function drawChars() {
@@ -619,7 +628,7 @@
   }
 
   function bidderTable(rows, firstCol) {
-    var s = '<div class="oc-tablewrap"><table class="kv db-table oc-table"><thead><tr><th>' + firstCol +
+    var s = '<div class="oc-tablewrap"><table class="db-table oc-table"><thead><tr><th>' + firstCol +
       '</th><th class="num">Contested bids</th><th class="num">Ranked first</th>' +
       '<th class="num">Win rate</th><th class="num">Avg field</th></tr></thead><tbody>';
     rows.forEach(function (r) {
@@ -675,7 +684,7 @@
     rows.sort(function (x, y) { return y.shared - x.shared; });
     rows = rows.slice(0, 15);
     if (!rows.length) { host.innerHTML = empty(); return; }
-    var s = '<div class="oc-tablewrap"><table class="kv db-table oc-table"><thead><tr><th>Contractor</th>' +
+    var s = '<div class="oc-tablewrap"><table class="db-table oc-table"><thead><tr><th>Contractor</th>' +
       '<th>Contractor</th><th class="num">Tenders shared</th></tr></thead><tbody>';
     rows.forEach(function (r) {
       s += "<tr><td>" + firmLink(r.a, { org: state.org }) + "</td><td>" +
@@ -700,7 +709,7 @@
     }
     rows.sort(function (a, b) { return a.year < b.year ? -1 : 1; });
     var tn = 0;
-    var s = '<div class="oc-tablewrap"><table class="kv db-table oc-table"><thead><tr><th>Year</th>' +
+    var s = '<div class="oc-tablewrap"><table class="db-table oc-table"><thead><tr><th>Year</th>' +
       '<th class="num">Tenders</th><th class="num">Median saving</th>' +
       '<th class="num">Mean</th></tr></thead><tbody>';
     rows.forEach(function (r) {

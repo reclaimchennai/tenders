@@ -63,10 +63,9 @@ def test_tables_are_never_restyled_to_scroll(css):
 
 
 def test_every_generated_table_sits_inside_a_scroll_wrapper(js):
-    """.db-table carries min-width:440px, so in a grid track it must be able to
-    scroll or it will burst the card."""
-    opened = js.count('<table class="kv db-table oc-table"')
-    wrapped = js.count('oc-tablewrap"><table class="kv db-table oc-table"')
+    """A data table must still be able to scroll rather than burst its card."""
+    opened = js.count('<table class="db-table oc-table"')
+    wrapped = js.count('oc-tablewrap"><table class="db-table oc-table"')
     closed = js.count("</table></div>")
     assert opened > 0
     assert wrapped == opened, f"{opened - wrapped} table(s) rendered without a wrapper"
@@ -117,3 +116,26 @@ def test_static_assets_are_cache_busted():
     assert 'orgcharts.js?v={{ js_v }}' in page
     base = (TEMPLATES / "base.html").read_text()
     assert "style.css?v={{ css_v }}" in base
+
+
+def test_data_tables_do_not_use_the_key_value_table_style(css, js):
+    """.kv sets table-layout:fixed with th{width:240px}.
+
+    Fixed layout cannot grow a column to fit its content, and .db-table .num
+    sets white-space:nowrap, so "4,523" rendered as "4,52" and the Share column
+    collapsed to nothing. The table clipped itself; no wrapper could have saved
+    it. These are data tables, not key-value pairs.
+    """
+    assert "kv db-table" not in js, "generated tables must not carry .kv"
+    flat = css.replace(" ", "").replace("\n", "")
+    assert ".oc-table{table-layout:auto" in flat, \
+        "data tables must size their columns to content"
+
+
+def test_db_gets_dashboard_width():
+    """The 1040px reading measure suits a tender page and cramps a dashboard:
+    two cards side by side each got ~470px for a table wanting 440."""
+    page = (TEMPLATES / "procurement.html").read_text()
+    assert "wrap-wide" in page
+    css_text = (STATIC / "style.css").read_text()
+    assert ".wrap-wide{max-width:" in css_text.replace(" ", "")

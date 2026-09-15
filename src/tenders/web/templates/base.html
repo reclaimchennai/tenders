@@ -67,7 +67,7 @@
     </nav>
   </div>
 </header>
-<main class="wrap">
+<main class="wrap{% block wrapclass %}{% endblock %}">
   {% block content %}{% endblock %}
 </main>
 {# The icons the browser-rendered lists and toasts need, drawn by the same macro

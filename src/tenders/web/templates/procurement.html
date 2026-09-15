@@ -3,6 +3,7 @@
 {% from "_macros.html" import org_chips %}
 {% block title %}Competition &amp; contractors — TN Tenders Mirror{% endblock %}
 {% block description %}How many firms actually bid on Tamil Nadu government tenders, what the accepted bids cost against the department's own estimate, and which contractors keep appearing together. Built from the portal's published bid records.{% endblock %}
+{% block wrapclass %} wrap-wide{% endblock %}
 {% block content %}
 
 <section class="hero">
@@ -84,7 +85,7 @@
   <h2>By department</h2>
   <p class="db-sub">Average number of bidders per tender, for departments with at
     least 50 tenders carrying a bid list.</p>
-  <div class="oc-tablewrap"><table class="kv db-table">
+  <div class="oc-tablewrap"><table class="db-table">
     <thead><tr><th>Organisation</th><th class="num">Tenders</th><th class="num">Avg bidders</th></tr></thead>
     <tbody>
     {% for o in db.orgs %}

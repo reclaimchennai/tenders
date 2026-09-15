@@ -1657,3 +1657,25 @@ html.dv-open{overflow:hidden}
 }
 .oc-split > div{min-width:0}
 .oc-split .oc-svg{min-width:0}
+
+/* Data tables size to their content.
+   These are not key-value tables and must not carry .kv, which sets
+   table-layout:fixed with th{width:240px}. Fixed layout cannot grow a column
+   to fit its content, and .db-table .num sets white-space:nowrap — so "4,523"
+   rendered as "4,52" and the Share column collapsed to nothing. The table did
+   the clipping itself; no wrapper could have saved it. */
+.oc-table{table-layout:auto;width:100%;border-collapse:collapse}
+.oc-table th,.oc-table td{width:auto;white-space:nowrap;padding:9px 14px 9px 0;
+  vertical-align:middle;border-bottom:1px solid var(--line-soft)}
+.oc-table th:last-child,.oc-table td:last-child{padding-right:0}
+.oc-table td:first-child{white-space:normal;min-width:11ch}
+.oc-table tbody tr:last-child td{border-bottom:none}
+
+/* /db is a dashboard, not an article. The 1040px reading measure that suits a
+   tender page leaves its tables and charts cramped — two cards side by side
+   each got ~470px for a table wanting 440. Given the width, the tables need no
+   horizontal scroll at all and the charts get room to breathe. */
+.wrap-wide{max-width:1640px}
+@media (min-width:1200px){
+  .oc-tiles{gap:18px}
+}
