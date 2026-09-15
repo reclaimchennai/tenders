@@ -72,14 +72,31 @@ MAX_TEXT_CHARS = 8_000_000
 # Tearing the pool down periodically is what recycles workers; the obvious
 # alternative, ProcessPoolExecutor(max_tasks_per_child=...), silently switches
 # the start method to "spawn" and deadlocked this pass with no output at all.
-SLICE_SIZE = 100
+#
+# Lowered from 100 on 2026-09-15. The OCR path leaks steadily inside the
+# workers — measured at roughly 40 MB/s across three of them, linear and
+# unbounded, 0.03 GB to 3.86 GB in ninety seconds on a batch of scanned stage
+# summaries. Recycling is the only thing that gives that memory back, so what
+# matters is how long a pool generation lives, not how large the cap is: at
+# 100 documents a generation outlived every ceiling it was given, taking out a
+# 3G cap and then a 5G one in about three minutes each.
+#
+# 25 keeps a generation to roughly fifteen seconds of OCR, so peak sits near
+# 3.6 GB against the 5G cap. The cost is four times as many pool creations —
+# about 0.3s each, a rounding error against a 900s slice.
+SLICE_SIZE = 25
 
 # Address-space ceiling per worker. A single 17 MB scanned PDF drives pdfplumber
 # past 2 GB, and several workers doing that at once would take the whole box
 # down — including the live scraper, whose captures are unrepeatable. Exceeding
 # the cap raises MemoryError inside one worker, which is recorded as an ordinary
 # per-document 'error'.
-WORKER_ADDRESS_SPACE_BYTES = 2_500_000_000
+# Must also satisfy workers * this + parent <= the unit's MemoryMax, or the
+# per-worker guard cannot fire before the cgroup kills everything: at 3 workers
+# and 2.5 GB apiece that is 7.5 GB against a 5 GB cap, so the limit protecting
+# against one runaway document could never be reached. 1.4 GB still clears the
+# 2 GB one 17 MB scanned PDF drives pdfplumber to.
+WORKER_ADDRESS_SPACE_BYTES = 1_400_000_000
 
 # Methods that represent "we could not get text this time" and are therefore
 # safe to re-attempt when the caller asks for a retry pass.
