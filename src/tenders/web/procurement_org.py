@@ -278,6 +278,100 @@ def pairs_by_year(conn, limit: int = 20) -> list[dict]:
     return out
 
 
+def spread_by(conn, orgs: list[str]) -> list[dict]:
+    """How many firms bid, per department per year.
+
+    The page-level version of this counted every tender in the archive and did
+    not move when the reader changed department, which made the controls look
+    broken. Every table on /db now answers the same two questions the controls
+    ask.
+    """
+    if not orgs:
+        return []
+    ph = ",".join("?" * len(orgs))
+    rows = conn.execute(
+        f"SELECT {_org_expr('t.organisation_chain')} org,"
+        "        substr(t.published_date,1,4) y, bc.n nb, COUNT(*) cnt"
+        "   FROM tenders t"
+        "   JOIN (SELECT tender_id, COUNT(*) n FROM tender_bids"
+        "          GROUP BY tender_id) bc ON bc.tender_id = t.tender_id"
+        "  WHERE t.published_date IS NOT NULL"
+        "    AND substr(t.published_date,1,4) >= ?"
+        f"   AND {_org_expr('t.organisation_chain')} IN ({ph})"
+        "  GROUP BY org, y, nb", (FIRST_YEAR, *orgs)).fetchall()
+    return [{"org": r["org"], "year": r["y"], "bidders": r["nb"],
+             "tenders": r["cnt"]} for r in rows]
+
+
+def savings_by(conn, orgs: list[str]) -> list[dict]:
+    """Estimate against accepted bid, per department per year.
+
+    Median, not mean: a handful of rows carry unit errors (an estimate in
+    rupees against an award in lakhs) that drag an average a long way. Ratios
+    outside -100%..+99% are dropped as parse noise, the same bounds the
+    page-level table uses.
+    """
+    if not orgs:
+        return []
+    ph = ",".join("?" * len(orgs))
+    rows = conn.execute(
+        f"SELECT {_org_expr('t.organisation_chain')} org,"
+        "        substr(t.published_date,1,4) y,"
+        "        (t.tender_value_num - t.award_value_num)*1.0/t.tender_value_num r"
+        "   FROM tenders t"
+        "  WHERE t.award_value_num > 0 AND t.tender_value_num > 0"
+        "    AND t.published_date IS NOT NULL"
+        "    AND substr(t.published_date,1,4) >= ?"
+        f"   AND {_org_expr('t.organisation_chain')} IN ({ph})",
+        (FIRST_YEAR, *orgs)).fetchall()
+    buckets: dict[tuple[str, str], list[float]] = {}
+    for r in rows:
+        v = r["r"]
+        if v is None or v < -1.0 or v > 0.99:
+            continue
+        buckets.setdefault((r["org"], r["y"]), []).append(v)
+    out = []
+    for (org, y), vals in buckets.items():
+        vals.sort()
+        n = len(vals)
+        med = vals[n // 2] if n % 2 else (vals[n // 2 - 1] + vals[n // 2]) / 2
+        out.append({"org": org, "year": y, "n": n,
+                    "median": round(100 * med, 1),
+                    "mean": round(100 * sum(vals) / n, 1)})
+    return out
+
+
+def pairs_by_org(conn, orgs: list[str], limit: int = 12) -> list[dict]:
+    """Co-appearing firms, per department per year."""
+    if not orgs:
+        return []
+    ph = ",".join("?" * len(orgs))
+    rows = conn.execute(
+        f"SELECT {_org_expr('t.organisation_chain')} org,"
+        "        substr(t.published_date,1,4) y, a.bidder x, b.bidder z,"
+        "        COUNT(*) shared"
+        "   FROM tender_bids a"
+        "   JOIN tender_bids b ON b.tender_id = a.tender_id AND b.bidder > a.bidder"
+        "   JOIN tenders t ON t.tender_id = a.tender_id"
+        "  WHERE a.bidder IS NOT NULL AND b.bidder IS NOT NULL"
+        "    AND a.bidder <> '' AND b.bidder <> ''"
+        "    AND t.published_date IS NOT NULL"
+        "    AND substr(t.published_date,1,4) >= ?"
+        f"   AND {_org_expr('t.organisation_chain')} IN ({ph})"
+        "  GROUP BY org, y, x, z HAVING shared >= 5"
+        "  ORDER BY org, y, shared DESC", (FIRST_YEAR, *orgs)).fetchall()
+    kept: dict[tuple[str, str], int] = {}
+    out = []
+    for r in rows:
+        key = (r["org"], r["y"])
+        if kept.get(key, 0) >= limit:
+            continue
+        kept[key] = kept.get(key, 0) + 1
+        out.append({"org": r["org"], "year": r["y"], "a": r["x"], "b": r["z"],
+                    "shared": r["shared"]})
+    return out
+
+
 def build(conn) -> dict:
     """Everything the organisation half of /db needs, in one pass."""
     orgs = top_orgs(conn)
@@ -291,4 +385,7 @@ def build(conn) -> dict:
         "characteristics": characteristics(conn),
         "win_rates": win_rates_by_year(conn),
         "pairs": pairs_by_year(conn),
+        "spread": spread_by(conn, orgs),
+        "savings": savings_by(conn, orgs),
+        "org_pairs": pairs_by_org(conn, orgs),
     }

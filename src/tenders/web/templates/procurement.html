@@ -37,25 +37,8 @@
 
 <section class="db-block oc-tile">
   <h2>How many firms actually bid</h2>
-  <p class="db-sub">One row per tender that has a recorded bid list.</p>
-  <table class="kv db-table">
-    <thead><tr><th>Bidders</th><th class="num">Tenders</th><th class="num">Share</th><th>&nbsp;</th></tr></thead>
-    <tbody>
-    {% for b in db.spread.buckets %}
-      <tr>
-        <td><b>{{ b.label }}</b></td>
-        <td class="num">{{ "{:,}".format(b.n) }}</td>
-        <td class="num">{{ "%.1f"|format(b.pct) }}%</td>
-        <td class="barcell"><span class="bar" style="width:{{ '%.1f'|format(b.pct) }}%"></span></td>
-      </tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  <p class="db-note">{{ "{:,}".format(db.spread.thin) }} tenders
-    ({{ "%.1f"|format(db.spread.thin_pct) }}%) drew <b>two bidders or fewer</b>.
-    That is the shape the reporting describes as “setting” — but a thin field is
-    also what small or specialised works normally attract, so it is a number to
-    start from, not a conclusion.</p>
+  <p class="db-sub">Bidders per tender for the selected department and year, from the portal's published bid list.</p>
+  <div id="oc-spread"></div>
 </section>
 
 {# ---------------------------------------------------------------- #}
@@ -67,55 +50,15 @@
 
 <section class="db-block oc-tile">
   <h2>Firms that keep appearing together</h2>
-  <p class="db-sub">Pairs of contractors that bid on the same tender most often.
-    This counts co-appearance and nothing more.</p>
-  <table class="kv db-table">
-    <thead><tr><th>Contractor</th><th>Contractor</th><th class="num">Shared tenders</th></tr></thead>
-    <tbody>
-    {% for p in db.pairs %}
-      <tr>
-        <td>{{ p.a }}</td>
-        <td>{{ p.b }}</td>
-        <td class="num"><b>{{ "{:,}".format(p.shared) }}</b></td>
-      </tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  {% if not db.pairs %}<p class="db-note">No pair meets the reporting threshold.</p>{% endif %}
+  <p class="db-sub">Co-appearance is not collusion. Two firms in the same trade and district will meet often for ordinary reasons. This is a place to start looking, not a finding.</p>
+  <div id="oc-pairs"></div>
 </section>
 
 {# ---------------------------------------------------------------- #}
 <section class="db-block oc-tile">
-  <h2>Firms that keep appearing together, by year</h2>
-  <p class="db-sub">Co-appearance is not collusion. Two firms in the same trade
-    and district will meet often for entirely ordinary reasons. This is a place
-    to start looking, not a finding.</p>
-  <div id="oc-pairs"></div>
-</section>
-<section class="db-block oc-tile">
   <h2>Win rate — how often a bidder is ranked first</h2>
-  <p class="db-sub">Firms with at least 25 ranked bids <b>in tenders that had
-    more than one bidder</b>. Sole-bidder tenders are excluded entirely: the only
-    bidder is ranked first automatically, so counting those would put a firm that
-    has never faced a competitor at the top of a table about winning. Lease and
-    auction lots (ranked H1, where the <i>highest</i> bid wins) are also excluded.</p>
-  <table class="kv db-table">
-    <thead><tr><th>Contractor</th><th class="num">Contested bids</th><th class="num">Ranked first</th><th class="num">Avg field</th><th class="num">Win rate</th></tr></thead>
-    <tbody>
-    {% for w in db.wins %}
-      <tr>
-        <td>{{ w.bidder }}</td>
-        <td class="num">{{ "{:,}".format(w.bids) }}</td>
-        <td class="num">{{ "{:,}".format(w.wins) }}</td>
-        <td class="num">{{ "%.1f"|format(w.avg_field) }}</td>
-        <td class="num"><b>{{ "%.0f"|format(w.pct) }}%</b></td>
-      </tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  <p class="db-note">“Avg field” is how many firms bid on those tenders, on
-    average. A high win rate against an average field of 2.0 is a different
-    claim from the same rate against a field of 8.</p>
+  <p class="db-sub">Firms with at least 25 bids in tenders that had more than one bidder. Sole-bidder tenders are excluded entirely: the only bidder is ranked first automatically.</p>
+  <div id="oc-wins"></div>
 </section>
 
 {# ---------------------------------------------------------------- #}
@@ -138,14 +81,6 @@
 </section>
 
 <section class="db-block oc-tile">
-  <h2>Win rate by year</h2>
-  <p class="db-sub">The same contested-only measure as above, split by year so
-    a firm's trend is visible. A firm appears only where it entered at least 25
-    contested tenders in that year.</p>
-  <div id="oc-wins"></div>
-</section>
-
-<section class="db-block oc-tile">
   <h2>By department</h2>
   <p class="db-sub">Average number of bidders per tender, for departments with at
     least 50 tenders carrying a bid list.</p>
@@ -165,41 +100,14 @@
 
 <section class="db-block oc-tile oc-wide">
   <h2>Estimate versus accepted bid</h2>
-  {% if db.savings.median is not none %}
-  <p class="db-headline">Median saving <b>{{ "%.1f"|format(db.savings.median) }}%</b>
-    <span class="muted">across {{ "{:,}".format(db.savings.n) }} tenders where the
-    portal published both figures</span></p>
-  {% endif %}
-  <p class="db-sub">Median, not average, and deliberately so: {{ db.savings.dropped }}
-    record{{ '' if db.savings.dropped == 1 else 's' }} carried an award-to-estimate
-    ratio so extreme (one estimate of ₹1,513 against a ₹14.1 lakh award) that they
-    are source-data unit errors rather than procurement outcomes. Including them
-    drags the average to <b>−13.5%</b> and would have this page report that costs
-    routinely exceed estimates. They are excluded and counted here instead.</p>
-
-  <table class="kv db-table">
-    <thead><tr><th>Year published</th><th class="num">Median saving</th><th class="num">Tenders</th></tr></thead>
-    <tbody>
-    {% for y in db.savings.years %}
-      <tr{{ ' class=db-thin'|safe if y.thin }}>
-        <td>{{ y.year }}</td>
-        <td class="num">{% if y.thin %}<span class="muted">{{ "%.1f"|format(y.median) }}%</span>{% else %}<b>{{ "%.1f"|format(y.median) }}%</b>{% endif %}</td>
-        <td class="num">{{ "{:,}".format(y.n) }}{% if y.thin %} <span class="db-flag">too few to read</span>{% endif %}</td>
-      </tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  <p class="db-note">{{ icon('alert') }} <b>Do not read a trend down this column.</b>
-    This archive holds only what was still reachable when it started, so the early
-    years are a handful of survivors, not a sample of what was tendered then. Rows
-    marked <i>too few to read</i> have fewer than 30 comparable tenders — a
-    “savings rose from 2021 to 2026” line drawn through them would be fiction.</p>
+  <p class="db-sub">How far the accepted bid fell below the department's own estimate.</p>
+  <div id="oc-savings"></div>
 </section>
 
 {# ---------------------------------------------------------------- #}
 </div>
 
 <script type="application/json" id="orgdb-data">{{ orgdb|tojson }}</script>
-<script src="/static/orgcharts.js" defer></script>
+<script src="/static/orgcharts.js?v={{ js_v }}" defer></script>
 
 {% endblock %}

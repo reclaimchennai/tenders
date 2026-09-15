@@ -1572,8 +1572,9 @@ html.dv-open{overflow:hidden}
 .oc-legend span{display:inline-flex;align-items:center;gap:6px}
 .oc-sw{width:11px;height:11px;border-radius:2px;flex:none}
 .oc-table td,.oc-table th{vertical-align:middle}
-.oc-bar{width:34%;min-width:90px}
-.oc-bar i{display:block;height:9px;border-radius:2px;min-width:2px}
+/* .oc-bar is gone: a bar whose only job is to restate the number next to it
+   adds width and no information, and on a two-column grid it was what pushed
+   the tables past their track. Numbers only. */
 .oc-pct{color:var(--muted);font-size:12.5px}
 .oc-chars{display:grid;gap:8px 26px;
   grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
@@ -1586,7 +1587,15 @@ html.dv-open{overflow:hidden}
    packs the cards two-up with charts spanning both, so a wide chart keeps its
    axis readable while the short tables sit beside each other. */
 .oc-tiles{display:grid;gap:14px;grid-template-columns:1fr;margin-top:18px}
-.oc-tile{margin:0;height:100%}
+/* min-width:0 is load-bearing. A grid item defaults to min-width:auto, which
+   refuses to shrink below its content — and .db-table carries min-width:440px.
+   Without this the tables burst their track and draw on top of the neighbouring
+   card, which is exactly what the first tiled build did. */
+.oc-tile{margin:0;min-width:0;overflow:hidden}
+.oc-tile table{min-width:0}
+.oc-tile .db-table{display:block;overflow-x:auto;max-width:100%}
+.oc-tile .db-table thead,.oc-tile .db-table tbody{display:table;width:100%;
+  table-layout:auto}
 @media (min-width:900px){
   .oc-tiles{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
   .oc-wide{grid-column:1 / -1}
@@ -1595,3 +1604,38 @@ html.dv-open{overflow:hidden}
   .oc-tiles{grid-template-columns:repeat(3,minmax(0,1fr))}
   .oc-wide{grid-column:1 / -1}
 }
+
+/* Chart export button, pies, and the fade between filter states. */
+.oc-chartwrap{position:relative}
+.oc-shot{position:absolute;top:0;right:0;z-index:2;display:inline-flex;
+  align-items:center;gap:6px;font:inherit;font-size:12px;line-height:1;
+  padding:6px 10px;border-radius:var(--radius-sm);cursor:pointer;
+  border:1px solid var(--line);background:var(--panel);color:var(--muted);
+  transition:color .15s,border-color .15s,background .15s}
+.oc-shot:hover{color:var(--accent);border-color:var(--accent)}
+.oc-shot:focus-visible{outline:none;border-color:var(--accent);
+  box-shadow:0 0 0 3px var(--accent-soft)}
+.oc-shot-failed{color:var(--lost);border-color:var(--lost)}
+@media (max-width:560px){.oc-shot span{display:none}.oc-shot{padding:7px}}
+
+.oc-pie{margin:0 0 6px}
+.oc-pie .oc-svg{min-width:0;max-width:340px;margin-inline:auto}
+.oc-chars{display:grid;gap:18px 26px;
+  grid-template-columns:repeat(auto-fit,minmax(260px,1fr))}
+
+/* Filter changes redraw every card at once; a short cross-fade makes that read
+   as one view changing rather than the page flickering. Honours reduced-motion. */
+.oc-fading{opacity:.15;transform:translateY(3px)}
+#oc-units,#oc-spread,#oc-chars,#oc-pairs,#oc-wins,#oc-profile,#oc-bidders,
+#oc-savings{transition:opacity .22s ease,transform .22s ease}
+@media (prefers-reduced-motion:reduce){
+  .oc-fading{opacity:1;transform:none}
+  #oc-units,#oc-spread,#oc-chars,#oc-pairs,#oc-wins,#oc-profile,#oc-bidders,
+  #oc-savings{transition:none}
+}
+
+.oc-link{color:var(--accent);text-decoration:none;
+  border-bottom:1px solid transparent}
+.oc-link:hover{border-bottom-color:var(--accent)}
+.oc-num{font-variant-numeric:tabular-nums}
+.oc-zero{color:var(--faint)}

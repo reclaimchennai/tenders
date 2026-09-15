@@ -1,15 +1,19 @@
-/* Organisation / bidder / tender-shape charts for /db.
+/* Department / bidder / tender-shape analysis for /db.
  *
- * All the data is embedded in the page as JSON (see procurement_org.build) and
- * every control filters it in the browser. The queries behind it take ~46s
- * against 725k tenders and 1.24M bid rows, so a round trip per click is not an
- * option; a 400 KB payload once per cache period is.
+ * Every section on this page is rendered here from one JSON payload and
+ * filtered by the department and year controls at the top. That is the point:
+ * an earlier build left half the page server-rendered and global, so changing
+ * a control moved some tables and not others, which reads as a broken page
+ * rather than a deliberate scope.
  *
- * Series colours step in lightness as well as hue, and every series is also
- * named in a legend and — where it fits — labelled directly on the mark, so
- * identity never rests on colour alone. That is the accessibility floor for
- * colour-vision deficiency, and it matters more than usual here because the
- * palette could not be machine-checked when this was written.
+ * The payload is ~590 KB and the queries behind it take about a minute against
+ * 725k tenders and 1.24M bid rows, so it is built once per cache period and
+ * filtered in the browser. A round trip per click is not affordable.
+ *
+ * Colours resolve to literal hex at render time rather than staying as CSS
+ * variables, because an SVG serialised for the download button carries no
+ * stylesheet with it — var(--text) in an exported PNG renders as black on
+ * black. Re-rendering on theme change keeps the live page correct.
  */
 (function () {
   "use strict";
@@ -19,35 +23,53 @@
   var DATA;
   try { DATA = JSON.parse(el.textContent); } catch (e) { return; }
 
-  var DARK = matchMedia("(prefers-color-scheme: dark)");
-  function series(i) {
-    var light = ["#1d4ed8", "#0d9488", "#b45309", "#7e22ce", "#be123c", "#475569"];
-    var dark  = ["#60a5fa", "#2dd4bf", "#fbbf24", "#c084fc", "#fb7185", "#94a3b8"];
-    var isDark = document.documentElement.dataset.theme === "dark" ||
-      (document.documentElement.dataset.theme !== "light" && DARK.matches);
-    return (isDark ? dark : light)[i % 6];
-  }
+  var SOURCE = "Source: tenders.reclaimchennai.city, mirror of tntenders.gov.in";
+  var CREDIT = "Reclaim Chennai";
 
-  // Corporation of Chennai by default: it is the department this archive was
-  // built to watch, and it lands the reader on a chart that means something
-  // rather than on whichever department happens to publish the most.
-  function defaultOrg() {
-    var want = "Corporation of Chennai";
-    for (var i = 0; i < DATA.orgs.length; i++) {
-      if (DATA.orgs[i] === want) return DATA.orgs[i];
-    }
-    return DATA.orgs[0] || "";
+  /* ---------- theme ---------- */
+
+  function isDark() {
+    var t = document.documentElement.dataset.theme;
+    if (t === "dark") return true;
+    if (t === "light") return false;
+    return matchMedia("(prefers-color-scheme: dark)").matches;
   }
-  var state = { year: "all", org: defaultOrg() };
+  var T = {};
+  function readTheme() {
+    var dark = isDark();
+    T = {
+      text: dark ? "#e8eaed" : "#16202e",
+      muted: dark ? "#9aa3b4" : "#566174",
+      faint: dark ? "#6b7382" : "#8590a1",
+      lineSoft: dark ? "#21262f" : "#e6eaf0",
+      panel: dark ? "#151821" : "#ffffff",
+      // Series step in lightness as well as hue, and every series is also named
+      // in a legend, so identity never rests on colour alone.
+      series: dark
+        ? ["#60a5fa", "#2dd4bf", "#fbbf24", "#c084fc", "#fb7185", "#94a3b8"]
+        : ["#1d4ed8", "#0d9488", "#b45309", "#7e22ce", "#be123c", "#475569"]
+    };
+  }
+  function series(i) { return T.series[i % T.series.length]; }
+
+  /* ---------- helpers ---------- */
+
+  var state = {
+    year: "all",
+    org: (function () {
+      for (var i = 0; i < DATA.orgs.length; i++) {
+        if (DATA.orgs[i] === "Corporation of Chennai") return DATA.orgs[i];
+      }
+      return DATA.orgs[0] || "";
+    })()
+  };
 
   function fmt(n) { return (n || 0).toLocaleString("en-IN"); }
   function esc(s) {
-    return String(s === null || s === undefined ? "" : s)
-      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+    return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
-  // Kept in step with procurement.ORG_FULL_NAMES. Bare initialisms like "MAWS"
-  // are the portal's own labels and mean nothing outside Tamil Nadu.
+
   var ORG_FULL = {
     "MAWS": "Municipal Administration and Water Supply (MAWS)",
     "TNEB Limited": "Tamil Nadu Electricity Board (TNEB) Limited",
@@ -59,26 +81,23 @@
     "Directorate of Town Panchayats": "Directorate of Town Panchayats (DTP)",
     "Directorate Of Municipal Administration":
       "Directorate of Municipal Administration (DMA)",
-    "Directorate of Technical Education":
-      "Directorate of Technical Education (DoTE)",
+    "Directorate of Technical Education": "Directorate of Technical Education (DoTE)",
     "Tamilnadu Newsprint and Papers Limited":
       "Tamil Nadu Newsprint and Papers Limited (TNPL)",
-    "Department of Sugar": "Department of Sugar",
     "Highways": "Highways Department"
   };
   function orgName(s) { return ORG_FULL[s] || s; }
-  /* ---------- firm names, for display only ----------
-   *
-   * The portal's bidder field is free text and arrives in every shape:
-   * "KSKENGINEERS", "solanki electricals", "ASIAN TRADING COMPANY,",
-   * "N.shajahan engineering works", "P.RADHA KRISHNAN(INDIVIDUAL)".
-   *
-   * Cleaned for reading ONLY. The stored value is never touched, and every
-   * rendered name carries the raw string in its title and links to a search
-   * for that exact raw string, so the row a reader sees can always be traced
-   * back to what the portal actually published. Two firms that differ only by
-   * punctuation stay two firms here, because merging them would be a claim
-   * about identity this cleanup has no business making.
+  function unitName(s) {
+    return String(s || "").replace(/\s*,\s*CoC\s*$/i, "").replace(/\s+/g, " ").trim();
+  }
+
+  /* ---------- firm names: display only ----------
+   * The portal's bidder field is free text: "KSKENGINEERS", "solanki
+   * electricals", "ASIAN TRADING COMPANY,", "P.RADHA KRISHNAN(INDIVIDUAL)".
+   * Cleaned for reading; the stored value is never touched and every name links
+   * with the RAW string, so a row always traces back to what the portal
+   * published. Firms differing only by punctuation stay distinct — merging them
+   * would be a claim about identity this has no business making.
    */
   var FIRM_WORDS = ["ENGINEERS", "ENGINEERING", "ENTERPRISES", "ENTERPRISE",
     "CONSTRUCTIONS", "CONSTRUCTION", "CONTRACTORS", "CONTRACTOR", "ASSOCIATES",
@@ -87,9 +106,6 @@
     "PRODUCTS", "SUPPLIERS", "STORES", "WORKS", "INFRA", "AGENCY"];
 
   function splitGlued(word) {
-    // Only splits where a known business word is glued to the end, which is
-    // the shape that actually occurs ("KSKENGINEERS"). No general word
-    // segmentation — guessing at "srivinayaga" would invent a reading.
     var up = word.toUpperCase();
     for (var i = 0; i < FIRM_WORDS.length; i++) {
       var w = FIRM_WORDS[i];
@@ -99,229 +115,352 @@
     }
     return [word];
   }
-
   function capWord(w) {
     if (!w) return w;
     var bare = w.replace(/[^A-Za-z]/g, "");
-    // Keep initialisms as they are: short, or no vowel (KSK, RVS, SRM).
     if (bare.length <= 3 && bare === bare.toUpperCase()) return w.toUpperCase();
     if (bare.length <= 5 && bare === bare.toUpperCase() && !/[AEIOU]/.test(bare)) {
       return w.toUpperCase();
     }
-    // Capitalise the first *letter*, not the first character: "(INDIVIDUAL)"
-    // must become "(Individual)", not "(individual)".
-    var lower = w.toLowerCase();
-    return lower.replace(/[a-z]/, function (ch) { return ch.toUpperCase(); });
+    return w.toLowerCase().replace(/[a-z]/, function (c) { return c.toUpperCase(); });
   }
-
   function firmName(raw) {
     var t = String(raw || "").trim();
     if (!t) return "";
-    t = t.replace(/[,;.\s]+$/, "");              // trailing punctuation
-    t = t.replace(/\s+/g, " ");
-    t = t.replace(/\(\s*/g, " (").replace(/\s*\)/g, ")");   // space before "("
-    t = t.replace(/\.(?=[A-Za-z])/g, ". ");      // "N.shajahan" -> "N. shajahan"
+    t = t.replace(/[,;.\s]+$/, "").replace(/\s+/g, " ");
+    t = t.replace(/\(\s*/g, " (").replace(/\s*\)/g, ")");
+    t = t.replace(/\.(?=[A-Za-z])/g, ". ");
     var parts = [];
     t.split(" ").forEach(function (w) {
-      splitGlued(w).forEach(function (piece) { if (piece) parts.push(piece); });
+      splitGlued(w).forEach(function (p) { if (p) parts.push(p); });
     });
     return parts.map(capWord).join(" ").replace(/\( /g, "(").trim();
   }
 
-  function firmCell(raw) {
-    // The link is the relational thread back to the unmodified record.
-    return '<a class="oc-firm" href="/browse?q=' + encodeURIComponent(raw) +
+  /* ---------- links into the tender browser ---------- */
+
+  function browseUrl(params) {
+    var q = [];
+    Object.keys(params).forEach(function (k) {
+      if (params[k]) q.push(encodeURIComponent(k) + "=" + encodeURIComponent(params[k]));
+    });
+    return "/browse?" + q.join("&");
+  }
+  function yearParams() {
+    if (state.year === "all") return {};
+    return { date_from: state.year + "-01-01", date_to: state.year + "-12-31" };
+  }
+  function merge(a, b) {
+    var o = {}, k;
+    for (k in a) if (Object.prototype.hasOwnProperty.call(a, k)) o[k] = a[k];
+    for (k in b) if (Object.prototype.hasOwnProperty.call(b, k)) o[k] = b[k];
+    return o;
+  }
+  function firmLink(raw, extra) {
+    var p = merge(merge({ bidder: raw }, yearParams()), extra || {});
+    return '<a class="oc-link" href="' + esc(browseUrl(p)) +
       '" title="As published: ' + esc(raw) + '">' + esc(firmName(raw)) + "</a>";
   }
-
-  function pretty(s) {
-    // Office names carry trailing ",CoC"-style tags and stray commas.
-    return String(s || "").replace(/\s*,\s*CoC\s*$/i, "").replace(/\s+/g, " ").trim();
+  function numLink(n, params, title) {
+    if (!n) return '<span class="oc-zero">0</span>';
+    return '<a class="oc-link oc-num" href="' + esc(browseUrl(params)) + '" title="' +
+      esc(title || "Open in the tender browser") + '">' + fmt(n) + "</a>";
   }
 
-  /* ---------- generic svg helpers ---------- */
+  /* ---------- svg + image export ---------- */
 
-  function svgEl(w, h, label) {
-    return '<svg viewBox="0 0 ' + w + ' ' + h + '" role="img" aria-label="' +
-      esc(label) + '" class="oc-svg">';
+  var charts = {};
+
+  function chartShell(id, title, legend, svg) {
+    charts[id] = { title: title };
+    return '<div class="oc-legend">' + legend + "</div>" +
+      '<div class="oc-chartwrap"><button type="button" class="oc-shot" data-chart="' +
+      esc(id) + '" title="Save this chart as an image">' +
+      '<svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">' +
+      '<path fill="currentColor" d="M7 3h6l1 2h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H3a1 1 0' +
+      ' 0 1-1-1V6a1 1 0 0 1 1-1h3l1-2Zm3 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8Zm0 2a2 2 0 1 1' +
+      ' 0 4 2 2 0 0 1 0-4Z"/></svg><span>Save image</span></button>' +
+      '<div class="oc-scroll">' + svg + "</div></div>";
+  }
+
+  function exportChart(btn) {
+    var id = btn.getAttribute("data-chart");
+    var meta = charts[id];
+    var svgNode = btn.parentNode.querySelector("svg.oc-svg");
+    if (!meta || !svgNode) return;
+
+    var vb = svgNode.viewBox.baseVal;
+    var SW = vb.width, SH = vb.height, SCALE = 2;
+    var padX = 28, headH = 96, footH = 64;
+    var W = SW + padX * 2, H = headH + SH + footH;
+
+    var canvas = document.createElement("canvas");
+    canvas.width = W * SCALE; canvas.height = H * SCALE;
+    var ctx = canvas.getContext("2d");
+    ctx.scale(SCALE, SCALE);
+    ctx.fillStyle = T.panel;
+    ctx.fillRect(0, 0, W, H);
+
+    var sub = orgName(state.org) + "  ·  " +
+      (state.year === "all" ? "all years, 2019 onward" : state.year);
+    ctx.fillStyle = T.text;
+    ctx.font = "600 22px system-ui, -apple-system, sans-serif";
+    ctx.fillText(meta.title, padX, 42);
+    ctx.fillStyle = T.muted;
+    ctx.font = "14px system-ui, -apple-system, sans-serif";
+    ctx.fillText(sub, padX, 66);
+
+    var svgText = new XMLSerializer().serializeToString(svgNode);
+    var img = new Image();
+    img.onload = function () {
+      ctx.drawImage(img, padX, headH, SW, SH);
+      ctx.strokeStyle = T.lineSoft;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(padX, H - footH + 16);
+      ctx.lineTo(W - padX, H - footH + 16);
+      ctx.stroke();
+      ctx.fillStyle = T.faint;
+      ctx.font = "12px system-ui, -apple-system, sans-serif";
+      ctx.fillText(SOURCE, padX, H - footH + 36);
+      ctx.fillText(CREDIT + "  ·  " + new Date().toISOString().slice(0, 10),
+                   padX, H - footH + 54);
+      var name = (meta.title + "-" + orgName(state.org) + "-" + state.year)
+        .toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") + ".png";
+      if (canvas.toBlob) {
+        canvas.toBlob(function (blob) {
+          if (blob) save(URL.createObjectURL(blob), name, true);
+        }, "image/png");
+      } else {
+        save(canvas.toDataURL("image/png"), name, false);
+      }
+    };
+    img.onerror = function () {
+      btn.classList.add("oc-shot-failed");
+      btn.querySelector("span").textContent = "Could not save";
+    };
+    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svgText);
+  }
+
+  function save(url, name, revoke) {
+    var a = document.createElement("a");
+    if ("download" in a) {
+      a.href = url; a.download = name; a.rel = "noopener";
+      document.body.appendChild(a); a.click(); a.remove();
+    } else {
+      // Older iOS Safari ignores the download attribute. Opening the image lets
+      // the reader long-press and save it, which is how a picture gets kept on
+      // a phone anyway.
+      window.open(url, "_blank", "noopener");
+    }
+    if (revoke) setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
+  }
+
+  function svgOpen(w, h, label) {
+    return '<svg viewBox="0 0 ' + w + " " + h + '" role="img" class="oc-svg" ' +
+      'xmlns="http://www.w3.org/2000/svg" aria-label="' + esc(label) + '">' +
+      '<rect width="' + w + '" height="' + h + '" fill="' + T.panel + '"/>';
+  }
+  function txt(x, y, s, fill, size, weight, anchor) {
+    return '<text x="' + x + '" y="' + y + '" fill="' + fill + '" font-size="' + size +
+      '" font-family="system-ui, -apple-system, sans-serif"' +
+      (weight ? ' font-weight="' + weight + '"' : "") +
+      (anchor ? ' text-anchor="' + anchor + '"' : "") + ">" + esc(s) + "</text>";
   }
   function axisY(x0, x1, yTop, yBase, max, ticks) {
-    var out = "", i, v, y;
-    for (i = 0; i <= ticks; i++) {
-      v = max * i / ticks;
-      y = yBase - (yBase - yTop) * (i / ticks);
+    var out = "";
+    for (var i = 0; i <= ticks; i++) {
+      var v = Math.round(max * i / ticks);
+      var y = yBase - (yBase - yTop) * (i / ticks);
       out += '<line x1="' + x0 + '" y1="' + y + '" x2="' + x1 + '" y2="' + y +
-        '" class="oc-grid"/>';
-      out += '<text x="' + (x0 - 8) + '" y="' + (y + 4) +
-        '" text-anchor="end" class="oc-tick">' + fmt(Math.round(v)) + "</text>";
+        '" stroke="' + T.lineSoft + '" stroke-width="1"/>' +
+        txt(x0 - 8, y + 4, fmt(v), T.faint, 11, null, "end");
     }
     return out;
   }
+  function swatch(i, label) {
+    return '<span><i class="oc-sw" style="background:' + series(i) + '"></i>' +
+      esc(label) + "</span>";
+  }
+  function empty() {
+    return '<p class="db-sub">Nothing recorded for this department and year.</p>';
+  }
+  function forOrgYear(list) {
+    return list.filter(function (r) {
+      return r.org === state.org && (state.year === "all" || r.year === state.year);
+    });
+  }
 
-  /* ---------- 1. department volume, stacked by office ---------- */
+  /* ---------- 1. tenders by office ---------- */
 
   function drawUnits() {
     var host = document.getElementById("oc-units");
-    var years = DATA.years.slice().sort();
-    var rows = DATA.units.filter(function (u) { return u.org === state.org; });
-    if (!rows.length) { host.innerHTML = '<p class="db-sub">No office breakdown recorded.</p>'; return; }
+    if (!host) return;
+    var years = state.year === "all" ? DATA.years.slice().sort() : [state.year];
+    var rows = DATA.units.filter(function (u) {
+      return u.org === state.org && years.indexOf(u.year) >= 0;
+    });
+    if (!rows.length) { host.innerHTML = empty(); return; }
 
-    // Rank offices by total across all years so colours stay put as the reader
-    // moves between years — colour follows the office, never its rank in the
-    // year being viewed.
     var totals = {};
-    rows.forEach(function (r) { totals[r.unit] = (totals[r.unit] || 0) + r.n; });
+    DATA.units.forEach(function (r) {
+      if (r.org === state.org) totals[r.unit] = (totals[r.unit] || 0) + r.n;
+    });
     var units = Object.keys(totals).sort(function (a, b) { return totals[b] - totals[a]; });
-    var named = units.slice(0, 5);
-    var useOther = units.length > 5;
-    var idx = {}; named.forEach(function (u, i) { idx[u] = i; });
+    var named = units.slice(0, 5), useOther = units.length > 5;
+    var idx = {};
+    named.forEach(function (u, i) { idx[u] = i; });
 
     var byYear = {};
     years.forEach(function (y) { byYear[y] = {}; });
     rows.forEach(function (r) {
-      if (!byYear[r.year]) return;
       var k = idx[r.unit] === undefined ? "__other" : r.unit;
       byYear[r.year][k] = (byYear[r.year][k] || 0) + r.n;
     });
-
     var max = 0;
     years.forEach(function (y) {
       var t = 0;
       Object.keys(byYear[y]).forEach(function (k) { t += byYear[y][k]; });
       if (t > max) max = t;
     });
-    if (!max) { host.innerHTML = '<p class="db-sub">No office breakdown recorded.</p>'; return; }
+    if (!max) { host.innerHTML = empty(); return; }
 
-    var W = 720, H = 300, x0 = 60, yTop = 20, yBase = 240;
-    var band = (W - x0 - 16) / years.length, bw = Math.min(54, band * 0.6);
-    var s = svgEl(W, H, "Tenders published per year by " + orgName(state.org) +
-      ", stacked by office");
+    var W = 720, H = 300, x0 = 62, yTop = 24, yBase = 240;
+    var band = (W - x0 - 16) / years.length, bw = Math.min(56, band * 0.55);
+    var s = svgOpen(W, H, "Tenders published per year by office");
     s += axisY(x0, W - 8, yTop, yBase, max, 4);
-
+    var keys = named.concat(useOther ? ["__other"] : []);
     years.forEach(function (y, i) {
       var cx = x0 + band * i + band / 2, acc = 0, total = 0;
-      var keys = named.concat(useOther ? ["__other"] : []);
       keys.forEach(function (k, ki) {
         var v = byYear[y][k] || 0;
         if (!v) return;
-        var h = (yBase - yTop) * v / max;
-        var yy = yBase - acc - h;
+        var h = (yBase - yTop) * v / max, yy = yBase - acc - h;
         acc += h; total += v;
-        // 2px gap between stacked segments so adjacent fills stay separable.
         s += '<rect x="' + (cx - bw / 2) + '" y="' + yy + '" width="' + bw +
-          '" height="' + Math.max(1, h - 2) + '" fill="' + series(ki) +
-          '"><title>' + esc(pretty(k === "__other" ? "Other offices" : k)) +
-          " — " + fmt(v) + " tenders in " + y + "</title></rect>";
+          '" height="' + Math.max(1, h - 2) + '" fill="' + series(ki) + '"><title>' +
+          esc(unitName(k === "__other" ? "Other offices" : k)) + ": " + fmt(v) +
+          " in " + y + "</title></rect>";
       });
-      s += '<text x="' + cx + '" y="' + (yBase - acc - 8) +
-        '" text-anchor="middle" class="oc-val">' + fmt(total) + "</text>";
-      s += '<text x="' + cx + '" y="' + (yBase + 20) +
-        '" text-anchor="middle" class="oc-tick">' + y + "</text>";
+      s += txt(cx, yBase - acc - 8, fmt(total), T.text, 11, 600, "middle");
+      s += txt(cx, yBase + 20, y, T.muted, 12, null, "middle");
     });
     s += "</svg>";
-
-    var leg = '<div class="oc-legend">';
-    named.forEach(function (u, i) {
-      leg += '<span><i class="oc-sw" style="background:' + series(i) + '"></i>' +
-        esc(pretty(u)) + "</span>";
-    });
-    if (useOther) {
-      leg += '<span><i class="oc-sw" style="background:' + series(5) +
-        '"></i>Other offices</span>';
-    }
-    leg += "</div>";
-    host.innerHTML = leg + '<div class="oc-scroll">' + s + "</div>";
+    var leg = named.map(function (u, i) { return swatch(i, unitName(u)); }).join("");
+    if (useOther) leg += swatch(5, "Other offices");
+    host.innerHTML = chartShell("units", "Tenders published each year, by office", leg, s);
   }
 
-  /* ---------- 2. published vs bid-covered vs awarded ---------- */
+  /* ---------- 2. published / bid-covered / award recovered ---------- */
 
   function drawProfile() {
     var host = document.getElementById("oc-profile");
-    var years = DATA.years.slice().sort();
-    var rows = DATA.profile.filter(function (p) { return p.org === state.org; });
-    var by = {}; rows.forEach(function (r) { by[r.year] = r; });
+    if (!host) return;
+    var years = state.year === "all" ? DATA.years.slice().sort() : [state.year];
+    var by = {};
+    DATA.profile.forEach(function (p) { if (p.org === state.org) by[p.year] = p; });
     var max = 0;
-    rows.forEach(function (r) { if (r.published > max) max = r.published; });
-    if (!max) { host.innerHTML = ""; return; }
+    years.forEach(function (y) {
+      if (by[y] && by[y].published > max) max = by[y].published;
+    });
+    if (!max) { host.innerHTML = empty(); return; }
 
-    var W = 720, H = 300, x0 = 60, yTop = 20, yBase = 240;
-    var band = (W - x0 - 16) / years.length, bw = Math.min(18, band * 0.22);
-    var s = svgEl(W, H, "Tenders published, covered by bid records, and with a " +
-      "recovered award document, per year, for " + orgName(state.org));
+    var W = 720, H = 300, x0 = 62, yTop = 24, yBase = 240;
+    var band = (W - x0 - 16) / years.length, bw = Math.min(20, band * 0.2);
+    var s = svgOpen(W, H, "Published, bid-covered and award-recovered per year");
     s += axisY(x0, W - 8, yTop, yBase, max, 4);
-
+    var fields = [["published", "Published"], ["with_bids", "Has bid records"],
+                  ["awarded", "Award document recovered"]];
     years.forEach(function (y, i) {
-      var r = by[y] || { published: 0, with_bids: 0, awarded: 0 };
-      var cx = x0 + band * i + band / 2;
-      [["published", 0], ["with_bids", 1], ["awarded", 2]].forEach(function (pair, k) {
-        var v = r[pair[0]] || 0;
-        var h = (yBase - yTop) * v / max;
-        var x = cx - bw * 1.6 + k * (bw + 3);
-        s += '<rect x="' + x + '" y="' + (yBase - h) + '" width="' + bw +
-          '" height="' + Math.max(1, h) + '" rx="2" fill="' + series(pair[1]) +
-          '"><title>' + pair[0].replace("_", " ") + ": " + fmt(v) +
-          " in " + y + "</title></rect>";
+      var r = by[y] || {}, cx = x0 + band * i + band / 2;
+      fields.forEach(function (f, k) {
+        var v = r[f[0]] || 0, h = (yBase - yTop) * v / max;
+        s += '<rect x="' + (cx - bw * 1.6 + k * (bw + 3)) + '" y="' + (yBase - h) +
+          '" width="' + bw + '" height="' + Math.max(1, h) + '" rx="2" fill="' +
+          series(k) + '"><title>' + f[1] + ": " + fmt(v) + " in " + y +
+          "</title></rect>";
       });
-      s += '<text x="' + cx + '" y="' + (yBase + 20) +
-        '" text-anchor="middle" class="oc-tick">' + y + "</text>";
+      s += txt(cx, yBase + 20, y, T.muted, 12, null, "middle");
     });
     s += "</svg>";
-    host.innerHTML =
-      '<div class="oc-legend">' +
-      '<span><i class="oc-sw" style="background:' + series(0) + '"></i>Published</span>' +
-      '<span><i class="oc-sw" style="background:' + series(1) + '"></i>Has bid records</span>' +
-      '<span><i class="oc-sw" style="background:' + series(2) + '"></i>Award document recovered</span>' +
-      "</div><div class=\"oc-scroll\">" + s + "</div>";
+    host.innerHTML = chartShell(
+      "profile", "Published, bid-covered and award recovered",
+      fields.map(function (f, i) { return swatch(i, f[1]); }).join(""), s);
   }
 
-  /* ---------- 3. who bids into this department ---------- */
+  /* ---------- 3. how many firms actually bid ---------- */
 
-  function drawBidders() {
-    var host = document.getElementById("oc-bidders");
-    var rows = DATA.bidders.filter(function (b) {
-      return b.org === state.org && (state.year === "all" || b.year === state.year);
-    });
-    if (state.year === "all") {
-      var agg = {};
-      rows.forEach(function (r) {
-        var a = agg[r.bidder] || (agg[r.bidder] = { bidder: r.bidder, bids: 0, wins: 0, fs: 0, fn: 0 });
-        a.bids += r.bids; a.wins += r.wins; a.fs += r.avg_field * r.bids; a.fn += r.bids;
-      });
-      rows = Object.keys(agg).map(function (k) {
-        var a = agg[k];
-        return { bidder: a.bidder, bids: a.bids, wins: a.wins,
-                 win_pct: Math.round(1000 * a.wins / a.bids) / 10,
-                 avg_field: Math.round(10 * a.fs / a.fn) / 10 };
-      });
-    }
-    rows.sort(function (a, b) { return b.bids - a.bids; });
-    rows = rows.slice(0, 15);
-    if (!rows.length) { host.innerHTML = '<p class="db-sub">No contested bids recorded for this selection.</p>'; return; }
-
-    var max = rows[0].bids;
-    var s = '<table class="kv db-table oc-table"><thead><tr>' +
-      "<th>Bidder</th><th>Contested bids</th><th class=\"num\">Bids</th>" +
-      "<th class=\"num\">Wins</th><th class=\"num\">Win rate</th>" +
-      "<th class=\"num\">Avg field</th></tr></thead><tbody>";
+  function drawSpread() {
+    var host = document.getElementById("oc-spread");
+    if (!host) return;
+    var rows = forOrgYear(DATA.spread);
+    if (!rows.length) { host.innerHTML = empty(); return; }
+    var buckets = {}, total = 0, thin = 0;
     rows.forEach(function (r) {
-      var w = Math.round(100 * r.bids / max);
-      s += "<tr><td>" + firmCell(r.bidder) + "</td>" +
-        '<td class="oc-bar"><i style="width:' + w + "%;background:" + series(0) +
-        '"></i></td>' +
-        '<td class="num">' + fmt(r.bids) + "</td>" +
-        '<td class="num">' + fmt(r.wins) + "</td>" +
-        '<td class="num"><b>' + r.win_pct + "%</b></td>" +
-        '<td class="num">' + r.avg_field + "</td></tr>";
+      var k = r.bidders >= 6 ? "6+" : String(r.bidders);
+      buckets[k] = (buckets[k] || 0) + r.tenders;
+      total += r.tenders;
+      if (r.bidders <= 2) thin += r.tenders;
     });
-    s += "</tbody></table>";
-    host.innerHTML = s;
+    var s = '<table class="kv db-table oc-table"><thead><tr><th>Bidders</th>' +
+      '<th class="num">Tenders</th><th class="num">Share</th></tr></thead><tbody>';
+    ["1", "2", "3", "4", "5", "6+"].forEach(function (k) {
+      if (!buckets[k]) return;
+      s += "<tr><td>" + k + "</td><td class=\"num\">" + fmt(buckets[k]) + "</td>" +
+        '<td class="num">' + (Math.round(1000 * buckets[k] / total) / 10) +
+        "%</td></tr>";
+    });
+    host.innerHTML = s + "</tbody></table><p class=\"db-note\">" + fmt(thin) +
+      " tenders (" + (Math.round(1000 * thin / total) / 10) +
+      "%) drew <b>two bidders or fewer</b>.</p>";
   }
 
-  /* ---------- 4. what kinds of tender ---------- */
+  /* ---------- 4. what kinds of tender: pies ---------- */
+
+  function pie(id, title, rows) {
+    var total = 0;
+    rows.forEach(function (x) { total += x.n; });
+    if (!total) return "";
+    var W = 330, H = 240, cx = 165, cy = 112, r = 84;
+    var s = svgOpen(W, H, title);
+    var ang = -Math.PI / 2;
+    rows.forEach(function (x, i) {
+      var frac = x.n / total, a2 = ang + frac * Math.PI * 2;
+      if (frac > 0.999) {
+        s += '<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="' +
+          series(i) + '"><title>' + esc(x.value) + ": " + fmt(x.n) +
+          " (100%)</title></circle>";
+      } else {
+        var big = frac > 0.5 ? 1 : 0;
+        var x1 = (cx + r * Math.cos(ang)).toFixed(1);
+        var y1 = (cy + r * Math.sin(ang)).toFixed(1);
+        var x2 = (cx + r * Math.cos(a2)).toFixed(1);
+        var y2 = (cy + r * Math.sin(a2)).toFixed(1);
+        s += '<path d="M' + cx + " " + cy + " L" + x1 + " " + y1 + " A" + r + " " + r +
+          " 0 " + big + " 1 " + x2 + " " + y2 + ' Z" fill="' + series(i) +
+          '" stroke="' + T.panel + '" stroke-width="2"><title>' + esc(x.value) + ": " +
+          fmt(x.n) + " (" + (Math.round(1000 * frac) / 10) + "%)</title></path>";
+      }
+      ang = a2;
+    });
+    // Donut hole carries the total, so the chart answers "how many" as well as
+    // "what share" without a second look.
+    s += '<circle cx="' + cx + '" cy="' + cy + '" r="' + (r * 0.52) + '" fill="' +
+      T.panel + '"/>';
+    s += txt(cx, cy - 1, fmt(total), T.text, 17, 600, "middle");
+    s += txt(cx, cy + 16, "tenders", T.faint, 11, null, "middle");
+    s += "</svg>";
+    var leg = rows.map(function (x, i) {
+      return swatch(i, x.value + " · " + (Math.round(1000 * x.n / total) / 10) + "%");
+    }).join("");
+    return '<div class="oc-pie"><h3 class="oc-h3">' + esc(title) + "</h3>" +
+      chartShell(id, title, leg, s) + "</div>";
+  }
 
   function drawChars() {
     var host = document.getElementById("oc-chars");
-    var blocks = [["category", "Category"], ["type", "Tender type"],
+    if (!host) return;
+    var blocks = [["category", "Tender category"], ["type", "Tender type"],
                   ["product", "Work / product category"]];
     var out = "";
     blocks.forEach(function (blk) {
@@ -330,65 +469,77 @@
       });
       var agg = {};
       rows.forEach(function (r) { agg[r.value] = (agg[r.value] || 0) + r.n; });
-      var keys = Object.keys(agg).sort(function (a, b) { return agg[b] - agg[a]; }).slice(0, 8);
-      if (!keys.length) return;
-      var max = agg[keys[0]], total = 0;
-      Object.keys(agg).forEach(function (k) { total += agg[k]; });
-      out += '<div class="oc-chars-block"><h3>' + blk[1] + "</h3><table class=\"kv db-table oc-table\"><tbody>";
-      keys.forEach(function (k, i) {
-        out += "<tr><td>" + esc(k) + "</td>" +
-          '<td class="oc-bar"><i style="width:' + Math.round(100 * agg[k] / max) +
-          "%;background:" + series(i % 6) + '"></i></td>' +
-          '<td class="num">' + fmt(agg[k]) + "</td>" +
-          '<td class="num oc-pct">' + (Math.round(1000 * agg[k] / total) / 10) + "%</td></tr>";
-      });
-      out += "</tbody></table></div>";
+      var keys = Object.keys(agg).sort(function (a, b) { return agg[b] - agg[a]; });
+      // Six slices at most. Past that a pie stops being readable and the tail is
+      // better named than drawn.
+      var top = keys.slice(0, 5).map(function (k) { return { value: k, n: agg[k] }; });
+      var rest = keys.slice(5).reduce(function (a, k) { return a + agg[k]; }, 0);
+      if (rest) top.push({ value: "Other", n: rest });
+      out += pie("pie-" + blk[0], blk[1], top);
     });
-    host.innerHTML = out;
+    host.innerHTML = out || empty();
   }
 
-  /* ---------- 5. win rates & repeat pairs, year-aware ---------- */
+  /* ---------- 5/6. who bids, and win rate ---------- */
 
-  function drawWins() {
-    var host = document.getElementById("oc-wins");
-    var rows = DATA.win_rates.filter(function (r) {
-      return state.year === "all" || r.year === state.year;
+  function aggregateBidders(rows) {
+    var agg = {};
+    rows.forEach(function (r) {
+      var a = agg[r.bidder] ||
+        (agg[r.bidder] = { bidder: r.bidder, bids: 0, wins: 0, fs: 0 });
+      a.bids += r.bids; a.wins += r.wins; a.fs += r.avg_field * r.bids;
     });
-    if (state.year === "all") {
-      var agg = {};
-      rows.forEach(function (r) {
-        var a = agg[r.bidder] || (agg[r.bidder] = { bidder: r.bidder, bids: 0, wins: 0, fs: 0 });
-        a.bids += r.bids; a.wins += r.wins; a.fs += r.avg_field * r.bids;
-      });
-      rows = Object.keys(agg).map(function (k) {
-        var a = agg[k];
-        return { bidder: a.bidder, bids: a.bids, wins: a.wins,
-                 win_pct: Math.round(1000 * a.wins / a.bids) / 10,
-                 avg_field: Math.round(10 * a.fs / a.bids) / 10 };
-      });
-    }
-    rows.sort(function (a, b) { return b.win_pct - a.win_pct; });
-    rows = rows.slice(0, 15);
-    var s = '<table class="kv db-table oc-table"><thead><tr><th>Bidder</th>' +
-      '<th class="num">Contested bids</th><th class="num">Firsts</th>' +
+    return Object.keys(agg).map(function (k) {
+      var a = agg[k];
+      return { bidder: a.bidder, bids: a.bids, wins: a.wins,
+               win_pct: Math.round(1000 * a.wins / a.bids) / 10,
+               avg_field: Math.round(10 * a.fs / a.bids) / 10 };
+    });
+  }
+
+  function bidderTable(rows, firstCol) {
+    var s = '<table class="kv db-table oc-table"><thead><tr><th>' + firstCol +
+      '</th><th class="num">Contested bids</th><th class="num">Ranked first</th>' +
       '<th class="num">Win rate</th><th class="num">Avg field</th></tr></thead><tbody>';
     rows.forEach(function (r) {
-      s += "<tr><td>" + firmCell(r.bidder) + "</td>" +
-        '<td class="num">' + fmt(r.bids) + "</td>" +
+      var p = merge({ bidder: r.bidder, org: state.org }, yearParams());
+      s += "<tr><td>" + firmLink(r.bidder, { org: state.org }) + "</td>" +
+        '<td class="num">' + numLink(r.bids, p,
+          "Open the tenders this firm bid on in this department") + "</td>" +
         '<td class="num">' + fmt(r.wins) + "</td>" +
         '<td class="num"><b>' + r.win_pct + "%</b></td>" +
         '<td class="num">' + r.avg_field + "</td></tr>";
     });
-    s += "</tbody></table>";
-    host.innerHTML = rows.length ? s :
-      '<p class="db-sub">No firm entered 25 contested tenders in this year.</p>';
+    return s + "</tbody></table>";
   }
+
+  function drawBidders() {
+    var host = document.getElementById("oc-bidders");
+    if (!host) return;
+    var rows = aggregateBidders(forOrgYear(DATA.bidders));
+    rows.sort(function (a, b) { return b.bids - a.bids; });
+    rows = rows.slice(0, 15);
+    host.innerHTML = rows.length ? bidderTable(rows, "Bidder") : empty();
+  }
+
+  function drawWins() {
+    var host = document.getElementById("oc-wins");
+    if (!host) return;
+    var rows = aggregateBidders(forOrgYear(DATA.bidders))
+      .filter(function (r) { return r.bids >= 25; });
+    rows.sort(function (a, b) { return b.win_pct - a.win_pct; });
+    rows = rows.slice(0, 15);
+    host.innerHTML = rows.length ? bidderTable(rows, "Contractor") :
+      '<p class="db-sub">No firm entered 25 or more contested tenders in this ' +
+      "department and year.</p>";
+  }
+
+  /* ---------- 7. firms that keep appearing together ---------- */
 
   function drawPairs() {
     var host = document.getElementById("oc-pairs");
-    var rows = DATA.pairs.filter(function (r) {
-      return state.year === "all" || r.year === state.year;
-    });
+    if (!host) return;
+    var rows = forOrgYear(DATA.org_pairs);
     if (state.year === "all") {
       var agg = {};
       rows.forEach(function (r) {
@@ -402,49 +553,105 @@
     }
     rows.sort(function (x, y) { return y.shared - x.shared; });
     rows = rows.slice(0, 15);
-    var s = '<table class="kv db-table oc-table"><thead><tr><th>Firm</th>' +
-      "<th>Firm</th><th class=\"num\">Tenders shared</th></tr></thead><tbody>";
+    if (!rows.length) { host.innerHTML = empty(); return; }
+    var s = '<table class="kv db-table oc-table"><thead><tr><th>Contractor</th>' +
+      '<th>Contractor</th><th class="num">Tenders shared</th></tr></thead><tbody>';
     rows.forEach(function (r) {
-      s += "<tr><td>" + firmCell(r.a) + "</td><td>" + firmCell(r.b) + "</td>" +
-        '<td class="num"><b>' + fmt(r.shared) + "</b></td></tr>";
+      s += "<tr><td>" + firmLink(r.a, { org: state.org }) + "</td><td>" +
+        firmLink(r.b, { org: state.org }) + "</td>" +
+        '<td class="num">' + numLink(r.shared,
+          merge({ bidder: r.a, org: state.org }, yearParams()),
+          "Open this firm's tenders in this department") + "</td></tr>";
     });
-    s += "</tbody></table>";
-    host.innerHTML = rows.length ? s :
-      '<p class="db-sub">No pair shared 10 or more tenders in this year.</p>';
+    host.innerHTML = s + "</tbody></table>";
   }
 
-  /* ---------- controls ---------- */
+  /* ---------- 8. estimate vs accepted bid ---------- */
 
-  function render() {
-    drawUnits(); drawProfile(); drawBidders(); drawChars(); drawWins(); drawPairs();
+  function drawSavings() {
+    var host = document.getElementById("oc-savings");
+    if (!host) return;
+    var rows = forOrgYear(DATA.savings);
+    if (!rows.length) {
+      host.innerHTML = '<p class="db-sub">No tender in this selection has both a ' +
+        "published estimate and a recorded award value.</p>";
+      return;
+    }
+    rows.sort(function (a, b) { return a.year < b.year ? -1 : 1; });
+    var tn = 0;
+    var s = '<table class="kv db-table oc-table"><thead><tr><th>Year</th>' +
+      '<th class="num">Tenders</th><th class="num">Median saving</th>' +
+      '<th class="num">Mean</th></tr></thead><tbody>';
+    rows.forEach(function (r) {
+      tn += r.n;
+      s += "<tr><td>" + r.year + "</td><td class=\"num\">" + fmt(r.n) + "</td>" +
+        '<td class="num"><b>' + r.median + "%</b></td>" +
+        '<td class="num">' + r.mean + "%</td></tr>";
+    });
+    host.innerHTML = s + "</tbody></table><p class=\"db-note\">Median, not mean: a " +
+      "few rows carry unit errors that drag an average. Ratios outside " +
+      "−100%…+99% are dropped as parse noise. " + fmt(tn) +
+      " tenders here have both an estimate and an award value.</p>";
+  }
+
+  /* ---------- render ---------- */
+
+  var FRAMES = ["oc-units", "oc-spread", "oc-chars", "oc-pairs", "oc-wins",
+                "oc-profile", "oc-bidders", "oc-savings"];
+
+  function render(animate) {
+    readTheme();
+    charts = {};
+    var nodes = FRAMES.map(function (id) { return document.getElementById(id); });
+    if (animate) {
+      nodes.forEach(function (n) { if (n) n.classList.add("oc-fading"); });
+    }
+    drawUnits(); drawProfile(); drawSpread(); drawChars();
+    drawBidders(); drawWins(); drawPairs(); drawSavings();
     ["oc-org-title", "oc-org-title2"].forEach(function (id) {
       var t = document.getElementById(id);
       if (t) t.textContent = orgName(state.org);
     });
     var y = document.getElementById("oc-year-title");
     if (y) y.textContent = state.year === "all" ? "all years" : state.year;
+    requestAnimationFrame(function () {
+      nodes.forEach(function (n) { if (n) n.classList.remove("oc-fading"); });
+    });
   }
 
-  function buildControls() {
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest ? e.target.closest(".oc-shot") : null;
+    if (b) { e.preventDefault(); exportChart(b); }
+  });
+
+  function controls() {
     var ys = document.getElementById("oc-year");
     var os = document.getElementById("oc-org");
     if (ys) {
-      var opts = '<option value="all">All years</option>';
-      DATA.years.forEach(function (y) { opts += '<option value="' + y + '">' + y + "</option>"; });
-      ys.innerHTML = opts;
+      ys.innerHTML = '<option value="all">All years</option>' +
+        DATA.years.map(function (y) {
+          return '<option value="' + y + '">' + y + "</option>";
+        }).join("");
       ys.value = state.year;
-      ys.addEventListener("change", function () { state.year = ys.value; render(); });
+      ys.addEventListener("change", function () {
+        state.year = ys.value; render(true);
+      });
     }
     if (os) {
       os.innerHTML = DATA.orgs.map(function (o) {
         return '<option value="' + esc(o) + '">' + esc(orgName(o)) + "</option>";
       }).join("");
       os.value = state.org;
-      os.addEventListener("change", function () { state.org = os.value; render(); });
+      os.addEventListener("change", function () {
+        state.org = os.value; render(true);
+      });
     }
   }
 
-  buildControls();
-  render();
-  if (DARK.addEventListener) DARK.addEventListener("change", render);
+  controls();
+  render(false);
+  var mq = matchMedia("(prefers-color-scheme: dark)");
+  if (mq.addEventListener) {
+    mq.addEventListener("change", function () { render(false); });
+  }
 })();

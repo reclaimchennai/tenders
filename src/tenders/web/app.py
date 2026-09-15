@@ -103,8 +103,15 @@ templates = Jinja2Templates(directory=HERE / "templates")
 # Cache-bust CSS by its mtime so style changes always reach the browser.
 try:
     templates.env.globals["css_v"] = int((HERE / "static" / "style.css").stat().st_mtime)
+    # Same treatment for the scripts. orgcharts.js shipped without one and
+    # browsers held the previous build indefinitely — the page looked unchanged
+    # after a deploy, which reads as "the fix did not work" rather than "you are
+    # running last week's file".
+    templates.env.globals["js_v"] = max(
+        int(f.stat().st_mtime) for f in (HERE / "static").glob("*.js"))
 except OSError:
     templates.env.globals["css_v"] = 1
+    templates.env.globals["js_v"] = 1
 templates.env.filters["inr"] = _format_inr_short
 templates.env.filters["filesize"] = _format_filesize
 templates.env.filters["inr_exact"] = _inr_exact
@@ -254,6 +261,7 @@ def browse(request: Request, q: str = "", scope: str = "all",
            tender_type: list[str] = Query(default=[]),
            product_category: list[str] = Query(default=[]),
            tender_id: str = "", ref_number: str = "", pincode: str = "",
+           bidder: str = "",
            value_min: str = "", value_max: str = "",
            form_of_contract: list[str] = Query(default=[]),
            payment_mode: list[str] = Query(default=[]),
@@ -287,7 +295,7 @@ def browse(request: Request, q: str = "", scope: str = "all",
                 product_category=picked(product_category),
                 tender_id=ident[1] if ident and ident[0] == "tender_id" else tender_id,
                 ref_number=ident[1] if ident and ident[0] == "ref_number" else ref_number,
-                pincode=pincode, value_min=value_min,
+                pincode=pincode, bidder=bidder, value_min=value_min,
                 value_max=value_max, form_of_contract=picked(form_of_contract),
                 payment_mode=picked(payment_mode),
                 status=[v for v in picked(status) if v in STATUS_FILTERS])
