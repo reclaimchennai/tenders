@@ -35,7 +35,11 @@ _WIN_RANKS = ("L1", "1")
 # than missing records.
 FIRST_YEAR = "2019"
 
-TOP_ORGS = 10
+# 14 rather than 10: the Directorate of Municipal Administration sits 11th by
+# volume and is the parent of Tambaram City Municipal Corporation, which is
+# the kind of body these complaints are actually about. A top-ten cut made
+# it unselectable.
+TOP_ORGS = 14
 TOP_UNITS = 8
 TOP_BIDDERS = 20
 TOP_PRODUCTS = 10
@@ -372,9 +376,166 @@ def pairs_by_org(conn, orgs: list[str], limit: int = 12) -> list[dict]:
     return out
 
 
+# Where a tender stopped, derived from the Tender Summary Reports page the
+# stage sweep already collects (707,103 tenders carry one, 97.5%). The portal's
+# own status listing records this too, but the enumerator keeps only the
+# cancellation and discards the rest, so the summary is the better source.
+#
+# Ordered as the process runs. A complaint about a body "hiding bidder
+# information" is in practice a claim about this distribution: tenders piling
+# up at "to be opened" and never reaching AOC.
+STAGE_ORDER = ["To be opened", "Bid opening", "Technical evaluation",
+               "Financial evaluation", "AOC", "Cancelled", "No stage record"]
+
+_STAGE_SQL = """CASE
+  WHEN t.cancelled_at IS NOT NULL THEN 'Cancelled'
+  WHEN json_extract(t.stage_summary_json,'$.stages.aoc') IS NOT NULL THEN 'AOC'
+  WHEN json_extract(t.stage_summary_json,'$.stages.finance_evaluation') IS NOT NULL
+       THEN 'Financial evaluation'
+  WHEN json_extract(t.stage_summary_json,'$.stages.technical_evaluation') IS NOT NULL
+       THEN 'Technical evaluation'
+  WHEN json_extract(t.stage_summary_json,'$.stages.bid_opening') IS NOT NULL
+       THEN 'Bid opening'
+  WHEN t.stage_summary_json IS NOT NULL THEN 'To be opened'
+  ELSE 'No stage record' END"""
+
+
+def stage_flow(matrix: list[dict], orgs: list[str]) -> list[dict]:
+    """How far tenders got, by department, office and year.
+
+    Carries the office as well as the department because that is the level a
+    complaint names — "Tambaram City Municipal Corporation", not its parent
+    directorate — and the office is where a stall would actually sit.
+
+    Read with the year in mind. A recent window naturally shows most tenders at
+    early stages simply because reaching AOC takes months, so "almost none have
+    reached AOC" is only evidence of a stall when older years of the same body
+    reached it and a recent one has not.
+    """
+    # Aggregated to department x year x stage. Carrying the office as well
+    # pushed the page payload to 1.7 MB, almost all of it the same long
+    # department and office names repeated across 7,233 rows; the comparison
+    # section already answers office-level questions through body_stats.
+    keep = set(orgs)
+    acc: dict = {}
+    for r in matrix:
+        if r["org"] not in keep:
+            continue
+        k = (r["org"], r["year"], r["stage"])
+        acc[k] = acc.get(k, 0) + r["n"]
+    return [{"org": k[0], "year": k[1], "stage": k[2], "n": v}
+            for k, v in acc.items()]
+
+
+# A "body" is a chain prefix, so it can be a whole department ("Corporation of
+# Chennai") or one local body inside one ("MAWS||Avadi Municipality"). The
+# comparison works on these because the thing a complaint names is usually a
+# city corporation, and most of them are offices under MAWS or the Directorate
+# of Municipal Administration rather than departments in their own right.
+#
+# Two traps, both present in the data, both avoided by matching the full prefix
+# rather than the name:
+#
+#   * Avadi is "MAWS||Avadi Municipality". It became a corporation in 2019 but
+#     the portal still files it as a municipality, so searching for
+#     "Corporation" misses it entirely.
+#   * "Madurai Corporation" and "Coimbatore Corporation" also appear under
+#     Tamilnadu State Transport Corporation. Those are bus divisions, not the
+#     city corporations, and folding them together would merge two unrelated
+#     bodies.
+MIN_BODY_TENDERS = 400
+
+
+def bodies(conn, limit: int = 40) -> list[dict]:
+    """Departments plus the local bodies inside them, as selectable entities."""
+    out = []
+    for org in top_orgs(conn, TOP_ORGS):
+        out.append({"key": org, "label": org, "kind": "department"})
+
+    unit = ("CASE WHEN instr(substr(organisation_chain,"
+            "                     instr(organisation_chain,'||')+2),'||')>0"
+            " THEN substr(substr(organisation_chain,"
+            "                    instr(organisation_chain,'||')+2),1,"
+            "             instr(substr(organisation_chain,"
+            "                    instr(organisation_chain,'||')+2),'||')-1)"
+            " ELSE substr(organisation_chain,"
+            "             instr(organisation_chain,'||')+2) END")
+    rows = conn.execute(
+        f"SELECT {_org_expr()} org, {unit} unit, COUNT(*) n FROM tenders"
+        "  WHERE organisation_chain LIKE '%||%'"
+        "    AND published_date IS NOT NULL AND substr(published_date,1,4) >= ?"
+        f"  AND ({unit} LIKE '%Municipal Corporation%'"
+        f"       OR {unit} LIKE '%City Municipal%'"
+        f"       OR {unit} LIKE '%Municipality%')"
+        "  GROUP BY org, unit HAVING n >= ?"
+        "  ORDER BY n DESC LIMIT ?",
+        (FIRST_YEAR, MIN_BODY_TENDERS, limit)).fetchall()
+    for r in rows:
+        key = f"{r['org']}||{r['unit']}"
+        out.append({"key": key, "label": (r["unit"] or "").strip(),
+                    "kind": "local body", "parent": r["org"], "n": r["n"]})
+    return out
+
+
+def stage_matrix(conn) -> list[dict]:
+    """One pass over the archive: department, office, year, stage, count.
+
+    Both the department view and the body comparison are derived from this in
+    Python. Running a prefix query per body instead took 129s for 54 bodies —
+    the same work, 54 times — against 43s for this single grouped scan.
+    """
+    unit = ("CASE WHEN instr(substr(t.organisation_chain,"
+            "                     instr(t.organisation_chain,'||')+2),'||')>0"
+            " THEN substr(substr(t.organisation_chain,"
+            "                    instr(t.organisation_chain,'||')+2),1,"
+            "             instr(substr(t.organisation_chain,"
+            "                    instr(t.organisation_chain,'||')+2),'||')-1)"
+            " ELSE substr(t.organisation_chain,"
+            "             instr(t.organisation_chain,'||')+2) END")
+    rows = conn.execute(
+        f"SELECT {_org_expr('t.organisation_chain')} org, {unit} unit,"
+        f"       substr(t.published_date,1,4) y, {_STAGE_SQL} stage, COUNT(*) n"
+        "   FROM tenders t"
+        "  WHERE t.published_date IS NOT NULL"
+        "    AND substr(t.published_date,1,4) >= ?"
+        "    AND t.organisation_chain IS NOT NULL"
+        "  GROUP BY org, unit, y, stage", (FIRST_YEAR,)).fetchall()
+    return [{"org": r["org"], "unit": (r["unit"] or "").strip() or "(unnamed office)",
+             "year": r["y"], "stage": r["stage"], "n": r["n"]} for r in rows]
+
+
+def body_stats(matrix: list[dict], keys: list[str]) -> list[dict]:
+    """Per body, per year, per stage — folded out of the single matrix pass.
+
+    A department key covers every office under it; a local-body key
+    ("MAWS||Avadi Municipality") covers only itself.
+    """
+    want = {}
+    for k in keys:
+        if "||" in k:
+            org, unit = k.split("||", 1)
+            want.setdefault((org, unit), []).append(k)
+        else:
+            want.setdefault((k, None), []).append(k)
+    acc: dict = {}
+    for r in matrix:
+        for key in (want.get((r["org"], r["unit"]), []) +
+                    want.get((r["org"], None), [])):
+            a = acc.setdefault((key, r["year"], r["stage"]), 0)
+            acc[(key, r["year"], r["stage"])] = a + r["n"]
+    # Indexed by position in `keys` rather than by the key itself: a body key
+    # is a full chain prefix and repeating it across 1,713 rows is most of the
+    # payload for no information.
+    pos = {k: i for i, k in enumerate(keys)}
+    return [{"b": pos[k[0]], "year": k[1], "stage": k[2], "n": v}
+            for k, v in acc.items()]
+
+
 def build(conn) -> dict:
     """Everything the organisation half of /db needs, in one pass."""
     orgs = top_orgs(conn)
+    _bodies = bodies(conn)
+    _matrix = stage_matrix(conn)
     return {
         "years": available_years(conn),
         "orgs": orgs,
@@ -388,4 +549,8 @@ def build(conn) -> dict:
         "spread": spread_by(conn, orgs),
         "savings": savings_by(conn, orgs),
         "org_pairs": pairs_by_org(conn, orgs),
+        "stage_flow": stage_flow(_matrix, orgs),
+        "stage_order": STAGE_ORDER,
+        "bodies": _bodies,
+        "body_stats": body_stats(_matrix, [b["key"] for b in _bodies]),
     }

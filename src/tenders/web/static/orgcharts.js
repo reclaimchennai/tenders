@@ -724,10 +724,129 @@
       " tenders here have both an estimate and an award value.</p>";
   }
 
+  /* ---------- 9. how far tenders get ---------- */
+
+  var STAGE_COLOUR = {
+    "To be opened": 0, "Bid opening": 1, "Technical evaluation": 2,
+    "Financial evaluation": 3, "AOC": 4, "Cancelled": 5, "No stage record": 5
+  };
+
+  function stageBar(agg, total, W) {
+    var order = DATA.stage_order, x = 0, s = "";
+    order.forEach(function (st) {
+      var v = agg[st] || 0;
+      if (!v) return;
+      var w = W * v / total;
+      s += '<rect x="' + x.toFixed(1) + '" y="0" width="' + Math.max(1, w - 1).toFixed(1) +
+        '" height="26" rx="2" fill="' + series(STAGE_COLOUR[st]) + '"><title>' +
+        esc(st) + ": " + fmt(v) + " (" + (Math.round(1000 * v / total) / 10) +
+        "%)</title></rect>";
+      x += w;
+    });
+    return s;
+  }
+
+  function stageTable(agg, total) {
+    var s = '<div class="oc-tablewrap"><table class="db-table oc-table"><thead><tr>' +
+      "<th>Stage reached</th><th class=\"num\">Tenders</th>" +
+      "<th class=\"num\">Share</th></tr></thead><tbody>";
+    DATA.stage_order.forEach(function (st) {
+      var v = agg[st] || 0;
+      if (!v) return;
+      s += '<tr><td><i class="oc-sw" style="background:' + series(STAGE_COLOUR[st]) +
+        '"></i> ' + esc(st) + "</td>" +
+        '<td class="num">' + fmt(v) + "</td>" +
+        '<td class="num"><b>' + (Math.round(1000 * v / total) / 10) + "%</b></td></tr>";
+    });
+    return s + "</tbody></table></div>";
+  }
+
+  function drawStages() {
+    var host = document.getElementById("oc-stages");
+    if (!host) return;
+    var rows = DATA.stage_flow.filter(function (r) {
+      return r.org === state.org && (state.year === "all" || r.year === state.year);
+    });
+    if (!rows.length) { host.innerHTML = empty(); return; }
+    var agg = {}, total = 0;
+    rows.forEach(function (r) { agg[r.stage] = (agg[r.stage] || 0) + r.n; total += r.n; });
+
+    var W = 720, H = 92;
+    var svg = svgOpen(W, H, "How far tenders got");
+    svg += '<g transform="translate(0,14)">' + stageBar(agg, total, W) + "</g>";
+    svg += txt(0, 62, "earlier in the process", T.faint, 11);
+    svg += txt(W, 62, "concluded", T.faint, 11, null, "end");
+    svg += "</svg>";
+    var items = DATA.stage_order.filter(function (st) { return agg[st]; })
+      .map(function (st) {
+        return { label: st + " · " + (Math.round(1000 * agg[st] / total) / 10) + "%",
+                 color: series(STAGE_COLOUR[st]) };
+      });
+    host.innerHTML = '<div class="oc-split"><div>' + stageTable(agg, total) + "</div>" +
+      "<div>" + chartShell("stages", "How far tenders get", items, svg, true) + "</div></div>";
+  }
+
+  /* ---------- 10. compare two bodies ---------- */
+
+  var cmp = { a: null, b: null };
+
+  function bodyAgg(idx, year) {
+    var agg = {}, total = 0;
+    DATA.body_stats.forEach(function (r) {
+      if (r.b !== idx) return;
+      if (year !== "all" && r.year !== year) return;
+      agg[r.stage] = (agg[r.stage] || 0) + r.n;
+      total += r.n;
+    });
+    return { agg: agg, total: total };
+  }
+
+  function bodyCard(idx) {
+    var b = DATA.bodies[idx];
+    var d = bodyAgg(idx, state.year);
+    if (!d.total) {
+      return '<div class="oc-cmp-side"><h3 class="oc-h3">' + esc(b.label) +
+        '</h3><p class="db-sub">Nothing published in this year.</p></div>';
+    }
+    var aoc = d.agg["AOC"] || 0, open0 = d.agg["To be opened"] || 0;
+    var W = 340;
+    var svg = svgOpen(W, 46, "Stage distribution for " + b.label);
+    svg += '<g transform="translate(0,10)">' + stageBar(d.agg, d.total, W) + "</g></svg>";
+    return '<div class="oc-cmp-side"><h3 class="oc-h3">' + esc(b.label) + "</h3>" +
+      '<p class="oc-cmp-meta">' + esc(b.kind) +
+      (b.parent ? " · " + esc(orgName(b.parent)) : "") + "</p>" +
+      '<div class="oc-cmp-figs">' +
+      '<div><span class="oc-fig">' + fmt(d.total) + "</span><span>tenders</span></div>" +
+      '<div><span class="oc-fig">' + (Math.round(1000 * aoc / d.total) / 10) +
+      '%</span><span>reached AOC</span></div>' +
+      '<div><span class="oc-fig">' + (Math.round(1000 * open0 / d.total) / 10) +
+      '%</span><span>still to be opened</span></div></div>' +
+      '<div class="oc-scroll">' + svg + "</div>" + stageTable(d.agg, d.total) + "</div>";
+  }
+
+  function drawCompare() {
+    var host = document.getElementById("oc-compare");
+    if (!host) return;
+    host.innerHTML = '<div class="oc-cmp">' + bodyCard(cmp.a) + bodyCard(cmp.b) + "</div>";
+  }
+
+  function bodyOptions(sel, chosen) {
+    var dept = [], local = [];
+    DATA.bodies.forEach(function (b, i) {
+      var o = '<option value="' + i + '"' + (i === chosen ? " selected" : "") + ">" +
+        esc(b.kind === "department" ? orgName(b.label) : b.label) + "</option>";
+      (b.kind === "department" ? dept : local).push(o);
+    });
+    sel.innerHTML = '<optgroup label="Departments">' + dept.join("") + "</optgroup>" +
+      '<optgroup label="City corporations and municipalities">' + local.join("") +
+      "</optgroup>";
+  }
+
   /* ---------- render ---------- */
 
   var FRAMES = ["oc-units", "oc-spread", "oc-chars", "oc-pairs", "oc-wins",
-                "oc-profile", "oc-bidders", "oc-savings"];
+                "oc-profile", "oc-bidders", "oc-savings", "oc-stages",
+                "oc-compare"];
 
   function render(animate) {
     readTheme();
@@ -738,6 +857,7 @@
     }
     drawUnits(); drawProfile(); drawSpread(); drawChars();
     drawBidders(); drawWins(); drawPairs(); drawSavings();
+    drawStages(); drawCompare();
     ["oc-org-title", "oc-org-title2"].forEach(function (id) {
       var t = document.getElementById(id);
       if (t) t.textContent = orgName(state.org);
@@ -778,7 +898,22 @@
     }
   }
 
+  function compareControls() {
+    var sa = document.getElementById("oc-cmp-a"), sb = document.getElementById("oc-cmp-b");
+    if (!sa || !sb) return;
+    function find(pred, fallback) {
+      for (var i = 0; i < DATA.bodies.length; i++) if (pred(DATA.bodies[i])) return i;
+      return fallback;
+    }
+    cmp.a = find(function (b) { return b.label === "Corporation of Chennai"; }, 0);
+    cmp.b = find(function (b) { return /Tambaram City/.test(b.label); }, 1);
+    bodyOptions(sa, cmp.a); bodyOptions(sb, cmp.b);
+    sa.addEventListener("change", function () { cmp.a = +sa.value; drawCompare(); });
+    sb.addEventListener("change", function () { cmp.b = +sb.value; drawCompare(); });
+  }
+
   controls();
+  compareControls();
   render(false);
   var mq = matchMedia("(prefers-color-scheme: dark)");
   if (mq.addEventListener) {
