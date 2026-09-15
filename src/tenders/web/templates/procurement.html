@@ -8,8 +8,10 @@
 <section class="hero">
   <h1>{{ icon('sliders') }} Competition &amp; contractors</h1>
   <p class="lede">Who bids, who wins, and what it costs — counted from the
-    portal's own published bid records across
-    <b>{{ "{:,}".format(db.spread.total) }}</b> tenders.</p>
+    portal's own published bid records for the
+    <b>{{ "{:,}".format(db.spread.total) }}</b> tenders that have them &mdash;
+    out of {{ "{:,}".format(stats.tenders_total) }} in the archive. The rest were
+    published without bid records, or have not been captured yet.</p>
 
   {# The framing this page has to get right. It exists because of a specific
      public claim, and the honest thing is to name the claim and then show the
@@ -152,5 +154,66 @@
     </tbody>
   </table>
 </section>
+
+<section class="db-block">
+  <h2>Departments over time</h2>
+  <p class="db-sub">How many tenders each department puts out, and which of its
+    offices place them. Pick a department and a year; everything below the
+    controls follows both.</p>
+
+  <div class="oc-controls">
+    <label>Department
+      <select id="oc-org" aria-label="Department"></select>
+    </label>
+    <label>Year
+      <select id="oc-year" aria-label="Year"></select>
+    </label>
+    <span class="oc-now">Showing <b id="oc-org-title"></b> · <b id="oc-year-title"></b></span>
+  </div>
+
+  <h3 class="oc-h3">Tenders published each year, by office</h3>
+  <div id="oc-units"></div>
+
+  <h3 class="oc-h3">Published, bid-covered, and award recovered</h3>
+  <p class="db-sub">The third bar is what this archive has recovered an award
+    document for &mdash; not what was actually awarded. Award coverage is 96%
+    for 2025 and under 2% before 2022, so the short bars in early years are a
+    gap in the record, not a department that stopped awarding work.</p>
+  <div id="oc-profile"></div>
+</section>
+
+<section class="db-block">
+  <h2>Who bids into <span id="oc-org-title2" class="oc-inline"></span></h2>
+  <p class="db-sub">Firms ranked by how many <em>contested</em> tenders they
+    entered in this department. Sole-bidder tenders are excluded from the win
+    rate on both sides, so a firm that has never faced a competitor cannot
+    appear here at 100%.</p>
+  <div id="oc-bidders"></div>
+</section>
+
+<section class="db-block">
+  <h2>What kinds of tender get put up</h2>
+  <p class="db-sub">Across every department, for the selected year.</p>
+  <div id="oc-chars" class="oc-chars"></div>
+</section>
+
+<section class="db-block">
+  <h2>Win rate by year</h2>
+  <p class="db-sub">The same contested-only measure as above, split by year so
+    a firm's trend is visible. A firm appears only where it entered at least 25
+    contested tenders in that year.</p>
+  <div id="oc-wins"></div>
+</section>
+
+<section class="db-block">
+  <h2>Firms that keep appearing together, by year</h2>
+  <p class="db-sub">Co-appearance is not collusion. Two firms in the same trade
+    and district will meet often for entirely ordinary reasons. This is a place
+    to start looking, not a finding.</p>
+  <div id="oc-pairs"></div>
+</section>
+
+<script type="application/json" id="orgdb-data">{{ orgdb|tojson }}</script>
+<script src="/static/orgcharts.js" defer></script>
 
 {% endblock %}

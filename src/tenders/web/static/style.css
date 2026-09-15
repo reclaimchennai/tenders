@@ -1533,3 +1533,41 @@ html.dv-open{overflow:hidden}
 .barcell{width:34%;padding-left:10px!important}
 .bar{display:block;height:9px;border-radius:2px;
   background:linear-gradient(90deg,var(--accent),color-mix(in srgb,var(--accent) 45%,transparent))}
+
+/* ---------- /db organisation & bidder analysis ---------------------------- */
+/* Charts are inline SVG built in orgcharts.js. Colours there step in lightness
+   as well as hue and every series is named in a legend, so identity never
+   rests on colour alone. */
+.oc-controls{display:flex;flex-wrap:wrap;gap:14px 20px;align-items:end;
+  margin:0 0 18px;padding:14px 16px;background:var(--elevated);
+  border:1px solid var(--line-soft);border-radius:var(--radius)}
+.oc-controls label{display:flex;flex-direction:column;gap:5px;font-size:12px;
+  letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.oc-controls select{font:inherit;font-size:14px;text-transform:none;
+  letter-spacing:0;padding:6px 10px;background:var(--panel);color:var(--text);
+  border:1px solid var(--line);border-radius:6px;max-width:min(60vw,320px)}
+.oc-controls select:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.oc-now{font-size:13px;color:var(--muted);margin-left:auto}
+.oc-now b{color:var(--text)}
+.oc-h3,.oc-chars-block h3{font-size:15px;margin:22px 0 8px;color:var(--text)}
+.oc-inline{color:var(--accent)}
+.oc-scroll{overflow-x:auto}
+.oc-svg{display:block;width:100%;min-width:560px;height:auto}
+.oc-grid{stroke:var(--line-soft);stroke-width:1}
+.oc-tick{fill:var(--faint);font-size:11px;font-variant-numeric:tabular-nums}
+.oc-val{fill:var(--text);font-size:11px;font-weight:600;
+  font-variant-numeric:tabular-nums}
+.oc-legend{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center;
+  font-size:12.5px;color:var(--muted);margin:0 0 10px}
+.oc-legend span{display:inline-flex;align-items:center;gap:6px}
+.oc-sw{width:11px;height:11px;border-radius:2px;flex:none}
+.oc-table td,.oc-table th{vertical-align:middle}
+.oc-bar{width:34%;min-width:90px}
+.oc-bar i{display:block;height:9px;border-radius:2px;min-width:2px}
+.oc-pct{color:var(--muted);font-size:12.5px}
+.oc-chars{display:grid;gap:8px 26px;
+  grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
+@media (max-width:640px){
+  .oc-now{margin-left:0;width:100%}
+  .oc-bar{display:none}
+}

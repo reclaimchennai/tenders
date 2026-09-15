@@ -1,0 +1,294 @@
+"""Organisation, bidder and tender-shape analysis for /db.
+
+Everything here is computed once per cache period and handed to the page as
+JSON, so the reader can switch year and organisation without a round trip.
+That shape is deliberate: the underlying queries take about fifteen seconds
+against 725,019 tenders and 1,241,067 bid rows, which is fine once behind the
+dashboard's cache and unusable as a per-click cost.
+
+Why this leans on tender_bids rather than awards: the archive holds 18,069
+recorded awards but 482,872 tenders with published bid records. Award-derived
+analysis is a 2022-2026 story with thin years behind it; bid-derived analysis
+runs properly from 2019. Anything a reader can answer from bids is answered
+from bids.
+
+The organisation chain is a "||"-separated path — "Corporation of Chennai||
+Regional office Central ,CoC||..." — so the first segment is the department and
+the second is the office that actually placed the tender.
+"""
+
+from __future__ import annotations
+
+import logging
+
+log = logging.getLogger(__name__)
+
+# Bid rank text is not uniform on the portal: 'L1' and a bare '1' both mean the
+# lowest bid, and 'H1' appears where the *highest* bid wins (a lease or scrap
+# sale). Only L-prefixed and bare-numeric firsts count as a win; H1 rows are a
+# different kind of event and are never folded in. Kept identical to
+# procurement.win_rates so the two tables cannot drift apart.
+_WIN_RANKS = ("L1", "1")
+
+# How far back the year controls go. Bid coverage before 2019 is too thin to
+# put on a chart without implying the drop is real procurement behaviour rather
+# than missing records.
+FIRST_YEAR = "2019"
+
+TOP_ORGS = 10
+TOP_UNITS = 8
+TOP_BIDDERS = 20
+TOP_PRODUCTS = 10
+
+
+def _org_expr(col: str = "organisation_chain") -> str:
+    """SQL for the department — the first segment of the chain."""
+    return (f"CASE WHEN instr({col},'||')>0"
+            f" THEN substr({col},1,instr({col},'||')-1) ELSE {col} END")
+
+
+def available_years(conn) -> list[str]:
+    rows = conn.execute(
+        "SELECT DISTINCT substr(published_date,1,4) y FROM tenders"
+        " WHERE published_date IS NOT NULL AND substr(published_date,1,4) >= ?"
+        " ORDER BY y DESC", (FIRST_YEAR,)).fetchall()
+    return [r["y"] for r in rows if r["y"]]
+
+
+def top_orgs(conn, limit: int = TOP_ORGS) -> list[str]:
+    rows = conn.execute(
+        f"SELECT {_org_expr()} org, COUNT(*) n FROM tenders"
+        "  WHERE organisation_chain IS NOT NULL AND organisation_chain <> ''"
+        "    AND published_date IS NOT NULL AND substr(published_date,1,4) >= ?"
+        "  GROUP BY org ORDER BY n DESC LIMIT ?", (FIRST_YEAR, limit)).fetchall()
+    return [r["org"] for r in rows]
+
+
+def org_matrix(conn, orgs: list[str]) -> list[dict]:
+    """Tenders published per department per year — the volume dynamics."""
+    if not orgs:
+        return []
+    ph = ",".join("?" * len(orgs))
+    rows = conn.execute(
+        f"SELECT {_org_expr()} org, substr(published_date,1,4) y, COUNT(*) n,"
+        "        SUM(CASE WHEN awarded_to IS NOT NULL THEN 1 ELSE 0 END) awarded"
+        "   FROM tenders"
+        "  WHERE published_date IS NOT NULL AND substr(published_date,1,4) >= ?"
+        f"   AND {_org_expr()} IN ({ph})"
+        "  GROUP BY org, y ORDER BY org, y", (FIRST_YEAR, *orgs)).fetchall()
+    return [{"org": r["org"], "year": r["y"], "n": r["n"],
+             "awarded": r["awarded"]} for r in rows]
+
+
+def org_units(conn, orgs: list[str]) -> list[dict]:
+    """Tenders per office *inside* a department, per year.
+
+    This is what the stacked bars break down: a department's yearly total is
+    the sum of the offices that placed the tenders, and the interesting part is
+    when one office's share moves.
+    """
+    if not orgs:
+        return []
+    ph = ",".join("?" * len(orgs))
+    rows = conn.execute(
+        f"SELECT {_org_expr()} org, substr(published_date,1,4) y,"
+        # Second segment: everything after the first '||', up to the next one.
+        "        CASE WHEN instr(substr(organisation_chain,"
+        "                             instr(organisation_chain,'||')+2),'||')>0"
+        "             THEN substr(substr(organisation_chain,"
+        "                                instr(organisation_chain,'||')+2), 1,"
+        "                         instr(substr(organisation_chain,"
+        "                                instr(organisation_chain,'||')+2),'||')-1)"
+        "             ELSE substr(organisation_chain,"
+        "                         instr(organisation_chain,'||')+2) END unit,"
+        "        COUNT(*) n"
+        "   FROM tenders"
+        "  WHERE published_date IS NOT NULL AND substr(published_date,1,4) >= ?"
+        "    AND instr(organisation_chain,'||') > 0"
+        f"   AND {_org_expr()} IN ({ph})"
+        "  GROUP BY org, y, unit ORDER BY org, y, n DESC",
+        (FIRST_YEAR, *orgs)).fetchall()
+    return [{"org": r["org"], "year": r["y"],
+             "unit": (r["unit"] or "(unnamed office)").strip(),
+             "n": r["n"]} for r in rows if r["unit"]]
+
+
+def org_profile(conn, orgs: list[str]) -> list[dict]:
+    """Published, bid-covered and awarded counts per department per year.
+
+    The three are deliberately shown together. "Awarded" is a count of what the
+    archive has *recovered an award document for*, not of what was actually
+    awarded — award coverage is 96% for 2025 and under 2% before 2022, so
+    reading the awarded line as procurement behaviour would be wrong. The
+    bid-covered line is the honest denominator for competition questions.
+    """
+    if not orgs:
+        return []
+    ph = ",".join("?" * len(orgs))
+    rows = conn.execute(
+        f"SELECT {_org_expr()} org, substr(t.published_date,1,4) y,"
+        "        COUNT(*) published,"
+        "        SUM(CASE WHEN EXISTS(SELECT 1 FROM tender_bids b"
+        "                              WHERE b.tender_id=t.tender_id)"
+        "                 THEN 1 ELSE 0 END) with_bids,"
+        "        SUM(CASE WHEN t.awarded_to IS NOT NULL THEN 1 ELSE 0 END) awarded"
+        "   FROM tenders t"
+        "  WHERE t.published_date IS NOT NULL"
+        "    AND substr(t.published_date,1,4) >= ?"
+        f"   AND {_org_expr('t.organisation_chain')} IN ({ph})"
+        "  GROUP BY org, y ORDER BY org, y", (FIRST_YEAR, *orgs)).fetchall()
+    return [{"org": r["org"], "year": r["y"], "published": r["published"],
+             "with_bids": r["with_bids"], "awarded": r["awarded"]} for r in rows]
+
+
+def org_bidders(conn, orgs: list[str], limit: int = TOP_BIDDERS) -> list[dict]:
+    """Who bids into each department, by year, with a contested win rate.
+
+    Sole-bidder tenders are excluded from both halves of the win rate, for the
+    reason procurement.win_rates documents at length: a firm that has never
+    faced a competitor is ranked first every time, and an unfiltered rate puts
+    it top of a table about winning. The field a firm actually faced is carried
+    alongside so the reader can see which it is.
+    """
+    if not orgs:
+        return []
+    ph = ",".join("?" * len(orgs))
+    wr = ",".join("?" * len(_WIN_RANKS))
+    rows = conn.execute(
+        f"SELECT {_org_expr('t.organisation_chain')} org,"
+        "        substr(t.published_date,1,4) y, b.bidder,"
+        "        COUNT(*) bids,"
+        f"       SUM(CASE WHEN b.rank IN ({wr}) THEN 1 ELSE 0 END) wins,"
+        "        AVG(bc.n) avg_field"
+        "   FROM tender_bids b"
+        "   JOIN tenders t ON t.tender_id = b.tender_id"
+        "   JOIN (SELECT tender_id, COUNT(*) n FROM tender_bids"
+        "          GROUP BY tender_id) bc ON bc.tender_id = b.tender_id"
+        "  WHERE b.bidder IS NOT NULL AND b.bidder <> ''"
+        "    AND bc.n > 1"                      # contested only
+        "    AND t.published_date IS NOT NULL"
+        "    AND substr(t.published_date,1,4) >= ?"
+        f"   AND {_org_expr('t.organisation_chain')} IN ({ph})"
+        "  GROUP BY org, y, b.bidder"
+        "  HAVING bids >= 3"
+        "  ORDER BY org, y, bids DESC",
+        (*_WIN_RANKS, FIRST_YEAR, *orgs)).fetchall()
+
+    # Keep the top N per (org, year) rather than globally, so a small year is
+    # not crowded out of the page by a large one.
+    kept: dict[tuple[str, str], int] = {}
+    out = []
+    for r in rows:
+        key = (r["org"], r["y"])
+        if kept.get(key, 0) >= limit:
+            continue
+        kept[key] = kept.get(key, 0) + 1
+        out.append({"org": r["org"], "year": r["y"], "bidder": r["bidder"],
+                    "bids": r["bids"], "wins": r["wins"],
+                    "win_pct": round(100.0 * r["wins"] / r["bids"], 1),
+                    "avg_field": round(r["avg_field"] or 0, 1)})
+    return out
+
+
+def characteristics(conn) -> dict:
+    """What kinds of tender get put up, by year."""
+    def by(col: str, limit: int) -> list[dict]:
+        rows = conn.execute(
+            f"SELECT substr(published_date,1,4) y, {col} v, COUNT(*) n"
+            "   FROM tenders"
+            f"  WHERE published_date IS NOT NULL AND {col} IS NOT NULL"
+            "    AND substr(published_date,1,4) >= ?"
+            f"  GROUP BY y, {col} ORDER BY y, n DESC", (FIRST_YEAR,)).fetchall()
+        kept: dict[str, int] = {}
+        out = []
+        for r in rows:
+            if kept.get(r["y"], 0) >= limit:
+                continue
+            kept[r["y"]] = kept.get(r["y"], 0) + 1
+            out.append({"year": r["y"], "value": r["v"], "n": r["n"]})
+        return out
+
+    return {"category": by("tender_category", 6),
+            "type": by("tender_type", 6),
+            "product": by("product_category", TOP_PRODUCTS)}
+
+
+def win_rates_by_year(conn, limit: int = 25) -> list[dict]:
+    """procurement.win_rates, split by year so the trend is visible.
+
+    Same contested-only definition, same rank handling. A firm appears in a
+    year only if it entered enough contested tenders that year for the rate to
+    mean anything.
+    """
+    wr = ",".join("?" * len(_WIN_RANKS))
+    rows = conn.execute(
+        "SELECT substr(t.published_date,1,4) y, b.bidder,"
+        "       COUNT(*) bids,"
+        f"      SUM(CASE WHEN b.rank IN ({wr}) THEN 1 ELSE 0 END) wins,"
+        "       AVG(bc.n) avg_field"
+        "  FROM tender_bids b"
+        "  JOIN tenders t ON t.tender_id = b.tender_id"
+        "  JOIN (SELECT tender_id, COUNT(*) n FROM tender_bids"
+        "         GROUP BY tender_id) bc ON bc.tender_id = b.tender_id"
+        " WHERE b.bidder IS NOT NULL AND b.bidder <> '' AND bc.n > 1"
+        "   AND t.published_date IS NOT NULL"
+        "   AND substr(t.published_date,1,4) >= ?"
+        " GROUP BY y, b.bidder HAVING bids >= 25"
+        " ORDER BY y, (wins*1.0/bids) DESC", (*_WIN_RANKS, FIRST_YEAR)).fetchall()
+    kept: dict[str, int] = {}
+    out = []
+    for r in rows:
+        if kept.get(r["y"], 0) >= limit:
+            continue
+        kept[r["y"]] = kept.get(r["y"], 0) + 1
+        out.append({"year": r["y"], "bidder": r["bidder"], "bids": r["bids"],
+                    "wins": r["wins"],
+                    "win_pct": round(100.0 * r["wins"] / r["bids"], 1),
+                    "avg_field": round(r["avg_field"] or 0, 1)})
+    return out
+
+
+def pairs_by_year(conn, limit: int = 20) -> list[dict]:
+    """Firms that keep turning up in the same tender, by year.
+
+    Co-appearance is not collusion and the page says so. Two firms in the same
+    trade and district will meet often for entirely ordinary reasons; what the
+    table offers is a starting point for looking, not a finding.
+    """
+    rows = conn.execute(
+        "SELECT substr(t.published_date,1,4) y, a.bidder x, b.bidder z,"
+        "       COUNT(*) shared"
+        "  FROM tender_bids a"
+        "  JOIN tender_bids b ON b.tender_id = a.tender_id AND b.bidder > a.bidder"
+        "  JOIN tenders t ON t.tender_id = a.tender_id"
+        " WHERE a.bidder IS NOT NULL AND b.bidder IS NOT NULL"
+        "   AND a.bidder <> '' AND b.bidder <> ''"
+        "   AND t.published_date IS NOT NULL"
+        "   AND substr(t.published_date,1,4) >= ?"
+        " GROUP BY y, x, z HAVING shared >= 10"
+        " ORDER BY y, shared DESC", (FIRST_YEAR,)).fetchall()
+    kept: dict[str, int] = {}
+    out = []
+    for r in rows:
+        if kept.get(r["y"], 0) >= limit:
+            continue
+        kept[r["y"]] = kept.get(r["y"], 0) + 1
+        out.append({"year": r["y"], "a": r["x"], "b": r["z"],
+                    "shared": r["shared"]})
+    return out
+
+
+def build(conn) -> dict:
+    """Everything the organisation half of /db needs, in one pass."""
+    orgs = top_orgs(conn)
+    return {
+        "years": available_years(conn),
+        "orgs": orgs,
+        "matrix": org_matrix(conn, orgs),
+        "units": org_units(conn, orgs),
+        "profile": org_profile(conn, orgs),
+        "bidders": org_bidders(conn, orgs),
+        "characteristics": characteristics(conn),
+        "win_rates": win_rates_by_year(conn),
+        "pairs": pairs_by_year(conn),
+    }

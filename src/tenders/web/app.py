@@ -33,6 +33,7 @@ from ..redflags import limited_tender, short_window
 from ..shortnames import headline, main_place, pretty_name
 from ..stats import gather_stats
 from .progress import snapshot as progress_snapshot
+from .procurement_org import build as procurement_orgs
 from .procurement import (
     TTL as PROCUREMENT_TTL,
     dashboard as procurement_dashboard,
@@ -203,7 +204,13 @@ def procurement_db(request: Request):
         request, "procurement.html",
         {"stats": _stats(),
          "db": cached("procurement_db", PROCUREMENT_TTL,
-                      lambda: procurement_dashboard(_reader()))},
+                      lambda: procurement_dashboard(_reader())),
+         # Cached separately: this half takes ~46s to build against 725k
+         # tenders and 1.24M bids, and is handed to the page as JSON so year
+         # and department switching happens in the browser rather than as a
+         # round trip per click.
+         "orgdb": cached("procurement_orgs", PROCUREMENT_TTL,
+                         lambda: procurement_orgs(_reader()))},
     )
 
 
