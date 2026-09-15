@@ -35,7 +35,7 @@
   <div id="oc-units"></div>
 </section>
 
-<section class="db-block oc-tile">
+<section class="db-block oc-tile oc-wide">
   <h2>How many firms actually bid</h2>
   <p class="db-sub">Bidders per tender for the selected department and year, from the portal's published bid list.</p>
   <div id="oc-spread"></div>
@@ -84,7 +84,7 @@
   <h2>By department</h2>
   <p class="db-sub">Average number of bidders per tender, for departments with at
     least 50 tenders carrying a bid list.</p>
-  <table class="kv db-table">
+  <div class="oc-tablewrap"><table class="kv db-table">
     <thead><tr><th>Organisation</th><th class="num">Tenders</th><th class="num">Avg bidders</th></tr></thead>
     <tbody>
     {% for o in db.orgs %}
@@ -96,6 +96,7 @@
     {% endfor %}
     </tbody>
   </table>
+  </div>
 </section>
 
 <section class="db-block oc-tile oc-wide">

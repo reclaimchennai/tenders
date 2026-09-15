@@ -1592,10 +1592,12 @@ html.dv-open{overflow:hidden}
    Without this the tables burst their track and draw on top of the neighbouring
    card, which is exactly what the first tiled build did. */
 .oc-tile{margin:0;min-width:0;overflow:hidden}
-.oc-tile table{min-width:0}
-.oc-tile .db-table{display:block;overflow-x:auto;max-width:100%}
-.oc-tile .db-table thead,.oc-tile .db-table tbody{display:table;width:100%;
-  table-layout:auto}
+/* A table stays a table. The previous attempt set display:block on it with
+   thead and tbody as display:table, which makes the header and the body two
+   independent tables — their columns stop lining up and the text overlaps.
+   The scroll belongs on a wrapper around the table, never on the table. */
+.oc-tile .db-table{min-width:0;width:100%}
+.oc-tablewrap{overflow-x:auto;max-width:100%;-webkit-overflow-scrolling:touch}
 @media (min-width:900px){
   .oc-tiles{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
   .oc-wide{grid-column:1 / -1}
@@ -1639,3 +1641,13 @@ html.dv-open{overflow:hidden}
 .oc-link:hover{border-bottom-color:var(--accent)}
 .oc-num{font-variant-numeric:tabular-nums}
 .oc-zero{color:var(--faint)}
+
+/* Table beside its distribution. One column on a phone — the table first,
+   because the exact counts are what anyone checking a claim quotes — and two
+   from 720px, where the card is wide enough for both to stay legible. */
+.oc-split{display:grid;gap:16px 26px;grid-template-columns:1fr;align-items:start}
+@media (min-width:720px){
+  .oc-split{grid-template-columns:minmax(0,1fr) minmax(0,1.05fr)}
+}
+.oc-split > div{min-width:0}
+.oc-split .oc-svg{min-width:0}

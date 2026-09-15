@@ -177,11 +177,11 @@
   // image, leaving four unlabelled colours.
   function chartShell(id, title, items, svg) {
     charts[id] = { title: title, items: items };
-    var legend = items.map(function (it) {
+    var legend = (items || []).map(function (it) {
       return '<span><i class="oc-sw" style="background:' + it.color + '"></i>' +
         esc(it.label) + "</span>";
     }).join("");
-    return '<div class="oc-legend">' + legend + "</div>" +
+    return (legend ? '<div class="oc-legend">' + legend + "</div>" : "") +
       '<div class="oc-chartwrap"><button type="button" class="oc-shot" data-chart="' +
       esc(id) + '" title="Save this chart as an image">' +
       '<svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">' +
@@ -444,7 +444,7 @@
       total += r.tenders;
       if (r.bidders <= 2) thin += r.tenders;
     });
-    var s = '<table class="kv db-table oc-table"><thead><tr><th>Bidders</th>' +
+    var s = '<div class="oc-tablewrap"><table class="kv db-table oc-table"><thead><tr><th>Bidders</th>' +
       '<th class="num">Tenders</th><th class="num">Share</th></tr></thead><tbody>';
     ["1", "2", "3", "4", "5", "6+"].forEach(function (k) {
       if (!buckets[k]) return;
@@ -452,9 +452,72 @@
         '<td class="num">' + (Math.round(1000 * buckets[k] / total) / 10) +
         "%</td></tr>";
     });
-    host.innerHTML = s + "</tbody></table><p class=\"db-note\">" + fmt(thin) +
-      " tenders (" + (Math.round(1000 * thin / total) / 10) +
+    s += "</tbody></table></div><p class=\"db-note\">" + fmt(thin) + " tenders (" +
+      (Math.round(1000 * thin / total) / 10) +
       "%) drew <b>two bidders or fewer</b>.</p>";
+
+    host.innerHTML = '<div class="oc-split"><div>' + s + "</div><div>" +
+      spreadCurve(buckets, total) + "</div></div>";
+  }
+
+  /* The same numbers as a distribution. Bidders per tender is a shape, not a
+     list — right-skewed with its mode at two — and the shape is the finding:
+     the mass sits at the left-hand end, where a tender is decided between two
+     firms. Drawn beside the table rather than instead of it, because the exact
+     counts are what anyone checking the claim will want to quote. */
+  function spreadCurve(buckets, total) {
+    var order = ["1", "2", "3", "4", "5", "6+"];
+    var vals = order.map(function (k) { return buckets[k] || 0; });
+    var max = Math.max.apply(null, vals);
+    if (!max) return "";
+
+    var W = 400, H = 260, x0 = 52, yTop = 18, yBase = 196;
+    var band = (W - x0 - 18) / order.length;
+    var s = svgOpen(W, H, "Distribution of bidders per tender");
+    s += axisY(x0, W - 10, yTop, yBase, max, 4);
+
+    var pts = vals.map(function (v, i) {
+      return [x0 + band * i + band / 2, yBase - (yBase - yTop) * v / max];
+    });
+
+    // Columns first, then the curve over them: the bars carry the values, the
+    // curve carries the shape.
+    var bw = Math.min(40, band * 0.62);
+    vals.forEach(function (v, i) {
+      var h = yBase - pts[i][1];
+      s += '<rect x="' + (pts[i][0] - bw / 2) + '" y="' + pts[i][1] + '" width="' + bw +
+        '" height="' + Math.max(1, h) + '" rx="3" fill="' + series(0) +
+        '" opacity="0.30"><title>' + order[i] + " bidder" +
+        (order[i] === "1" ? "" : "s") + ": " + fmt(v) + " tenders (" +
+        (Math.round(1000 * v / total) / 10) + "%)</title></rect>";
+    });
+
+    // Cardinal spline through the column tops. Six discrete buckets read as a
+    // distribution once joined; a straight polyline reads as a line chart of
+    // unrelated categories.
+    var d = "M" + pts[0][0].toFixed(1) + " " + pts[0][1].toFixed(1);
+    for (var i = 0; i < pts.length - 1; i++) {
+      var p0 = pts[i === 0 ? 0 : i - 1], p1 = pts[i], p2 = pts[i + 1];
+      var p3 = pts[i + 2 < pts.length ? i + 2 : pts.length - 1];
+      var t = 0.22;
+      d += " C" + (p1[0] + (p2[0] - p0[0]) * t).toFixed(1) + " " +
+        (p1[1] + (p2[1] - p0[1]) * t).toFixed(1) + " " +
+        (p2[0] - (p3[0] - p1[0]) * t).toFixed(1) + " " +
+        (p2[1] - (p3[1] - p1[1]) * t).toFixed(1) + " " +
+        p2[0].toFixed(1) + " " + p2[1].toFixed(1);
+    }
+    s += '<path d="' + d + '" fill="none" stroke="' + series(0) +
+      '" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>';
+    pts.forEach(function (p, i) {
+      s += '<circle cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) +
+        '" r="3.5" fill="' + series(0) + '" stroke="' + T.panel + '" stroke-width="2"/>';
+      s += txt(p[0], p[1] - 11, (Math.round(1000 * vals[i] / total) / 10) + "%",
+               T.text, 11, 600, "middle");
+      s += txt(p[0], yBase + 19, order[i], T.muted, 12, null, "middle");
+    });
+    s += txt((x0 + W - 10) / 2, H - 10, "bidders per tender", T.faint, 11, null, "middle");
+    s += "</svg>";
+    return chartShell("spread", "Bidders per tender", [], s);
   }
 
   /* ---------- 4. what kinds of tender: pies ---------- */
@@ -540,7 +603,7 @@
   }
 
   function bidderTable(rows, firstCol) {
-    var s = '<table class="kv db-table oc-table"><thead><tr><th>' + firstCol +
+    var s = '<div class="oc-tablewrap"><table class="kv db-table oc-table"><thead><tr><th>' + firstCol +
       '</th><th class="num">Contested bids</th><th class="num">Ranked first</th>' +
       '<th class="num">Win rate</th><th class="num">Avg field</th></tr></thead><tbody>';
     rows.forEach(function (r) {
@@ -552,7 +615,7 @@
         '<td class="num"><b>' + r.win_pct + "%</b></td>" +
         '<td class="num">' + r.avg_field + "</td></tr>";
     });
-    return s + "</tbody></table>";
+    return s + "</tbody></table></div>";
   }
 
   function drawBidders() {
@@ -596,7 +659,7 @@
     rows.sort(function (x, y) { return y.shared - x.shared; });
     rows = rows.slice(0, 15);
     if (!rows.length) { host.innerHTML = empty(); return; }
-    var s = '<table class="kv db-table oc-table"><thead><tr><th>Contractor</th>' +
+    var s = '<div class="oc-tablewrap"><table class="kv db-table oc-table"><thead><tr><th>Contractor</th>' +
       '<th>Contractor</th><th class="num">Tenders shared</th></tr></thead><tbody>';
     rows.forEach(function (r) {
       s += "<tr><td>" + firmLink(r.a, { org: state.org }) + "</td><td>" +
@@ -605,7 +668,7 @@
           merge({ bidder: r.a, org: state.org }, yearParams()),
           "Open this firm's tenders in this department") + "</td></tr>";
     });
-    host.innerHTML = s + "</tbody></table>";
+    host.innerHTML = s + "</tbody></table></div>";
   }
 
   /* ---------- 8. estimate vs accepted bid ---------- */
@@ -621,7 +684,7 @@
     }
     rows.sort(function (a, b) { return a.year < b.year ? -1 : 1; });
     var tn = 0;
-    var s = '<table class="kv db-table oc-table"><thead><tr><th>Year</th>' +
+    var s = '<div class="oc-tablewrap"><table class="kv db-table oc-table"><thead><tr><th>Year</th>' +
       '<th class="num">Tenders</th><th class="num">Median saving</th>' +
       '<th class="num">Mean</th></tr></thead><tbody>';
     rows.forEach(function (r) {
@@ -630,7 +693,7 @@
         '<td class="num"><b>' + r.median + "%</b></td>" +
         '<td class="num">' + r.mean + "%</td></tr>";
     });
-    host.innerHTML = s + "</tbody></table><p class=\"db-note\">Median, not mean: a " +
+    host.innerHTML = s + "</tbody></table></div><p class=\"db-note\">Median, not mean: a " +
       "few rows carry unit errors that drag an average. Ratios outside " +
       "−100%…+99% are dropped as parse noise. " + fmt(tn) +
       " tenders here have both an estimate and an award value.</p>";
