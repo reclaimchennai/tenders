@@ -38,10 +38,16 @@ IDLE_SLEEP = 300
 # the time (both are now fixed: reclaim requires doc_text first, and
 # _extract_for_row falls back to the object store). A dedicated recovery unit
 # for the backlog was tried first and OOM-killed the box three times running,
-# even down to a single worker and a 1G ceiling — the box's baseline load
-# (five live scrapers, this loop's own 4 workers, a 2.6G web process) already
-# uses nearly all 15G of RAM with swap exhausted, so *any* additional worker
-# process tipped it over, regardless of how conservatively it was configured.
+# even down to a single worker and a 1G ceiling — at the time the box's
+# baseline load (five live scrapers, this loop's own 4 workers, a 2.6G web
+# process) used nearly all 15G of RAM with swap exhausted, so *any* additional
+# worker process tipped it over.
+#
+# That condition no longer holds, and on 2026-09-15 it was still being cited to
+# justify a 3G cap that made the retry pass impossible: retention has since
+# released 1.1M documents and extraction has caught up, and the box now sits at
+# 3G used with 12G available. Interleaving is still the right design, but the
+# memory argument for it is history — check `free` before repeating it.
 # Interleaving retry into this loop's existing, already-provisioned workers
 # costs no new memory at all — it only changes what they spend some of their
 # already-running time on.

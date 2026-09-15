@@ -25,7 +25,19 @@ CPUSchedulingPolicy=batch
 # OOM kill, which is loud, which Restart=on-failure recovers from, and which
 # costs at most one in-flight document because extraction commits per document.
 # A clean kill that restarts beats a silent hang every time.
-MemoryMax=3G
+# Raised from 3G on 2026-09-15. A single extraction process baselines at
+# about 1 GB once the OCR stack is loaded — measured directly, 978 MB on
+# the first document — so three workers plus the parent had no headroom
+# at all against a 3G cap. Every retry pass over the 218,177 'missing'
+# documents (all scanned stage summaries, so all OCR) was killed about
+# three minutes in, 109 times in eighteen hours, clearing five documents.
+#
+# The 3G figure came from a comment describing a box that 'already uses
+# nearly all 15G of RAM with swap exhausted'. That was true in August and
+# is not true now: retention has released 1.1M documents and extraction
+# has caught up, so the box sits at 3G used with 12G available. The cap
+# outlived the condition that set it.
+MemoryMax=5G
 
 [Install]
 WantedBy=default.target
