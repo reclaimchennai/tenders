@@ -312,6 +312,19 @@
       (weight ? ' font-weight="' + weight + '"' : "") +
       (anchor ? ' text-anchor="' + anchor + '"' : "") + ">" + esc(s) + "</text>";
   }
+  // Ticks land on round numbers, not on fractions of the maximum. Dividing the
+  // max by four gave axes reading 4,994 / 9,988 / 14,981 / 19,975, which are
+  // precise about nothing and hard to read a bar against.
+  function niceStep(rough) {
+    var pow = Math.pow(10, Math.floor(Math.log(rough) / Math.LN10));
+    var n = rough / pow;
+    return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * pow;
+  }
+  function niceMax(max, ticks) {
+    if (!(max > 0)) return { max: 1, step: 1 };
+    var step = niceStep(max / ticks);
+    return { max: Math.ceil(max / step) * step, step: step };
+  }
   function axisY(x0, x1, yTop, yBase, max, ticks) {
     var out = "";
     for (var i = 0; i <= ticks; i++) {
@@ -366,6 +379,7 @@
       if (t > max) max = t;
     });
     if (!max) { host.innerHTML = empty(); return; }
+    max = niceMax(max, 4).max;
 
     var W = 720, H = 300, x0 = 62, yTop = 24, yBase = 240;
     var band = (W - x0 - 16) / years.length, bw = Math.min(56, band * 0.55);
@@ -406,6 +420,7 @@
       if (by[y] && by[y].published > max) max = by[y].published;
     });
     if (!max) { host.innerHTML = empty(); return; }
+    max = niceMax(max, 4).max;
 
     var W = 720, H = 300, x0 = 62, yTop = 24, yBase = 240;
     var band = (W - x0 - 16) / years.length, bw = Math.min(20, band * 0.2);
@@ -470,6 +485,7 @@
     var vals = order.map(function (k) { return buckets[k] || 0; });
     var max = Math.max.apply(null, vals);
     if (!max) return "";
+    max = niceMax(max, 4).max;
 
     var W = 400, H = 260, x0 = 52, yTop = 18, yBase = 196;
     var band = (W - x0 - 18) / order.length;

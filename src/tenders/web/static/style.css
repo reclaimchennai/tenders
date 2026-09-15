@@ -1591,7 +1591,13 @@ html.dv-open{overflow:hidden}
    refuses to shrink below its content — and .db-table carries min-width:440px.
    Without this the tables burst their track and draw on top of the neighbouring
    card, which is exactly what the first tiled build did. */
-.oc-tile{margin:0;min-width:0;overflow:hidden}
+/* No overflow:hidden here. It was added to stop tables bursting the track and
+   it clipped them instead — the Tenders column lost its last digit and the
+   Share column vanished entirely, silently, with no scrollbar to hint that
+   anything was missing. Clipping is worse than overflowing: an overflow is
+   visible and fixable, a clip reads as data that does not exist. The track is
+   kept by min-width:0 and the scrolling is done by .oc-tablewrap. */
+.oc-tile{margin:0;min-width:0}
 /* A table stays a table. The previous attempt set display:block on it with
    thead and tbody as display:table, which makes the header and the body two
    independent tables — their columns stop lining up and the text overlaps.
