@@ -28,7 +28,17 @@
     return (isDark ? dark : light)[i % 6];
   }
 
-  var state = { year: "all", org: DATA.orgs[0] || "" };
+  // Corporation of Chennai by default: it is the department this archive was
+  // built to watch, and it lands the reader on a chart that means something
+  // rather than on whichever department happens to publish the most.
+  function defaultOrg() {
+    var want = "Corporation of Chennai";
+    for (var i = 0; i < DATA.orgs.length; i++) {
+      if (DATA.orgs[i] === want) return DATA.orgs[i];
+    }
+    return DATA.orgs[0] || "";
+  }
+  var state = { year: "all", org: defaultOrg() };
 
   function fmt(n) { return (n || 0).toLocaleString("en-IN"); }
   function esc(s) {
@@ -36,8 +46,96 @@
       .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
   }
+  // Kept in step with procurement.ORG_FULL_NAMES. Bare initialisms like "MAWS"
+  // are the portal's own labels and mean nothing outside Tamil Nadu.
+  var ORG_FULL = {
+    "MAWS": "Municipal Administration and Water Supply (MAWS)",
+    "TNEB Limited": "Tamil Nadu Electricity Board (TNEB) Limited",
+    "PWD": "Public Works Department (PWD)",
+    "TWAD": "Tamil Nadu Water Supply and Drainage Board (TWAD)",
+    "Corporation of Chennai": "Corporation of Chennai (CoC)",
+    "Rural Development and Panchayat Raj Department":
+      "Rural Development and Panchayat Raj Department (RDPR)",
+    "Directorate of Town Panchayats": "Directorate of Town Panchayats (DTP)",
+    "Directorate Of Municipal Administration":
+      "Directorate of Municipal Administration (DMA)",
+    "Directorate of Technical Education":
+      "Directorate of Technical Education (DoTE)",
+    "Tamilnadu Newsprint and Papers Limited":
+      "Tamil Nadu Newsprint and Papers Limited (TNPL)",
+    "Department of Sugar": "Department of Sugar",
+    "Highways": "Highways Department"
+  };
+  function orgName(s) { return ORG_FULL[s] || s; }
+  /* ---------- firm names, for display only ----------
+   *
+   * The portal's bidder field is free text and arrives in every shape:
+   * "KSKENGINEERS", "solanki electricals", "ASIAN TRADING COMPANY,",
+   * "N.shajahan engineering works", "P.RADHA KRISHNAN(INDIVIDUAL)".
+   *
+   * Cleaned for reading ONLY. The stored value is never touched, and every
+   * rendered name carries the raw string in its title and links to a search
+   * for that exact raw string, so the row a reader sees can always be traced
+   * back to what the portal actually published. Two firms that differ only by
+   * punctuation stay two firms here, because merging them would be a claim
+   * about identity this cleanup has no business making.
+   */
+  var FIRM_WORDS = ["ENGINEERS", "ENGINEERING", "ENTERPRISES", "ENTERPRISE",
+    "CONSTRUCTIONS", "CONSTRUCTION", "CONTRACTORS", "CONTRACTOR", "ASSOCIATES",
+    "INDUSTRIES", "CORPORATION", "ELECTRICALS", "ELECTRICAL", "AGENCIES",
+    "TRADERS", "TRADING", "COMPANY", "BUILDERS", "SERVICES", "SYSTEMS",
+    "PRODUCTS", "SUPPLIERS", "STORES", "WORKS", "INFRA", "AGENCY"];
+
+  function splitGlued(word) {
+    // Only splits where a known business word is glued to the end, which is
+    // the shape that actually occurs ("KSKENGINEERS"). No general word
+    // segmentation — guessing at "srivinayaga" would invent a reading.
+    var up = word.toUpperCase();
+    for (var i = 0; i < FIRM_WORDS.length; i++) {
+      var w = FIRM_WORDS[i];
+      if (up.length > w.length + 1 && up.slice(-w.length) === w) {
+        return [word.slice(0, word.length - w.length), word.slice(-w.length)];
+      }
+    }
+    return [word];
+  }
+
+  function capWord(w) {
+    if (!w) return w;
+    var bare = w.replace(/[^A-Za-z]/g, "");
+    // Keep initialisms as they are: short, or no vowel (KSK, RVS, SRM).
+    if (bare.length <= 3 && bare === bare.toUpperCase()) return w.toUpperCase();
+    if (bare.length <= 5 && bare === bare.toUpperCase() && !/[AEIOU]/.test(bare)) {
+      return w.toUpperCase();
+    }
+    // Capitalise the first *letter*, not the first character: "(INDIVIDUAL)"
+    // must become "(Individual)", not "(individual)".
+    var lower = w.toLowerCase();
+    return lower.replace(/[a-z]/, function (ch) { return ch.toUpperCase(); });
+  }
+
+  function firmName(raw) {
+    var t = String(raw || "").trim();
+    if (!t) return "";
+    t = t.replace(/[,;.\s]+$/, "");              // trailing punctuation
+    t = t.replace(/\s+/g, " ");
+    t = t.replace(/\(\s*/g, " (").replace(/\s*\)/g, ")");   // space before "("
+    t = t.replace(/\.(?=[A-Za-z])/g, ". ");      // "N.shajahan" -> "N. shajahan"
+    var parts = [];
+    t.split(" ").forEach(function (w) {
+      splitGlued(w).forEach(function (piece) { if (piece) parts.push(piece); });
+    });
+    return parts.map(capWord).join(" ").replace(/\( /g, "(").trim();
+  }
+
+  function firmCell(raw) {
+    // The link is the relational thread back to the unmodified record.
+    return '<a class="oc-firm" href="/browse?q=' + encodeURIComponent(raw) +
+      '" title="As published: ' + esc(raw) + '">' + esc(firmName(raw)) + "</a>";
+  }
+
   function pretty(s) {
-    // Organisation chains carry trailing ",CoC"-style tags and stray commas.
+    // Office names carry trailing ",CoC"-style tags and stray commas.
     return String(s || "").replace(/\s*,\s*CoC\s*$/i, "").replace(/\s+/g, " ").trim();
   }
 
@@ -96,7 +194,7 @@
 
     var W = 720, H = 300, x0 = 60, yTop = 20, yBase = 240;
     var band = (W - x0 - 16) / years.length, bw = Math.min(54, band * 0.6);
-    var s = svgEl(W, H, "Tenders published per year by " + pretty(state.org) +
+    var s = svgEl(W, H, "Tenders published per year by " + orgName(state.org) +
       ", stacked by office");
     s += axisY(x0, W - 8, yTop, yBase, max, 4);
 
@@ -149,7 +247,7 @@
     var W = 720, H = 300, x0 = 60, yTop = 20, yBase = 240;
     var band = (W - x0 - 16) / years.length, bw = Math.min(18, band * 0.22);
     var s = svgEl(W, H, "Tenders published, covered by bid records, and with a " +
-      "recovered award document, per year, for " + pretty(state.org));
+      "recovered award document, per year, for " + orgName(state.org));
     s += axisY(x0, W - 8, yTop, yBase, max, 4);
 
     years.forEach(function (y, i) {
@@ -207,7 +305,7 @@
       "<th class=\"num\">Avg field</th></tr></thead><tbody>";
     rows.forEach(function (r) {
       var w = Math.round(100 * r.bids / max);
-      s += "<tr><td>" + esc(r.bidder) + "</td>" +
+      s += "<tr><td>" + firmCell(r.bidder) + "</td>" +
         '<td class="oc-bar"><i style="width:' + w + "%;background:" + series(0) +
         '"></i></td>' +
         '<td class="num">' + fmt(r.bids) + "</td>" +
@@ -275,7 +373,7 @@
       '<th class="num">Contested bids</th><th class="num">Firsts</th>' +
       '<th class="num">Win rate</th><th class="num">Avg field</th></tr></thead><tbody>';
     rows.forEach(function (r) {
-      s += "<tr><td>" + esc(r.bidder) + "</td>" +
+      s += "<tr><td>" + firmCell(r.bidder) + "</td>" +
         '<td class="num">' + fmt(r.bids) + "</td>" +
         '<td class="num">' + fmt(r.wins) + "</td>" +
         '<td class="num"><b>' + r.win_pct + "%</b></td>" +
@@ -307,7 +405,7 @@
     var s = '<table class="kv db-table oc-table"><thead><tr><th>Firm</th>' +
       "<th>Firm</th><th class=\"num\">Tenders shared</th></tr></thead><tbody>";
     rows.forEach(function (r) {
-      s += "<tr><td>" + esc(r.a) + "</td><td>" + esc(r.b) + "</td>" +
+      s += "<tr><td>" + firmCell(r.a) + "</td><td>" + firmCell(r.b) + "</td>" +
         '<td class="num"><b>' + fmt(r.shared) + "</b></td></tr>";
     });
     s += "</tbody></table>";
@@ -321,7 +419,7 @@
     drawUnits(); drawProfile(); drawBidders(); drawChars(); drawWins(); drawPairs();
     ["oc-org-title", "oc-org-title2"].forEach(function (id) {
       var t = document.getElementById(id);
-      if (t) t.textContent = pretty(state.org);
+      if (t) t.textContent = orgName(state.org);
     });
     var y = document.getElementById("oc-year-title");
     if (y) y.textContent = state.year === "all" ? "all years" : state.year;
@@ -339,7 +437,7 @@
     }
     if (os) {
       os.innerHTML = DATA.orgs.map(function (o) {
-        return '<option value="' + esc(o) + '">' + esc(pretty(o)) + "</option>";
+        return '<option value="' + esc(o) + '">' + esc(orgName(o)) + "</option>";
       }).join("");
       os.value = state.org;
       os.addEventListener("change", function () { state.org = os.value; render(); });

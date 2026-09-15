@@ -184,7 +184,10 @@ def test_sub_offices_of_the_same_department_are_one_row(conn):
         _bid(conn, f"Z{i}", "B")
     conn.commit()
     rows = p.by_organisation(conn)
-    assert [r["org"] for r in rows] == ["Corporation of Chennai"]
+    # One row for the department, whichever of its offices placed the tender —
+    # and labelled with the full name plus its initialism, since the portal's
+    # own labels ("MAWS", "PWD") mean nothing to a reader outside Tamil Nadu.
+    assert [r["org"] for r in rows] == ["Corporation of Chennai (CoC)"]
     assert rows[0]["tenders"] == 60
 
 
@@ -198,3 +201,18 @@ def test_a_department_with_no_sub_office_is_not_dropped(conn):
         _bid(conn, f"S{i}", "B")
     conn.commit()
     assert p.by_organisation(conn)[0]["org"] == "Standalone Department"
+
+
+def test_department_initialisms_are_expanded_for_the_reader():
+    """"MAWS" is the second-largest publisher in the archive and reads as
+    nothing outside Tamil Nadu. The expansion lives next to the query rather
+    than in a template so every page naming a department gets one string."""
+    from tenders.web.procurement import org_full_name
+
+    assert org_full_name("MAWS") == "Municipal Administration and Water Supply (MAWS)"
+    assert org_full_name("PWD") == "Public Works Department (PWD)"
+    assert org_full_name("Corporation of Chennai") == "Corporation of Chennai (CoC)"
+    # Anything unmapped passes through unchanged rather than being mangled.
+    assert org_full_name("Department of Sugar") == "Department of Sugar"
+    assert org_full_name("") == ""
+    assert org_full_name(None) is None

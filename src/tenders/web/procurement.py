@@ -196,6 +196,45 @@ def win_rates(conn, limit: int = 15) -> list[dict]:
              "pct": 100.0 * r["wins"] / r["bids"]} for r in rows]
 
 
+# Departments appear on the portal under a mix of full names and bare
+# initialisms, and the initialisms are not obvious outside Tamil Nadu — "MAWS"
+# is the second-largest publisher in the archive and reads as nothing. Expanded
+# here rather than in the template so every page that names a department gets
+# the same string.
+ORG_FULL_NAMES = {
+    "MAWS": "Municipal Administration and Water Supply (MAWS)",
+    "TNEB Limited": "Tamil Nadu Electricity Board (TNEB) Limited",
+    "PWD": "Public Works Department (PWD)",
+    "TWAD": "Tamil Nadu Water Supply and Drainage Board (TWAD)",
+    "Corporation of Chennai": "Corporation of Chennai (CoC)",
+    "Rural Development and Panchayat Raj Department":
+        "Rural Development and Panchayat Raj Department (RDPR)",
+    "Directorate of Town Panchayats": "Directorate of Town Panchayats (DTP)",
+    "Directorate Of Municipal Administration":
+        "Directorate of Municipal Administration (DMA)",
+    "Directorate of Technical Education":
+        "Directorate of Technical Education (DoTE)",
+    "Tamilnadu Newsprint and Papers Limited":
+        "Tamil Nadu Newsprint and Papers Limited (TNPL)",
+    "Tamil Nadu Housing Board": "Tamil Nadu Housing Board (TNHB)",
+    "Tamilnadu State Transport Corporation":
+        "Tamil Nadu State Transport Corporation (TNSTC)",
+    "Tamil Nadu Civil Supplies Corporation":
+        "Tamil Nadu Civil Supplies Corporation (TNCSC)",
+    "Tamilnadu Medical Services Corporation":
+        "Tamil Nadu Medical Services Corporation (TNMSC)",
+    "Tamil Nadu Police Housing Corporation":
+        "Tamil Nadu Police Housing Corporation (TNPHC)",
+    "Tamilnadu Co-op Milk Producers Federation Ltd.":
+        "Tamil Nadu Co-operative Milk Producers Federation (Aavin)",
+}
+
+
+def org_full_name(org: str) -> str:
+    """Full department name with its initialism in brackets, where known."""
+    return ORG_FULL_NAMES.get((org or "").strip(), org)
+
+
 def by_organisation(conn, limit: int = 20) -> list[dict]:
     """Competition per department.
 
@@ -222,7 +261,7 @@ def by_organisation(conn, limit: int = 20) -> list[dict]:
          GROUP BY org
         HAVING tenders >= 50
          ORDER BY tenders DESC LIMIT ?""", (limit,)).fetchall()
-    return [{"org": r["org"], "tenders": r["tenders"],
+    return [{"org": org_full_name(r["org"]), "tenders": r["tenders"],
              "avg_bidders": r["avg_bidders"]} for r in rows]
 
 

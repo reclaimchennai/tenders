@@ -1538,17 +1538,27 @@ html.dv-open{overflow:hidden}
 /* Charts are inline SVG built in orgcharts.js. Colours there step in lightness
    as well as hue and every series is named in a legend, so identity never
    rests on colour alone. */
-.oc-controls{display:flex;flex-wrap:wrap;gap:14px 20px;align-items:end;
-  margin:0 0 18px;padding:14px 16px;background:var(--elevated);
+/* Controls borrow the .rf select idiom used by the browse filters, so the two
+   look like the same app: 42px tall, --radius-sm, accent ring on focus, and a
+   drawn chevron instead of the platform one. */
+.oc-controls{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;
+  margin:18px 0 0;padding:14px 16px;background:var(--elevated);
   border:1px solid var(--line-soft);border-radius:var(--radius)}
-.oc-controls label{display:flex;flex-direction:column;gap:5px;font-size:12px;
-  letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
-.oc-controls select{font:inherit;font-size:14px;text-transform:none;
-  letter-spacing:0;padding:6px 10px;background:var(--panel);color:var(--text);
-  border:1px solid var(--line);border-radius:6px;max-width:min(60vw,320px)}
-.oc-controls select:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.oc-controls label{font-size:11.5px;font-weight:600;letter-spacing:.04em;
+  text-transform:uppercase;color:var(--faint)}
+.oc-select{height:42px;padding:0 34px 0 12px;border-radius:var(--radius-sm);
+  border:1px solid var(--line);background:var(--bg);color:var(--text);
+  font:inherit;font-size:14.5px;max-width:min(70vw,340px);
+  transition:border-color .15s,box-shadow .15s;
+  -webkit-appearance:none;appearance:none;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' fill='none' stroke='%238590a1' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1.5 6 6.5 11 1.5'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 12px center}
+.oc-select:hover{border-color:var(--accent)}
+.oc-select:focus{outline:none;border-color:var(--accent);
+  box-shadow:0 0 0 3px var(--accent-soft)}
 .oc-now{font-size:13px;color:var(--muted);margin-left:auto}
 .oc-now b{color:var(--text)}
+@media (max-width:760px){.oc-select{max-width:100%;flex:1 1 200px}}
 .oc-h3,.oc-chars-block h3{font-size:15px;margin:22px 0 8px;color:var(--text)}
 .oc-inline{color:var(--accent)}
 .oc-scroll{overflow-x:auto}
@@ -1570,4 +1580,18 @@ html.dv-open{overflow:hidden}
 @media (max-width:640px){
   .oc-now{margin-left:0;width:100%}
   .oc-bar{display:none}
+}
+
+/* Tile grid for /db. Phone gets one column and reads top to bottom; desktop
+   packs the cards two-up with charts spanning both, so a wide chart keeps its
+   axis readable while the short tables sit beside each other. */
+.oc-tiles{display:grid;gap:14px;grid-template-columns:1fr;margin-top:18px}
+.oc-tile{margin:0;height:100%}
+@media (min-width:900px){
+  .oc-tiles{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+  .oc-wide{grid-column:1 / -1}
+}
+@media (min-width:1500px){
+  .oc-tiles{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .oc-wide{grid-column:1 / -1}
 }
