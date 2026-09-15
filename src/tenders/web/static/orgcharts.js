@@ -171,8 +171,16 @@
 
   var charts = {};
 
-  function chartShell(id, title, legend, svg) {
-    charts[id] = { title: title };
+  // items: [{label, color}]. Structured rather than pre-built HTML because the
+  // export has to redraw the legend on the canvas — the on-page legend is HTML
+  // beside the SVG, so serialising the SVG alone dropped it from every saved
+  // image, leaving four unlabelled colours.
+  function chartShell(id, title, items, svg) {
+    charts[id] = { title: title, items: items };
+    var legend = items.map(function (it) {
+      return '<span><i class="oc-sw" style="background:' + it.color + '"></i>' +
+        esc(it.label) + "</span>";
+    }).join("");
     return '<div class="oc-legend">' + legend + "</div>" +
       '<div class="oc-chartwrap"><button type="button" class="oc-shot" data-chart="' +
       esc(id) + '" title="Save this chart as an image">' +
@@ -191,8 +199,26 @@
 
     var vb = svgNode.viewBox.baseVal;
     var SW = vb.width, SH = vb.height, SCALE = 2;
-    var padX = 28, headH = 96, footH = 64;
-    var W = SW + padX * 2, H = headH + SH + footH;
+    var padX = 28, headH = 92, footH = 64;
+    var W = SW + padX * 2;
+
+    // Lay the legend out first: its height decides the canvas height. Wrapped
+    // to the chart width, because an office name like "Regional office Central"
+    // beside four others does not fit on one line.
+    var LEG_FONT = "13px system-ui, -apple-system, sans-serif";
+    var measure = document.createElement("canvas").getContext("2d");
+    measure.font = LEG_FONT;
+    var SW_AVAIL = W - padX * 2, SWATCH = 11, GAP_IN = 7, GAP_OUT = 20, LINE_H = 22;
+    var lines = [[]], lineW = 0;
+    (meta.items || []).forEach(function (it) {
+      var w = SWATCH + GAP_IN + measure.measureText(it.label).width;
+      if (lineW && lineW + GAP_OUT + w > SW_AVAIL) { lines.push([]); lineW = 0; }
+      lines[lines.length - 1].push(it);
+      lineW += (lineW ? GAP_OUT : 0) + w;
+    });
+    if (!lines[0].length) lines = [];
+    var legH = lines.length ? lines.length * LINE_H + 10 : 0;
+    var H = headH + legH + SH + footH;
 
     var canvas = document.createElement("canvas");
     canvas.width = W * SCALE; canvas.height = H * SCALE;
@@ -210,10 +236,29 @@
     ctx.font = "14px system-ui, -apple-system, sans-serif";
     ctx.fillText(sub, padX, 66);
 
+    ctx.font = LEG_FONT;
+    ctx.textBaseline = "middle";
+    lines.forEach(function (line, li) {
+      var x = padX, y = headH + li * LINE_H + LINE_H / 2;
+      line.forEach(function (it) {
+        ctx.fillStyle = it.color;
+        // Rounded swatch, matching the 2px radius the page uses.
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(x, y - SWATCH / 2, SWATCH, SWATCH, 2);
+        else ctx.rect(x, y - SWATCH / 2, SWATCH, SWATCH);
+        ctx.fill();
+        x += SWATCH + GAP_IN;
+        ctx.fillStyle = T.muted;
+        ctx.fillText(it.label, x, y);
+        x += measure.measureText(it.label).width + GAP_OUT;
+      });
+    });
+    ctx.textBaseline = "alphabetic";
+
     var svgText = new XMLSerializer().serializeToString(svgNode);
     var img = new Image();
     img.onload = function () {
-      ctx.drawImage(img, padX, headH, SW, SH);
+      ctx.drawImage(img, padX, headH + legH, SW, SH);
       ctx.strokeStyle = T.lineSoft;
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -278,10 +323,7 @@
     }
     return out;
   }
-  function swatch(i, label) {
-    return '<span><i class="oc-sw" style="background:' + series(i) + '"></i>' +
-      esc(label) + "</span>";
-  }
+  function swatch(i, label) { return { label: label, color: series(i) }; }
   function empty() {
     return '<p class="db-sub">Nothing recorded for this department and year.</p>';
   }
@@ -346,8 +388,8 @@
       s += txt(cx, yBase + 20, y, T.muted, 12, null, "middle");
     });
     s += "</svg>";
-    var leg = named.map(function (u, i) { return swatch(i, unitName(u)); }).join("");
-    if (useOther) leg += swatch(5, "Other offices");
+    var leg = named.map(function (u, i) { return swatch(i, unitName(u)); });
+    if (useOther) leg.push(swatch(5, "Other offices"));
     host.innerHTML = chartShell("units", "Tenders published each year, by office", leg, s);
   }
 
@@ -385,7 +427,7 @@
     s += "</svg>";
     host.innerHTML = chartShell(
       "profile", "Published, bid-covered and award recovered",
-      fields.map(function (f, i) { return swatch(i, f[1]); }).join(""), s);
+      fields.map(function (f, i) { return swatch(i, f[1]); }), s);
   }
 
   /* ---------- 3. how many firms actually bid ---------- */
@@ -452,7 +494,7 @@
     s += "</svg>";
     var leg = rows.map(function (x, i) {
       return swatch(i, x.value + " · " + (Math.round(1000 * x.n / total) / 10) + "%");
-    }).join("");
+    });
     return '<div class="oc-pie"><h3 class="oc-h3">' + esc(title) + "</h3>" +
       chartShell(id, title, leg, s) + "</div>";
   }
