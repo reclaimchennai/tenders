@@ -12,7 +12,10 @@ TimeoutStartSec=90min
 Nice=10
 IOSchedulingClass=idle
 CPUSchedulingPolicy=batch
-MemoryMax=1G
+# 2G. The already-archived path set alone is 152 MB at 888,945 files and
+# the walk runs beside it. 1G was sized when the tree was small and was
+# never revisited as it passed half a million files.
+MemoryMax=2G
 
 [Install]
 WantedBy=default.target

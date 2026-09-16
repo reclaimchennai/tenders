@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -88,30 +89,54 @@ def sweep_stale_temp(prefix: str = "htmlarch-", age_s: float = 3600.0,
     return freed
 
 
-def pending_files(conn, root: Path, limit: int = 0) -> list[tuple[str, int]]:
+def pending_files(conn, root: Path, limit: int = 0,
+                  max_bytes: int = 0) -> list[tuple[str, int]]:
     """HTML captures on disk that are not yet recorded as archived.
 
-    Walks the tree rather than driving off the tenders table: a page can exist
-    for a tender row that was later merged or renamed, and the point here is
-    that no byte on this disk is unique to it.
+    Streamed with os.scandir and stopped early, never materialised. The first
+    version did sorted(html_dir.rglob("*")) over the whole tree: at 888,945
+    files that is ~900k Path objects plus a sorted copy of them, on top of the
+    152 MB set of already-archived paths. The unit was OOM-killed at its 1 GB
+    ceiling after ten minutes of walking, having shipped nothing.
+
+    ``max_bytes`` stops the walk once this run has found as much as it can
+    ship, so a tree that is already 99% archived costs a scan rather than a
+    copy of itself.
+
+    Walks rather than driving off the tenders table: a page can exist for a
+    tender row that was later merged or renamed, and the point is that no byte
+    on this disk is unique to it.
     """
     html_dir = root / "data" / "html"
     if not html_dir.is_dir():
         return []
     have = {r[0] for r in conn.execute("SELECT path FROM html_archived")}
     out: list[tuple[str, int]] = []
-    for f in sorted(html_dir.rglob("*")):
-        if not f.is_file():
-            continue
-        rel = str(f.relative_to(root))
-        if rel in have:
-            continue
+    total = 0
+    root_s = str(root)
+    stack = [str(html_dir)]
+    while stack:
         try:
-            out.append((rel, f.stat().st_size))
+            entries = list(os.scandir(stack.pop()))
         except OSError:
             continue
-        if limit and len(out) >= limit:
-            break
+        for e in entries:
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    stack.append(e.path)
+                    continue
+                rel = os.path.relpath(e.path, root_s)
+                if rel in have:
+                    continue
+                size = e.stat(follow_symlinks=False).st_size
+            except OSError:
+                continue
+            out.append((rel, size))
+            total += size
+            if limit and len(out) >= limit:
+                return out
+            if max_bytes and total >= max_bytes:
+                return out
     return out
 
 
@@ -237,7 +262,10 @@ def run(db_path=None, *, limit: int = 0, max_archives: int = 0,
     stats = {"pending": 0, "archived": 0, "archives": 0, "bytes": 0,
              "unreadable": 0, "failed": 0, "dry_run": dry_run}
     try:
-        rows = pending_files(conn, root, limit)
+        # Ask only for as much as this run can ship: max_archives tars at
+        # MAX_ARCHIVE_BYTES each, plus one tar's slack.
+        cap = (max_archives + 1) * MAX_ARCHIVE_BYTES if max_archives else 0
+        rows = pending_files(conn, root, limit, max_bytes=cap)
         stats["pending"] = len(rows)
         _p(f"{len(rows):,} HTML capture(s) not yet on Drive")
         if dry_run or not rows:
