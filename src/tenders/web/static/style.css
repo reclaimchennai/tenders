@@ -1694,3 +1694,4 @@ html.dv-open{overflow:hidden}
 .oc-fig{font-size:22px;font-weight:650;font-variant-numeric:tabular-nums;
   color:var(--text);line-height:1.1}
 .oc-table .oc-sw{display:inline-block;vertical-align:-1px;margin-right:7px}
+.oc-select-sm{max-width:min(70vw,220px)}

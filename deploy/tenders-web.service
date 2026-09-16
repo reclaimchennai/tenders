@@ -20,7 +20,7 @@ RestartSec=5
 # MemoryHigh=1G is ~3.7x the steady state: enough headroom for a burst of
 # concurrent PDF previews and OG-card renders, and it throttles rather than
 # kills — the kernel applies reclaim pressure and the process slows down.
-# MemoryMax=2G is the hard stop. Being OOM-killed here is genuinely cheap:
+# MemoryMax is the hard stop. Being OOM-killed here is genuinely cheap:
 # Restart=always brings the site back in 5 seconds, and a 5-second gap is
 # vastly better than the outcome this cap is protecting against — on
 # 2026-08-15 the web app was starved by a runaway sibling and wedged for an
@@ -35,7 +35,11 @@ RestartSec=5
 # truncated until the process was killed, costing 9.4 GB of a disk that was
 # down to 19 GB free. MemoryMax alone is the better failure mode — a hard
 # limit is an OOM kill, which is loud, recoverable by Restart, and bounded.
-MemoryMax=2G
+# Raised from 2G on 2026-09-16. The /db build peaks near 2 GB — most of it the
+# 1 GB mmap window the read pragmas open over an 11 GB database, plus the
+# dashboard's own working set — so at 2G the page OOM-killed the whole web
+# process on every cache miss and took the site down with it.
+MemoryMax=3G
 
 [Install]
 WantedBy=default.target

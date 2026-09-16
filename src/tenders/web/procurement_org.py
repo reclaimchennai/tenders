@@ -45,6 +45,22 @@ TOP_BIDDERS = 20
 TOP_PRODUCTS = 10
 
 
+# Indian financial years run April to March, so a calendar year straddles two
+# of them and neither can be derived from the other. Rather than aggregate
+# twice, every grouped query also emits which half of the calendar year a row
+# falls in: 'J' for January-March, 'A' for April-December.
+#
+# From that pair the page derives both views. Calendar year is the row's own
+# year; financial year is the same year for an 'A' row and the previous year
+# for a 'J' row. Row counts at most double, against doubling every query.
+#
+# This matters for more than tidiness. The Corporation's own figure of 14,543
+# tenders was quoted for "the last financial year", and read against a calendar
+# year it looked like 3,000 tenders were missing.
+def _part(col: str = "published_date") -> str:
+    return f"CASE WHEN substr({col},6,2) <= '03' THEN 'J' ELSE 'A' END"
+
+
 def _org_expr(col: str = "organisation_chain") -> str:
     """SQL for the department — the first segment of the chain."""
     return (f"CASE WHEN instr({col},'||')>0"
@@ -74,13 +90,13 @@ def org_matrix(conn, orgs: list[str]) -> list[dict]:
         return []
     ph = ",".join("?" * len(orgs))
     rows = conn.execute(
-        f"SELECT {_org_expr()} org, substr(published_date,1,4) y, COUNT(*) n,"
+        f"SELECT {_org_expr()} org, substr(published_date,1,4) y, {_part()} p, COUNT(*) n,"
         "        SUM(CASE WHEN awarded_to IS NOT NULL THEN 1 ELSE 0 END) awarded"
         "   FROM tenders"
         "  WHERE published_date IS NOT NULL AND substr(published_date,1,4) >= ?"
         f"   AND {_org_expr()} IN ({ph})"
-        "  GROUP BY org, y ORDER BY org, y", (FIRST_YEAR, *orgs)).fetchall()
-    return [{"org": r["org"], "year": r["y"], "n": r["n"],
+        "  GROUP BY org, y, p ORDER BY org, y", (FIRST_YEAR, *orgs)).fetchall()
+    return [{"org": r["org"], "year": r["y"], "p": r["p"], "n": r["n"],
              "awarded": r["awarded"]} for r in rows]
 
 
@@ -95,7 +111,7 @@ def org_units(conn, orgs: list[str]) -> list[dict]:
         return []
     ph = ",".join("?" * len(orgs))
     rows = conn.execute(
-        f"SELECT {_org_expr()} org, substr(published_date,1,4) y,"
+        f"SELECT {_org_expr()} org, substr(published_date,1,4) y, {_part()} p,"
         # Second segment: everything after the first '||', up to the next one.
         "        CASE WHEN instr(substr(organisation_chain,"
         "                             instr(organisation_chain,'||')+2),'||')>0"
@@ -110,9 +126,9 @@ def org_units(conn, orgs: list[str]) -> list[dict]:
         "  WHERE published_date IS NOT NULL AND substr(published_date,1,4) >= ?"
         "    AND instr(organisation_chain,'||') > 0"
         f"   AND {_org_expr()} IN ({ph})"
-        "  GROUP BY org, y, unit ORDER BY org, y, n DESC",
+        "  GROUP BY org, y, p, unit ORDER BY org, y, n DESC",
         (FIRST_YEAR, *orgs)).fetchall()
-    return [{"org": r["org"], "year": r["y"],
+    return [{"org": r["org"], "year": r["y"], "p": r["p"],
              "unit": (r["unit"] or "(unnamed office)").strip(),
              "n": r["n"]} for r in rows if r["unit"]]
 
@@ -130,7 +146,7 @@ def org_profile(conn, orgs: list[str]) -> list[dict]:
         return []
     ph = ",".join("?" * len(orgs))
     rows = conn.execute(
-        f"SELECT {_org_expr()} org, substr(t.published_date,1,4) y,"
+        f"SELECT {_org_expr()} org, substr(t.published_date,1,4) y, {_part('t.published_date')} p,"
         "        COUNT(*) published,"
         "        SUM(CASE WHEN EXISTS(SELECT 1 FROM tender_bids b"
         "                              WHERE b.tender_id=t.tender_id)"
@@ -140,8 +156,8 @@ def org_profile(conn, orgs: list[str]) -> list[dict]:
         "  WHERE t.published_date IS NOT NULL"
         "    AND substr(t.published_date,1,4) >= ?"
         f"   AND {_org_expr('t.organisation_chain')} IN ({ph})"
-        "  GROUP BY org, y ORDER BY org, y", (FIRST_YEAR, *orgs)).fetchall()
-    return [{"org": r["org"], "year": r["y"], "published": r["published"],
+        "  GROUP BY org, y, p ORDER BY org, y", (FIRST_YEAR, *orgs)).fetchall()
+    return [{"org": r["org"], "year": r["y"], "p": r["p"], "published": r["published"],
              "with_bids": r["with_bids"], "awarded": r["awarded"]} for r in rows]
 
 
@@ -160,7 +176,7 @@ def org_bidders(conn, orgs: list[str], limit: int = TOP_BIDDERS) -> list[dict]:
     wr = ",".join("?" * len(_WIN_RANKS))
     rows = conn.execute(
         f"SELECT {_org_expr('t.organisation_chain')} org,"
-        "        substr(t.published_date,1,4) y, b.bidder,"
+        f"        substr(t.published_date,1,4) y, {_part('t.published_date')} p, b.bidder,"
         "        COUNT(*) bids,"
         f"       SUM(CASE WHEN b.rank IN ({wr}) THEN 1 ELSE 0 END) wins,"
         "        AVG(bc.n) avg_field"
@@ -173,7 +189,7 @@ def org_bidders(conn, orgs: list[str], limit: int = TOP_BIDDERS) -> list[dict]:
         "    AND t.published_date IS NOT NULL"
         "    AND substr(t.published_date,1,4) >= ?"
         f"   AND {_org_expr('t.organisation_chain')} IN ({ph})"
-        "  GROUP BY org, y, b.bidder"
+        "  GROUP BY org, y, p, b.bidder"
         "  HAVING bids >= 3"
         "  ORDER BY org, y, bids DESC",
         (*_WIN_RANKS, FIRST_YEAR, *orgs)).fetchall()
@@ -187,7 +203,7 @@ def org_bidders(conn, orgs: list[str], limit: int = TOP_BIDDERS) -> list[dict]:
         if kept.get(key, 0) >= limit:
             continue
         kept[key] = kept.get(key, 0) + 1
-        out.append({"org": r["org"], "year": r["y"], "bidder": r["bidder"],
+        out.append({"org": r["org"], "year": r["y"], "p": r["p"], "bidder": r["bidder"],
                     "bids": r["bids"], "wins": r["wins"],
                     "win_pct": round(100.0 * r["wins"] / r["bids"], 1),
                     "avg_field": round(r["avg_field"] or 0, 1)})
@@ -198,18 +214,18 @@ def characteristics(conn) -> dict:
     """What kinds of tender get put up, by year."""
     def by(col: str, limit: int) -> list[dict]:
         rows = conn.execute(
-            f"SELECT substr(published_date,1,4) y, {col} v, COUNT(*) n"
+            f"SELECT substr(published_date,1,4) y, {_part()} p, {col} v, COUNT(*) n"
             "   FROM tenders"
             f"  WHERE published_date IS NOT NULL AND {col} IS NOT NULL"
             "    AND substr(published_date,1,4) >= ?"
-            f"  GROUP BY y, {col} ORDER BY y, n DESC", (FIRST_YEAR,)).fetchall()
+            f"  GROUP BY y, p, {col} ORDER BY y, n DESC", (FIRST_YEAR,)).fetchall()
         kept: dict[str, int] = {}
         out = []
         for r in rows:
             if kept.get(r["y"], 0) >= limit:
                 continue
             kept[r["y"]] = kept.get(r["y"], 0) + 1
-            out.append({"year": r["y"], "value": r["v"], "n": r["n"]})
+            out.append({"year": r["y"], "p": r["p"], "value": r["v"], "n": r["n"]})
         return out
 
     return {"category": by("tender_category", 6),
@@ -226,7 +242,7 @@ def win_rates_by_year(conn, limit: int = 25) -> list[dict]:
     """
     wr = ",".join("?" * len(_WIN_RANKS))
     rows = conn.execute(
-        "SELECT substr(t.published_date,1,4) y, b.bidder,"
+        f"SELECT substr(t.published_date,1,4) y, {_part('t.published_date')} p, b.bidder,"
         "       COUNT(*) bids,"
         f"      SUM(CASE WHEN b.rank IN ({wr}) THEN 1 ELSE 0 END) wins,"
         "       AVG(bc.n) avg_field"
@@ -237,7 +253,7 @@ def win_rates_by_year(conn, limit: int = 25) -> list[dict]:
         " WHERE b.bidder IS NOT NULL AND b.bidder <> '' AND bc.n > 1"
         "   AND t.published_date IS NOT NULL"
         "   AND substr(t.published_date,1,4) >= ?"
-        " GROUP BY y, b.bidder HAVING bids >= 25"
+        " GROUP BY y, p, b.bidder HAVING bids >= 25"
         " ORDER BY y, (wins*1.0/bids) DESC", (*_WIN_RANKS, FIRST_YEAR)).fetchall()
     kept: dict[str, int] = {}
     out = []
@@ -245,7 +261,7 @@ def win_rates_by_year(conn, limit: int = 25) -> list[dict]:
         if kept.get(r["y"], 0) >= limit:
             continue
         kept[r["y"]] = kept.get(r["y"], 0) + 1
-        out.append({"year": r["y"], "bidder": r["bidder"], "bids": r["bids"],
+        out.append({"year": r["y"], "p": r["p"], "bidder": r["bidder"], "bids": r["bids"],
                     "wins": r["wins"],
                     "win_pct": round(100.0 * r["wins"] / r["bids"], 1),
                     "avg_field": round(r["avg_field"] or 0, 1)})
@@ -260,7 +276,7 @@ def pairs_by_year(conn, limit: int = 20) -> list[dict]:
     table offers is a starting point for looking, not a finding.
     """
     rows = conn.execute(
-        "SELECT substr(t.published_date,1,4) y, a.bidder x, b.bidder z,"
+        f"SELECT substr(t.published_date,1,4) y, {_part('t.published_date')} p, a.bidder x, b.bidder z,"
         "       COUNT(*) shared"
         "  FROM tender_bids a"
         "  JOIN tender_bids b ON b.tender_id = a.tender_id AND b.bidder > a.bidder"
@@ -269,7 +285,7 @@ def pairs_by_year(conn, limit: int = 20) -> list[dict]:
         "   AND a.bidder <> '' AND b.bidder <> ''"
         "   AND t.published_date IS NOT NULL"
         "   AND substr(t.published_date,1,4) >= ?"
-        " GROUP BY y, x, z HAVING shared >= 10"
+        " GROUP BY y, p, x, z HAVING shared >= 10"
         " ORDER BY y, shared DESC", (FIRST_YEAR,)).fetchall()
     kept: dict[str, int] = {}
     out = []
@@ -277,7 +293,7 @@ def pairs_by_year(conn, limit: int = 20) -> list[dict]:
         if kept.get(r["y"], 0) >= limit:
             continue
         kept[r["y"]] = kept.get(r["y"], 0) + 1
-        out.append({"year": r["y"], "a": r["x"], "b": r["z"],
+        out.append({"year": r["y"], "p": r["p"], "a": r["x"], "b": r["z"],
                     "shared": r["shared"]})
     return out
 
@@ -295,15 +311,15 @@ def spread_by(conn, orgs: list[str]) -> list[dict]:
     ph = ",".join("?" * len(orgs))
     rows = conn.execute(
         f"SELECT {_org_expr('t.organisation_chain')} org,"
-        "        substr(t.published_date,1,4) y, bc.n nb, COUNT(*) cnt"
+        f"        substr(t.published_date,1,4) y, {_part('t.published_date')} p, bc.n nb, COUNT(*) cnt"
         "   FROM tenders t"
         "   JOIN (SELECT tender_id, COUNT(*) n FROM tender_bids"
         "          GROUP BY tender_id) bc ON bc.tender_id = t.tender_id"
         "  WHERE t.published_date IS NOT NULL"
         "    AND substr(t.published_date,1,4) >= ?"
         f"   AND {_org_expr('t.organisation_chain')} IN ({ph})"
-        "  GROUP BY org, y, nb", (FIRST_YEAR, *orgs)).fetchall()
-    return [{"org": r["org"], "year": r["y"], "bidders": r["nb"],
+        "  GROUP BY org, y, p, nb", (FIRST_YEAR, *orgs)).fetchall()
+    return [{"org": r["org"], "year": r["y"], "p": r["p"], "bidders": r["nb"],
              "tenders": r["cnt"]} for r in rows]
 
 
@@ -320,7 +336,7 @@ def savings_by(conn, orgs: list[str]) -> list[dict]:
     ph = ",".join("?" * len(orgs))
     rows = conn.execute(
         f"SELECT {_org_expr('t.organisation_chain')} org,"
-        "        substr(t.published_date,1,4) y,"
+        f"        substr(t.published_date,1,4) y, {_part('t.published_date')} p,"
         "        (t.tender_value_num - t.award_value_num)*1.0/t.tender_value_num r"
         "   FROM tenders t"
         "  WHERE t.award_value_num > 0 AND t.tender_value_num > 0"
@@ -333,13 +349,13 @@ def savings_by(conn, orgs: list[str]) -> list[dict]:
         v = r["r"]
         if v is None or v < -1.0 or v > 0.99:
             continue
-        buckets.setdefault((r["org"], r["y"]), []).append(v)
+        buckets.setdefault((r["org"], r["y"], r["p"]), []).append(v)
     out = []
-    for (org, y), vals in buckets.items():
+    for (org, y, part), vals in buckets.items():
         vals.sort()
         n = len(vals)
         med = vals[n // 2] if n % 2 else (vals[n // 2 - 1] + vals[n // 2]) / 2
-        out.append({"org": org, "year": y, "n": n,
+        out.append({"org": org, "year": y, "p": part, "n": n,
                     "median": round(100 * med, 1),
                     "mean": round(100 * sum(vals) / n, 1)})
     return out
@@ -352,7 +368,7 @@ def pairs_by_org(conn, orgs: list[str], limit: int = 12) -> list[dict]:
     ph = ",".join("?" * len(orgs))
     rows = conn.execute(
         f"SELECT {_org_expr('t.organisation_chain')} org,"
-        "        substr(t.published_date,1,4) y, a.bidder x, b.bidder z,"
+        f"        substr(t.published_date,1,4) y, {_part('t.published_date')} p, a.bidder x, b.bidder z,"
         "        COUNT(*) shared"
         "   FROM tender_bids a"
         "   JOIN tender_bids b ON b.tender_id = a.tender_id AND b.bidder > a.bidder"
@@ -362,7 +378,7 @@ def pairs_by_org(conn, orgs: list[str], limit: int = 12) -> list[dict]:
         "    AND t.published_date IS NOT NULL"
         "    AND substr(t.published_date,1,4) >= ?"
         f"   AND {_org_expr('t.organisation_chain')} IN ({ph})"
-        "  GROUP BY org, y, x, z HAVING shared >= 5"
+        "  GROUP BY org, y, p, x, z HAVING shared >= 5"
         "  ORDER BY org, y, shared DESC", (FIRST_YEAR, *orgs)).fetchall()
     kept: dict[tuple[str, str], int] = {}
     out = []
@@ -371,7 +387,7 @@ def pairs_by_org(conn, orgs: list[str], limit: int = 12) -> list[dict]:
         if kept.get(key, 0) >= limit:
             continue
         kept[key] = kept.get(key, 0) + 1
-        out.append({"org": r["org"], "year": r["y"], "a": r["x"], "b": r["z"],
+        out.append({"org": r["org"], "year": r["y"], "p": r["p"], "a": r["x"], "b": r["z"],
                     "shared": r["shared"]})
     return out
 
@@ -421,9 +437,9 @@ def stage_flow(matrix: list[dict], orgs: list[str]) -> list[dict]:
     for r in matrix:
         if r["org"] not in keep:
             continue
-        k = (r["org"], r["year"], r["stage"])
+        k = (r["org"], r["year"], r["p"], r["stage"])
         acc[k] = acc.get(k, 0) + r["n"]
-    return [{"org": k[0], "year": k[1], "stage": k[2], "n": v}
+    return [{"org": k[0], "year": k[1], "p": k[2], "stage": k[3], "n": v}
             for k, v in acc.items()]
 
 
@@ -477,13 +493,14 @@ def bodies(conn, limit: int = 40) -> list[dict]:
     return out
 
 
-def stage_matrix(conn) -> list[dict]:
+def stage_matrix(conn, orgs: list[str]) -> list[dict]:
     """One pass over the archive: department, office, year, stage, count.
 
     Both the department view and the body comparison are derived from this in
     Python. Running a prefix query per body instead took 129s for 54 bodies —
     the same work, 54 times — against 43s for this single grouped scan.
     """
+    ph = ",".join("?" * len(orgs))
     unit = ("CASE WHEN instr(substr(t.organisation_chain,"
             "                     instr(t.organisation_chain,'||')+2),'||')>0"
             " THEN substr(substr(t.organisation_chain,"
@@ -494,14 +511,21 @@ def stage_matrix(conn) -> list[dict]:
             "             instr(t.organisation_chain,'||')+2) END")
     rows = conn.execute(
         f"SELECT {_org_expr('t.organisation_chain')} org, {unit} unit,"
-        f"       substr(t.published_date,1,4) y, {_STAGE_SQL} stage, COUNT(*) n"
+        f"       substr(t.published_date,1,4) y, {_part('t.published_date')} p,"
+        f"       {_STAGE_SQL} stage, COUNT(*) n"
         "   FROM tenders t"
         "  WHERE t.published_date IS NOT NULL"
         "    AND substr(t.published_date,1,4) >= ?"
         "    AND t.organisation_chain IS NOT NULL"
-        "  GROUP BY org, unit, y, stage", (FIRST_YEAR,)).fetchall()
+        # Scoped to the departments the page can actually select, including the
+        # parents of every listed local body. Scanning all 400-odd departments
+        # built a matrix the page then threw away, and the build peaked at
+        # 1,998 MB against the web process's 2 GB ceiling — so /db OOM-killed
+        # the whole site on every cache miss.
+        f"   AND {_org_expr('t.organisation_chain')} IN ({ph})"
+        "  GROUP BY org, unit, y, p, stage", (FIRST_YEAR, *orgs)).fetchall()
     return [{"org": r["org"], "unit": (r["unit"] or "").strip() or "(unnamed office)",
-             "year": r["y"], "stage": r["stage"], "n": r["n"]} for r in rows]
+             "year": r["y"], "p": r["p"], "stage": r["stage"], "n": r["n"]} for r in rows]
 
 
 def body_stats(matrix: list[dict], keys: list[str]) -> list[dict]:
@@ -521,13 +545,13 @@ def body_stats(matrix: list[dict], keys: list[str]) -> list[dict]:
     for r in matrix:
         for key in (want.get((r["org"], r["unit"]), []) +
                     want.get((r["org"], None), [])):
-            a = acc.setdefault((key, r["year"], r["stage"]), 0)
-            acc[(key, r["year"], r["stage"])] = a + r["n"]
+            a = acc.setdefault((key, r["year"], r["p"], r["stage"]), 0)
+            acc[(key, r["year"], r["p"], r["stage"])] = a + r["n"]
     # Indexed by position in `keys` rather than by the key itself: a body key
     # is a full chain prefix and repeating it across 1,713 rows is most of the
     # payload for no information.
     pos = {k: i for i, k in enumerate(keys)}
-    return [{"b": pos[k[0]], "year": k[1], "stage": k[2], "n": v}
+    return [{"b": pos[k[0]], "year": k[1], "p": k[2], "stage": k[3], "n": v}
             for k, v in acc.items()]
 
 
@@ -535,7 +559,10 @@ def build(conn) -> dict:
     """Everything the organisation half of /db needs, in one pass."""
     orgs = top_orgs(conn)
     _bodies = bodies(conn)
-    _matrix = stage_matrix(conn)
+    # Every department the page can select, plus the parent of every local
+    # body, so one scan covers the department view and the comparison.
+    _scope = sorted({*orgs, *(b.get("parent") for b in _bodies if b.get("parent"))})
+    _matrix = stage_matrix(conn, _scope)
     return {
         "years": available_years(conn),
         "orgs": orgs,

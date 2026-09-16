@@ -54,7 +54,13 @@
 
   /* ---------- helpers ---------- */
 
+  // mode: "cal" for the calendar year, "fy" for the Indian financial year
+  // (April to March). Both are offered because the bodies themselves quote
+  // financial years — the Corporation's own figure of 14,543 tenders was for
+  // "the last financial year", and read as a calendar year it looked like
+  // 3,000 tenders were missing when they were simply in a different bucket.
   var state = {
+    mode: "cal",
     year: "all",
     org: (function () {
       for (var i = 0; i < DATA.orgs.length; i++) {
@@ -230,7 +236,8 @@
     ctx.fillRect(0, 0, W, H);
 
     var sub = orgName(state.org) + "  ·  " +
-      (state.year === "all" ? "all years, 2019 onward" : state.year);
+      (state.year === "all"
+        ? periodLabel("all") + ", 2019 onward" : periodLabel(state.year));
     ctx.fillStyle = T.text;
     ctx.font = "600 22px system-ui, -apple-system, sans-serif";
     ctx.fillText(meta.title, padX, 42);
@@ -342,9 +349,36 @@
   function empty() {
     return '<p class="db-sub">Nothing recorded for this department and year.</p>';
   }
+  // A row carries its calendar year plus which half of it the row falls in:
+  // "J" for January-March, "A" for April-December. Calendar year is the row's
+  // own year; financial year is the same year for an "A" row and the previous
+  // year for a "J" row.
+  function inPeriod(r) {
+    if (state.year === "all") return true;
+    if (state.mode === "cal") return r.year === state.year;
+    if (r.p === "A") return r.year === state.year;
+    return String(parseInt(r.year, 10) - 1) === state.year;
+  }
+  function periods() {
+    // Financial years are labelled by their opening year, so the list is the
+    // calendar years minus the last one, which has no complete FY yet.
+    var ys = DATA.years.slice().sort();
+    if (state.mode === "cal") return ys;
+    return ys.slice(0, ys.length - 1);
+  }
+  function periodOf(r) {
+    if (state.mode === "cal") return r.year;
+    return r.p === "A" ? r.year : String(parseInt(r.year, 10) - 1);
+  }
+  function periodLabel(y) {
+    if (y === "all") return state.mode === "cal" ? "all years" : "all financial years";
+    if (state.mode === "cal") return y;
+    var n = parseInt(y, 10) + 1;
+    return "FY " + y + "\u2013" + String(n).slice(2);
+  }
   function forOrgYear(list) {
     return list.filter(function (r) {
-      return r.org === state.org && (state.year === "all" || r.year === state.year);
+      return r.org === state.org && inPeriod(r);
     });
   }
 
@@ -353,9 +387,10 @@
   function drawUnits() {
     var host = document.getElementById("oc-units");
     if (!host) return;
-    var years = state.year === "all" ? DATA.years.slice().sort() : [state.year];
+    var years = state.year === "all" ? periods() : [state.year];
     var rows = DATA.units.filter(function (u) {
-      return u.org === state.org && years.indexOf(u.year) >= 0;
+      return u.org === state.org && inPeriod(u) &&
+        (state.year !== "all" || years.indexOf(periodOf(u)) >= 0);
     });
     if (!rows.length) { host.innerHTML = empty(); return; }
 
@@ -372,7 +407,9 @@
     years.forEach(function (y) { byYear[y] = {}; });
     rows.forEach(function (r) {
       var k = idx[r.unit] === undefined ? "__other" : r.unit;
-      byYear[r.year][k] = (byYear[r.year][k] || 0) + r.n;
+      var pk = periodOf(r);
+      if (!byYear[pk]) return;
+      byYear[pk][k] = (byYear[pk][k] || 0) + r.n;
     });
     var max = 0;
     years.forEach(function (y) {
@@ -401,7 +438,8 @@
           " in " + y + "</title></rect>";
       });
       s += txt(cx, yBase - acc - 8, fmt(total), T.text, 11, 600, "middle");
-      s += txt(cx, yBase + 20, y, T.muted, 12, null, "middle");
+      s += txt(cx, yBase + 20, periodLabel(y), T.muted,
+               state.mode === "fy" ? 10 : 12, null, "middle");
     });
     s += "</svg>";
     var leg = named.map(function (u, i) { return swatch(i, unitName(u)); });
@@ -414,9 +452,15 @@
   function drawProfile() {
     var host = document.getElementById("oc-profile");
     if (!host) return;
-    var years = state.year === "all" ? DATA.years.slice().sort() : [state.year];
+    var years = state.year === "all" ? periods() : [state.year];
     var by = {};
-    DATA.profile.forEach(function (p) { if (p.org === state.org) by[p.year] = p; });
+    DATA.profile.forEach(function (r) {
+      if (r.org !== state.org) return;
+      var k = periodOf(r);
+      if (years.indexOf(k) < 0) return;
+      var t = by[k] || (by[k] = { published: 0, with_bids: 0, awarded: 0 });
+      t.published += r.published; t.with_bids += r.with_bids; t.awarded += r.awarded;
+    });
     var max = 0;
     years.forEach(function (y) {
       if (by[y] && by[y].published > max) max = by[y].published;
@@ -439,7 +483,8 @@
           series(k) + '"><title>' + f[1] + ": " + fmt(v) + " in " + y +
           "</title></rect>";
       });
-      s += txt(cx, yBase + 20, y, T.muted, 12, null, "middle");
+      s += txt(cx, yBase + 20, periodLabel(y), T.muted,
+               state.mode === "fy" ? 10 : 12, null, "middle");
     });
     s += "</svg>";
     host.innerHTML = chartShell(
@@ -595,7 +640,7 @@
     var out = "";
     blocks.forEach(function (blk) {
       var rows = DATA.characteristics[blk[0]].filter(function (r) {
-        return state.year === "all" || r.year === state.year;
+        return inPeriod(r);
       });
       var agg = {};
       rows.forEach(function (r) { agg[r.value] = (agg[r.value] || 0) + r.n; });
@@ -714,7 +759,8 @@
       '<th class="num">Mean</th></tr></thead><tbody>';
     rows.forEach(function (r) {
       tn += r.n;
-      s += "<tr><td>" + r.year + "</td><td class=\"num\">" + fmt(r.n) + "</td>" +
+      s += "<tr><td>" + esc(periodLabel(periodOf(r))) + "</td><td class=\"num\">" +
+        fmt(r.n) + "</td>" +
         '<td class="num"><b>' + r.median + "%</b></td>" +
         '<td class="num">' + r.mean + "%</td></tr>";
     });
@@ -765,7 +811,7 @@
     var host = document.getElementById("oc-stages");
     if (!host) return;
     var rows = DATA.stage_flow.filter(function (r) {
-      return r.org === state.org && (state.year === "all" || r.year === state.year);
+      return r.org === state.org && inPeriod(r);
     });
     if (!rows.length) { host.innerHTML = empty(); return; }
     var agg = {}, total = 0;
@@ -790,11 +836,11 @@
 
   var cmp = { a: null, b: null };
 
-  function bodyAgg(idx, year) {
+  function bodyAgg(idx) {
     var agg = {}, total = 0;
     DATA.body_stats.forEach(function (r) {
       if (r.b !== idx) return;
-      if (year !== "all" && r.year !== year) return;
+      if (!inPeriod(r)) return;
       agg[r.stage] = (agg[r.stage] || 0) + r.n;
       total += r.n;
     });
@@ -803,7 +849,7 @@
 
   function bodyCard(idx) {
     var b = DATA.bodies[idx];
-    var d = bodyAgg(idx, state.year);
+    var d = bodyAgg(idx);
     if (!d.total) {
       return '<div class="oc-cmp-side"><h3 class="oc-h3">' + esc(b.label) +
         '</h3><p class="db-sub">Nothing published in this year.</p></div>';
@@ -863,7 +909,7 @@
       if (t) t.textContent = orgName(state.org);
     });
     var y = document.getElementById("oc-year-title");
-    if (y) y.textContent = state.year === "all" ? "all years" : state.year;
+    if (y) y.textContent = periodLabel(state.year);
     requestAnimationFrame(function () {
       nodes.forEach(function (n) { if (n) n.classList.remove("oc-fading"); });
     });
@@ -874,15 +920,32 @@
     if (b) { e.preventDefault(); exportChart(b); }
   });
 
+  function fillYears(ys) {
+    ys.innerHTML = '<option value="all">' +
+      (state.mode === "cal" ? "All years" : "All financial years") + "</option>" +
+      periods().slice().reverse().map(function (y) {
+        return '<option value="' + y + '">' + esc(periodLabel(y)) + "</option>";
+      }).join("");
+    // A year that does not exist in the other classification falls back to
+    // "all" rather than silently showing an empty page.
+    if (state.year !== "all" && periods().indexOf(state.year) < 0) state.year = "all";
+    ys.value = state.year;
+  }
+
   function controls() {
     var ys = document.getElementById("oc-year");
     var os = document.getElementById("oc-org");
+    var ms = document.getElementById("oc-mode");
+    if (ms) {
+      ms.value = state.mode;
+      ms.addEventListener("change", function () {
+        state.mode = ms.value;
+        if (ys) fillYears(ys);
+        render(true);
+      });
+    }
     if (ys) {
-      ys.innerHTML = '<option value="all">All years</option>' +
-        DATA.years.map(function (y) {
-          return '<option value="' + y + '">' + y + "</option>";
-        }).join("");
-      ys.value = state.year;
+      fillYears(ys);
       ys.addEventListener("change", function () {
         state.year = ys.value; render(true);
       });
