@@ -10,10 +10,11 @@
 # it, new documents the scraper writes exist ONLY on local disk with no backup.
 #
 # Idempotent (rclone copy --size-only skips anything already matching), so it
-# is safe to run as often as you like. Bounded by a hard timeout so a stuck run
-# can never block the next one indefinitely, mirroring the fix applied to
-# backup.sh on the same day. See ~/projects/tender/INCIDENT-2026-09-02.md for
-# the full story.
+# is safe to run as often as you like; each run costs one Class B HEAD per
+# local file waiting to upload, so it is also cheap to run often. Bounded by a
+# hard timeout so a stuck run can never block the next one indefinitely,
+# mirroring the fix applied to backup.sh on the same day. See
+# ~/projects/tender/INCIDENT-2026-09-02.md for the full story.
 
 set -uo pipefail
 
@@ -53,17 +54,46 @@ echo "$(date -u '+%F %T') starting sync" >>"${LOG}"
 # database is the authority on durability, not the path, and these patterns
 # are only an approximation of it.
 #
+# --files-from, not a directory walk. THIS IS WHAT THE BILL WAS.
+#
+# rclone copying a local tree to S3 walks it directory by directory and issues
+# a ListObjects for each, and ListObjects is a Class A operation ($4.50 per
+# million past the first million a month). data/docs holds ~355k tender
+# directories, and after reclaim and retention have done their work 99% of
+# them are empty: on 2026-10-03 there were 5,062 files in 354,939 directories,
+# only 49 of them destined for R2. A 90-second probe counted 6,799 listings
+# and one HEAD. Six runs a day of that was the bulk of the 12.55M Class A
+# operations on the Aug 29 - Sep 28 bill ($58.50 of $70.55).
+#
+# Instead: find the files locally (a stat walk, free), hand rclone exactly
+# those, and --no-traverse so it HEADs each one (Class B, 10M free) rather
+# than listing anything. Cost now scales with files waiting to upload, not
+# with how many tenders have ever been captured.
+#
 # --ignore-errors: tenders-reclaim runs hourly and deletes a local file the
 # instant R2 already has it verified. When that happens in the few seconds
-# between this rclone listing a file and reading it, the file is genuinely
-# gone — not corrupted — and R2 already holds the correct bytes. Without this
-# flag rclone logged "corrupted on transfer" and burned a full retry sequence
-# on a file that needed no action.
-timeout 2h rclone copy "${SRC}" "${DST}" --size-only --ignore-errors \
-    --exclude "*/stages/**" --exclude "*/aoc/**" \
-    --transfers 16 --checkers 16 --s3-chunk-size 16M --timeout 3m --contimeout 30s \
-    --stats-one-line --stats 5m --log-file "${LOG}" --log-level NOTICE
-rc=$?
+# between this script listing a file and rclone reading it, the file is
+# genuinely gone — not corrupted — and R2 already holds the correct bytes.
+FILES="$(mktemp)"
+RUNLOG="$(mktemp)"
+trap 'rm -f "${FILES}" "${RUNLOG}"' EXIT
+( cd "${SRC}" && find . -type f -not -path "*/stages/*" -not -path "*/aoc/*" -printf '%P\n' ) >"${FILES}"
+nfiles=$(wc -l <"${FILES}")
+rc=0
+if (( nfiles > 0 )); then
+  timeout 2h rclone copy "${SRC}" "${DST}" --files-from-raw "${FILES}" --no-traverse \
+      --size-only --ignore-errors \
+      --transfers 16 --checkers 16 --s3-chunk-size 16M --timeout 3m --contimeout 30s \
+      --stats-one-line --stats 5m --log-file "${RUNLOG}" --log-level INFO
+  rc=$?
+  grep -vE "INFO  : .*: (Copied|Unchanged|Size and modification)" "${RUNLOG}" >>"${LOG}" || true
+fi
+copied=$(grep -c ": Copied" "${RUNLOG}" || true)
+echo "$(date -u '+%F %T') ${nfiles} candidate file(s), ${copied} uploaded" >>"${LOG}"
+# Meter what this run cost: one HEAD per candidate, one PUT per upload.
+TENDERS_R2_SOURCE=r2-sync "${HOME}/projects/tender/.venv/bin/python" -c \
+    "from tenders.objstore import record_ops; record_ops('r2-sync', a=${copied:-0}, b=${nfiles:-0})" \
+    || echo "$(date -u '+%F %T') could not record operation counts" >>"${LOG}"
 if (( rc == 124 )); then
   echo "$(date -u '+%F %T') sync hit its 2h cap -- resumes next run (idempotent)" >>"${LOG}"
 elif (( rc != 0 )); then

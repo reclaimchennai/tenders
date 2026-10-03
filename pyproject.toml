@@ -96,3 +96,8 @@ where = ["src"]
 # silently transliterates "Class" into Tamil syllables.
 [tool.setuptools.package-data]
 tenders = ["data/*.txt"]
+
+[tool.pytest.ini_options]
+# Without this a bare `pytest` collects from the project root and walks data/,
+# which holds ~1.2M files: it sat in "collecting" for eight minutes at 1.4 GB.
+testpaths = ["tests"]

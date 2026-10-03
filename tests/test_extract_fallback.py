@@ -144,3 +144,34 @@ def test_a_successful_object_store_fetch_still_extracts(tmp_path, monkeypatch):
     text, method = ext._extract_for_row("data/docs/T/gone.txt", tmp_path,
                                         cfg=None, doc_timeout=5.0)
     assert (text, method) == ("recovered text", "text")
+
+
+def test_a_failed_document_is_not_refetched_every_retry_pass():
+    """Retry passes took every failed document every time.
+
+    On 2026-10-03 all 261 'error' rows had been re-attempted that day: corrupt
+    PDFs that fail identically each time, each re-downloaded from R2 for the
+    purpose — a billed GET per document per pass, forever. Deterministic
+    failures wait a week; transport failures come back within hours.
+    """
+    import datetime as dt
+    import sqlite3
+
+    now = dt.datetime(2026, 10, 3, 12, 0, tzinfo=dt.timezone.utc)
+
+    def ago(hours):
+        return (now - dt.timedelta(hours=hours)).isoformat(timespec="seconds")
+
+    c = sqlite3.connect(":memory:")
+    c.execute("CREATE TABLE t (id, method, extracted_at)")
+    c.executemany("INSERT INTO t VALUES (?, ?, ?)", [
+        (1, "error", ago(2)),        # corrupt PDF tried this morning: wait
+        (2, "error", ago(24 * 8)),   # a week on: try once more
+        (3, "deferred", ago(2)),     # transport blip two hours ago: wait
+        (4, "deferred", ago(7)),     # past six hours: retry
+        (5, "missing", ago(7)),
+        (6, "pdf_layer", ago(24 * 30)),  # succeeded: never
+    ])
+    sql, params = ext._retry_clause(now)
+    got = [r[0] for r in c.execute(f"SELECT id FROM t WHERE 0 {sql} ORDER BY id", params)]
+    assert got == [2, 4, 5]

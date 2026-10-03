@@ -202,3 +202,89 @@ def test_a_bundle_with_no_text_of_its_own_is_still_reclaimable(archive, monkeypa
     size = archive["doc"].stat().st_size
     monkeypatch.setattr(objstore, "head", lambda p, **k: {"size": size, "etag": "x"})
     assert objstore.reclaim(archive["db"], dry_run=False)["removed"] == 1
+
+
+# ---------------------------------------------------------------------------
+# What R2 operations cost
+# ---------------------------------------------------------------------------
+
+def test_reclaim_never_asks_the_bucket_about_a_document_it_does_not_hold(archive, monkeypatch):
+    """Durable documents under stages/ and aoc/ are excluded from R2 by design.
+
+    reclaim HEADed every one of them every hour anyway: ~4,900 guaranteed 404s
+    an hour, and a 404 HEAD is still a billed Class B request. Part of the
+    24.7M Class B operations on the Aug 29 - Sep 28 2026 bill.
+    """
+    root = archive["root"]
+    (root / "data" / "docs" / "T" / "stages").mkdir()
+    award = root / "data" / "docs" / "T" / "stages" / "aoc.pdf"
+    award.write_bytes(b"%PDF award")
+    c = sqlite3.connect(archive["db"])
+    c.execute("INSERT INTO documents (id, tender_id, filename, section, status,"
+              " source, stored_path, byte_size, downloaded_at, first_seen_at)"
+              " VALUES (2,'T','aoc.pdf','Award of Contract','captured','scraped',"
+              " 'data/docs/T/stages/aoc.pdf', ?, '2026-01-01T00:00:00+00:00',"
+              " '2026-01-01T00:00:00+00:00')", (award.stat().st_size,))
+    c.execute("INSERT INTO doc_text VALUES (2, 'award', 'pdf_layer', 5,"
+              " '2026-01-01T00:00:00+00:00')")
+    c.commit(); c.close()
+    asked = []
+    monkeypatch.setattr(objstore, "head", lambda p, **k: asked.append(p) or None)
+    objstore.reclaim(archive["db"], dry_run=False)
+    assert asked == ["data/docs/T/a.pdf"], "only the non-durable document is asked about"
+    assert award.exists()
+
+
+def test_a_non_durable_document_in_an_excluded_path_is_still_checked(archive, monkeypatch):
+    """r2_strays uploads the rare non-durable document that lands under stages/,
+    so reclaim must still be able to free it once R2 holds it."""
+    root = archive["root"]
+    (root / "data" / "docs" / "T" / "stages").mkdir()
+    stray = root / "data" / "docs" / "T" / "stages" / "nit.pdf"
+    stray.write_bytes(b"%PDF nit")
+    c = sqlite3.connect(archive["db"])
+    c.execute("INSERT INTO documents (id, tender_id, filename, section, status,"
+              " source, stored_path, byte_size, downloaded_at, first_seen_at)"
+              " VALUES (2,'T','nit.pdf','NIT Document','captured','scraped',"
+              " 'data/docs/T/stages/nit.pdf', ?, '2026-01-01T00:00:00+00:00',"
+              " '2026-01-01T00:00:00+00:00')", (stray.stat().st_size,))
+    c.execute("INSERT INTO doc_text VALUES (2, 'nit', 'pdf_layer', 3,"
+              " '2026-01-01T00:00:00+00:00')")
+    c.commit(); c.close()
+    asked = []
+    monkeypatch.setattr(objstore, "head", lambda p, **k: asked.append(p) or None)
+    objstore.reclaim(archive["db"], dry_run=False)
+    assert "data/docs/T/stages/nit.pdf" in asked
+
+
+def test_every_signed_request_is_metered_by_class():
+    """Nothing counted operations, so a $67 operations bill was invisible until
+    the invoice. GET/HEAD are Class B, PUT is Class A, DELETE is free."""
+    cfg = {"endpoint": "https://acct.r2.cloudflarestorage.com", "key": "AK",
+           "secret": "SK", "region": "auto"}
+    for m in ("GET", "HEAD", "HEAD", "PUT", "DELETE"):
+        objstore._sign(cfg, m, "docs/T/a.pdf")
+    objstore.record_ops("r2-sync", a=5, b=50)
+    use = objstore.meter_usage(days=7)
+    assert use["by_class"] == {"A": 6, "B": 53}
+    assert use["by_source"][("r2-sync", "B")] == 50
+
+
+def test_the_meter_projects_past_the_free_allowance():
+    objstore.record_ops("walker", a=400_000)
+    use = objstore.meter_usage(days=7)
+    assert use["projected_month"]["A"] > objstore.FREE_PER_MONTH["A"]
+    assert use["projected_cost"] > 0
+    assert use["max_day"]["A"] == 400_000
+
+
+def test_the_sync_never_walks_the_tree():
+    """rclone walking data/docs issues one ListObjects (Class A) per directory,
+    and there are ~355k mostly-empty ones. That was most of 12.55M Class A
+    operations. The sync must hand rclone an explicit file list instead."""
+    import pathlib
+    script = (pathlib.Path(__file__).resolve().parents[1] / "deploy" / "r2-sync.sh").read_text()
+    code = "\n".join(l for l in script.splitlines() if not l.lstrip().startswith("#"))
+    assert "--files-from-raw" in code and "--no-traverse" in code
+    assert "--fast-list" not in code
+    assert "record_ops" in code, "the sync must meter its own operations"

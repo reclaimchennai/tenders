@@ -70,6 +70,13 @@ DISK_CRITICAL_GB = 4.0
 # A temp directory older than this belongs to a dead run.
 STALE_TEMP_HOURS = 2.0
 
+# R2 operation pace. The Aug 29 - Sep 28 2026 bill was $67.50 in operations
+# against $3.05 of storage, and no check here looked at operations at all. WARN
+# when the metered pace would leave the free allowance this month; CRITICAL on
+# a single day that alone burns a large share of it, which is what a job
+# walking the bucket or re-reading the archive on a loop looks like.
+R2_DAY_CRITICAL = {"A": 150_000, "B": 1_500_000}
+
 
 # How long to leave a restarted extractor alone before considering another.
 # Long enough that a genuinely broken job surfaces as a repeating warning
@@ -434,6 +441,31 @@ def main() -> int:
                 warn.append(
                     f"{unit} was killed {kills} time(s) in the last hour but is "
                     f"still advancing; the queue tail is heavy, not stuck.")
+
+        # --- 5c. R2 operations, which cost twenty times the storage last month.
+        try:
+            from tenders import objstore
+            use = objstore.meter_usage(days=7)
+        except Exception as exc:  # noqa: BLE001 - a broken meter is a WARN, not a crash
+            warn.append(f"could not read the R2 operation meter: {exc}")
+        else:
+            def _top(cls: str) -> str:
+                rows = sorted(((n, s) for (s, c), n in use["by_source"].items() if c == cls),
+                              reverse=True)[:3]
+                return ", ".join(f"{s} {n:,}" for n, s in rows) or "nothing metered"
+            for cls in ("A", "B"):
+                if use["max_day"].get(cls, 0) >= R2_DAY_CRITICAL[cls]:
+                    critical.append(
+                        f"R2 Class {cls}: {use['max_day'][cls]:,} operations in one day "
+                        f"(free allowance is {objstore.FREE_PER_MONTH[cls]:,} a month). "
+                        f"Last 7 days by source: {_top(cls)}. Something is walking "
+                        f"the bucket or re-reading the archive on a loop.")
+                elif use["projected_month"][cls] > objstore.FREE_PER_MONTH[cls]:
+                    warn.append(
+                        f"R2 Class {cls} pace projects {use['projected_month'][cls]:,} "
+                        f"operations this month, past the free "
+                        f"{objstore.FREE_PER_MONTH[cls]:,} (est. ${use['projected_cost']:.2f}). "
+                        f"Last 7 days by source: {_top(cls)}.")
 
         # --- 6. Temp directories from killed runs, which caused the disk event.
         import tempfile

@@ -31,8 +31,12 @@ import datetime as _dt
 import hashlib
 import hmac
 import logging
+import atexit
 import os
+import sqlite3
+import sys
 import threading
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -60,6 +64,8 @@ BUCKET = os.environ.get("TENDERS_R2_BUCKET", "tenders")
 # Kept as a constant because the uploader and this reader must agree exactly,
 # and a mismatch is invisible until a document 404s.
 LOCAL_PREFIX = "data/"
+# Paths r2-sync.sh excludes. Must match its --exclude list.
+R2_EXCLUDED_PATH_FRAGMENTS = ("/stages/", "/aoc/")
 
 _conf_lock = threading.Lock()
 _conf: dict | None = None
@@ -116,6 +122,150 @@ def object_key(stored_path: str) -> str:
     return p
 
 
+# ---------------------------------------------------------------------------
+# Metering: every billable request is counted
+# ---------------------------------------------------------------------------
+#
+# The Aug 29 - Sep 28 2026 bill was $70.55, of which storage was $3.05. The
+# rest was operations: 12.55M Class A ($58.50) and 24.7M Class B ($9.00),
+# against free allowances of 1M and 10M. Nothing here could have said so,
+# because nothing counted them. Two jobs did nearly all of it, both quietly:
+#
+#   * r2-sync walked 355k local tender directories, 99% of them empty, and
+#     rclone issues one ListObjects (Class A) per directory it walks. Six
+#     times a day.
+#   * reclaim HEADed every local file each hour, including ~4,900 award and
+#     stage-summary documents R2 deliberately never holds. Every one was a
+#     guaranteed 404, and a 404 HEAD is still a billed Class B request.
+#
+# So every request this module signs is counted here, r2-sync adds its own
+# rclone traffic, and archive_health alarms when the pace would leave the free
+# allowance. Buffered in memory and flushed in batches: a meter that cost a
+# database write per HEAD would be its own problem.
+#
+# Classes per Cloudflare's R2 pricing: writes and listings are Class A, reads
+# and HEADs are Class B, DELETE is free.
+OP_CLASS = {"PUT": "A", "POST": "A", "LIST": "A", "GET": "B", "HEAD": "B"}
+# R2's free allowance per month. Anything past this is billed.
+FREE_PER_MONTH = {"A": 1_000_000, "B": 10_000_000}
+PRICE_PER_MILLION = {"A": 4.50, "B": 0.36}
+METER_PATH = Path(os.environ.get(
+    "TENDERS_R2_METER",
+    Path(__file__).resolve().parents[2] / "data" / "r2_meter.db"))
+_METER_FLUSH_OPS = 200
+_METER_FLUSH_S = 60.0
+
+_meter_lock = threading.Lock()
+_meter_buf: dict[tuple[str, str], int] = {}
+_meter_last_flush = time.monotonic()
+
+
+def _meter_source() -> str:
+    return os.environ.get("TENDERS_R2_SOURCE") or Path(sys.argv[0] or "python").name
+
+
+def _meter_connect() -> sqlite3.Connection:
+    conn = sqlite3.connect(METER_PATH, timeout=10)
+    conn.execute("CREATE TABLE IF NOT EXISTS r2_ops (day TEXT, source TEXT,"
+                 " class TEXT, n INTEGER, PRIMARY KEY (day, source, class))")
+    return conn
+
+
+def record_ops(source: str | None = None, *, a: int = 0, b: int = 0) -> None:
+    """Count requests made outside this module (rclone, mostly)."""
+    with _meter_lock:
+        src = source or _meter_source()
+        if a:
+            _meter_buf[(src, "A")] = _meter_buf.get((src, "A"), 0) + a
+        if b:
+            _meter_buf[(src, "B")] = _meter_buf.get((src, "B"), 0) + b
+    flush_meter()
+
+
+def _count(method: str) -> None:
+    cls = OP_CLASS.get(method)
+    if cls is None:
+        return
+    with _meter_lock:
+        k = (_meter_source(), cls)
+        _meter_buf[k] = _meter_buf.get(k, 0) + 1
+        due = (sum(_meter_buf.values()) >= _METER_FLUSH_OPS
+               or time.monotonic() - _meter_last_flush >= _METER_FLUSH_S)
+    if due:
+        flush_meter()
+
+
+def flush_meter() -> None:
+    """Write buffered counts. Never raises: a meter must not break a read."""
+    global _meter_last_flush
+    with _meter_lock:
+        if not _meter_buf:
+            return
+        pending = dict(_meter_buf)
+        _meter_buf.clear()
+        _meter_last_flush = time.monotonic()
+    day = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%d")
+    try:
+        conn = _meter_connect()
+        with conn:
+            conn.executemany(
+                "INSERT INTO r2_ops (day, source, class, n) VALUES (?, ?, ?, ?)"
+                " ON CONFLICT (day, source, class) DO UPDATE SET n = n + excluded.n",
+                [(day, src, cls, n) for (src, cls), n in pending.items()])
+        conn.close()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("could not record R2 operation counts: %s", exc)
+
+
+atexit.register(flush_meter)
+
+
+def meter_usage(days: int = 7) -> dict:
+    """Counted operations over the last ``days`` complete-or-current days.
+
+    Returns {"days": n, "by_class": {"A": n, "B": n}, "by_source": {(src, cls):
+    n}, "max_day": {"A": n, "B": n}, "projected_month": {...}, "projected_cost"}.
+    """
+    flush_meter()
+    out = {"days": days, "by_class": {"A": 0, "B": 0}, "by_source": {},
+           "max_day": {"A": 0, "B": 0}}
+    if not METER_PATH.exists():
+        out["projected_month"] = {"A": 0, "B": 0}
+        out["projected_cost"] = 0.0
+        return out
+    since = (_dt.datetime.now(_dt.timezone.utc)
+             - _dt.timedelta(days=days - 1)).strftime("%Y-%m-%d")
+    conn = _meter_connect()
+    try:
+        rows = conn.execute("SELECT day, source, class, n FROM r2_ops WHERE day >= ?",
+                            (since,)).fetchall()
+        first = conn.execute("SELECT min(day) FROM r2_ops").fetchone()[0]
+    finally:
+        conn.close()
+    per_day: dict[tuple[str, str], int] = {}
+    for day, src, cls, n in rows:
+        out["by_class"][cls] = out["by_class"].get(cls, 0) + n
+        out["by_source"][(src, cls)] = out["by_source"].get((src, cls), 0) + n
+        per_day[(day, cls)] = per_day.get((day, cls), 0) + n
+    for (day, cls), n in per_day.items():
+        out["max_day"][cls] = max(out["max_day"].get(cls, 0), n)
+    # Pace over the days actually metered, so a meter installed this morning
+    # does not read as a seventh of the real rate.
+    if first:
+        covered = (_dt.datetime.now(_dt.timezone.utc).date()
+                   - max(_dt.date.fromisoformat(first), _dt.date.fromisoformat(since))).days
+        covered = max(covered, 0) + 1
+    else:
+        covered = days
+    hours = max((covered - 1) * 24 + _dt.datetime.now(_dt.timezone.utc).hour + 1, 1)
+    out["projected_month"] = {c: int(out["by_class"].get(c, 0) * 720 / hours)
+                              for c in ("A", "B")}
+    out["projected_cost"] = round(sum(
+        max(out["projected_month"][c] - FREE_PER_MONTH[c], 0) / 1e6 * PRICE_PER_MILLION[c]
+        for c in ("A", "B")), 2)
+    return out
+
+
 def _sign(cfg: dict, method: str, key: str, *,
           extra_headers: dict | None = None) -> tuple[str, dict]:
     """SigV4-sign one request. Returns (url, headers).
@@ -124,6 +274,7 @@ def _sign(cfg: dict, method: str, key: str, *,
     no body, and it is what lets a Range request be signed without reading
     anything. R2 accepts it exactly as S3 does.
     """
+    _count(method)
     host = urllib.parse.urlsplit(cfg["endpoint"]).netloc
     # Each path segment is encoded, but the separators are not — an S3 key with
     # a space or a "#" in it (this archive has both, e.g. "BOQ Comparative
@@ -351,6 +502,10 @@ def reclaim(db_path=None, *, limit: int = 0, min_age_days: int = 0,
         _p("no object store configured; nothing to do")
         return stats
     _RETRYABLE_SQL = _retryable_sql()
+    from .retention import PORTAL_DURABLE
+    _DURABLE_SQL = ", ".join(f"'{x}'" for x in PORTAL_DURABLE)
+    _EXCLUDED_PATH_SQL = " OR ".join(f"d.stored_path LIKE '%{f}%'"
+                                     for f in R2_EXCLUDED_PATH_FRAGMENTS)
     try:
         sql = ("SELECT d.id, d.stored_path, d.byte_size FROM documents d"
                " WHERE d.status='captured' AND d.stored_path IS NOT NULL"
@@ -369,7 +524,16 @@ def reclaim(db_path=None, *, limit: int = 0, min_age_days: int = 0,
                # 14,794 of them locally forever.
                f" AND EXISTS (SELECT 1 FROM doc_text x"
                f"             WHERE x.document_id = d.id"
-               f"               AND x.method NOT IN ({_RETRYABLE_SQL}))")
+               f"               AND x.method NOT IN ({_RETRYABLE_SQL}))"
+               # Never ask the bucket about a document it deliberately does
+               # not hold. r2-sync excludes */stages/ and */aoc/, and
+               # r2_strays uploads only the non-durable documents found there,
+               # so a durable document in those paths is never in R2: asking
+               # was a guaranteed 404, and a 404 HEAD is still a billed Class B
+               # request. ~4,900 of them an hour, every hour, for documents
+               # that retention frees once Drive holds them.
+               f" AND NOT (d.section IN ({_DURABLE_SQL})"
+               f"          AND ({_EXCLUDED_PATH_SQL}))")
         if min_age_days:
             sql += (f" AND d.downloaded_at < datetime('now','-{int(min_age_days)} days')")
         # By stored_path, matching the order the uploader walks the tree.

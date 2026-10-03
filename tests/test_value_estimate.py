@@ -233,7 +233,7 @@ def test_scan_writes_only_the_derived_columns(tmp_path):
 
     db = tmp_path / "t.db"
     _seed(db)
-    assert scan_all(db) == {"examined": 1, "estimated": 1, "withdrawn": 0}
+    assert scan_all(db) == {"examined": 1, "estimated": 1, "withdrawn": 0, "unchanged_skipped": 0}
     conn = sqlite3.connect(db)
     row = conn.execute(
         "SELECT tender_value_num, value_estimated_num, value_estimated_source,"
@@ -272,7 +272,7 @@ def test_an_estimate_is_withdrawn_when_its_evidence_goes(tmp_path):
     conn.commit()
     conn.close()
     assert scan_all(db, refresh=True) == {"examined": 1, "estimated": 0,
-                                          "withdrawn": 1}
+                                          "withdrawn": 1, "unchanged_skipped": 0}
     conn = sqlite3.connect(db)
     assert conn.execute("SELECT value_estimated_num, value_estimated_source "
                         "FROM tenders").fetchone() == (None, None)
@@ -286,7 +286,7 @@ def test_scan_is_idempotent(tmp_path):
     _seed(db)
     scan_all(db)
     # Without --refresh an already-estimated tender is not re-read at all.
-    assert scan_all(db) == {"examined": 0, "estimated": 0, "withdrawn": 0}
+    assert scan_all(db) == {"examined": 0, "estimated": 0, "withdrawn": 0, "unchanged_skipped": 0}
     # With it, the same evidence yields the same number.
     assert scan_all(db, refresh=True)["estimated"] == 1
     conn = sqlite3.connect(db)
@@ -398,7 +398,7 @@ def test_a_tender_with_no_readable_notice_is_never_queued(tmp_path):
     conn.execute("DELETE FROM doc_text")
     conn.commit()
     conn.close()
-    assert scan_all(db) == {"examined": 0, "estimated": 0, "withdrawn": 0}
+    assert scan_all(db) == {"examined": 0, "estimated": 0, "withdrawn": 0, "unchanged_skipped": 0}
 
 
 def test_an_estimate_is_still_re_examined_after_its_document_is_gone(tmp_path):
@@ -420,8 +420,34 @@ def test_an_estimate_is_still_re_examined_after_its_document_is_gone(tmp_path):
     conn.commit()
     conn.close()
     assert scan_all(db, refresh=True) == {"examined": 1, "estimated": 0,
-                                          "withdrawn": 1}
+                                          "withdrawn": 1, "unchanged_skipped": 0}
     conn = sqlite3.connect(db)
     assert conn.execute(
         "SELECT value_estimated_num FROM tenders").fetchone()[0] is None
     conn.close()
+
+
+def test_a_tender_with_nothing_to_estimate_is_not_reread_until_its_inputs_change(tmp_path):
+    """A job that can never finish.
+
+    On 2026-10-03 every two-hour run examined the same 7,420 tenders, estimated
+    none, spent 1h50m of CPU doing it, and the third hit its start timeout.
+    A "nothing here" verdict is remembered against a signature of the inputs,
+    and only a change to those inputs brings the tender back.
+    """
+    from tenders.value_estimate import scan_all
+
+    db = tmp_path / "t.db"
+    _seed(db, emd="NA", notice="This notice states no value and no EMD at all. " * 3)
+    first = scan_all(db)
+    assert first["examined"] == 1 and first["estimated"] == 0
+    assert scan_all(db)["unchanged_skipped"] == 1, "unchanged inputs: not re-read"
+
+    conn = sqlite3.connect(db)
+    conn.execute("UPDATE doc_text SET text = ?, extracted_at = '2099-01-01T00:00:00+00:00'",
+                 (PWD_NOTICE,))
+    conn.execute("UPDATE tenders SET emd_raw = '1,31,000'")
+    conn.commit(); conn.close()
+    again = scan_all(db)
+    assert again["unchanged_skipped"] == 0 and again["estimated"] == 1, \
+        "a re-extracted notice must be read again"

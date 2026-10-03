@@ -18,6 +18,7 @@ documents behind it.
 from __future__ import annotations
 
 import contextlib
+import datetime as _dt
 import logging
 import re
 import signal
@@ -103,6 +104,18 @@ WORKER_ADDRESS_SPACE_BYTES = 1_400_000_000
 # "deferred" is a fetch that failed for transport reasons rather than
 # because the document is gone — always worth another attempt.
 RETRYABLE_METHODS = ("error", "missing", "timeout", "deferred")
+
+# How long a failed document waits before a retry pass takes it again.
+#
+# Retry passes run every few cycles and used to take every failed document
+# every time. On 2026-10-03 all 261 'error' rows had been re-attempted that
+# same day: corrupt PDFs ("No /Root object!") that fail identically on every
+# attempt, each one fetched from R2 again for the purpose — a billed GET per
+# document per pass, forever. 'error' and 'timeout' are properties of the file
+# and repeat; 'missing' and 'deferred' are usually transport and clear within
+# hours, so they come back sooner.
+RETRY_BACKOFF_HOURS = {"error": 24 * 7, "timeout": 24 * 7,
+                       "missing": 6, "deferred": 6}
 
 
 class ExtractTimeout(Exception):
@@ -606,6 +619,18 @@ def _cid_junk_ids(conn, threshold: float = CID_REDO_RATIO) -> set[int]:
         if cid_junk_ratio(row["text"]) > threshold}
 
 
+def _retry_clause(now: _dt.datetime | None = None) -> tuple[str, list]:
+    """SQL (to OR onto the queue) selecting failed documents due a retry."""
+    now = now or _dt.datetime.now(_dt.timezone.utc)
+    sql, params = "", []
+    for method in RETRYABLE_METHODS:
+        cutoff = (now - _dt.timedelta(hours=RETRY_BACKOFF_HOURS[method])
+                  ).isoformat(timespec="seconds")
+        sql += " OR (t.method = ? AND t.extracted_at < ?)"
+        params.extend((method, cutoff))
+    return sql, params
+
+
 def run_extract(db_path=None, *, limit: int = 0, retry: bool = False,
                 max_seconds: float = 0, workers: int = 1,
                 redo_cid: bool = False) -> dict:
@@ -644,9 +669,8 @@ def run_extract(db_path=None, *, limit: int = 0, retry: bool = False,
         where_retry = ""
         params: list = []
         if retry:
-            placeholders = ",".join("?" * len(RETRYABLE_METHODS))
-            where_retry = f" OR t.method IN ({placeholders})"
-            params.extend(RETRYABLE_METHODS)
+            where_retry, retry_params = _retry_clause()
+            params.extend(retry_params)
         sql = (
             "SELECT d.id, d.stored_path, d.tender_id, d.filename FROM documents d "
             "LEFT JOIN doc_text t ON t.document_id = d.id "

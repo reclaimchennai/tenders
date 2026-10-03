@@ -98,6 +98,7 @@ the estimate can be a share rather than the whole.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -464,6 +465,24 @@ def scan_all(db_path=None, *, limit: int = 0, refresh: bool = False) -> dict:
         queued = [r["tender_id"] for r in reader.execute(sql, params).fetchall()]
         log.info("value estimate: %d tender(s) queued", len(queued))
 
+        # Verdicts of "nothing to estimate from", keyed by a signature of
+        # every input estimate() reads. Without this the job could never
+        # finish: on 2026-10-03 each two-hour run examined the same 7,420
+        # tenders, estimated none of them, spent 1h50m of CPU doing it, and the
+        # third run hit TimeoutStartSec. The queue is mostly tenders whose
+        # notices genuinely state no value; re-reading their text every two
+        # hours changes nothing until their inputs do, and the signature is
+        # what notices when they do.
+        writer.execute("CREATE TABLE IF NOT EXISTS value_estimate_misses ("
+                       " tender_id TEXT PRIMARY KEY, sig TEXT, checked_at TEXT)")
+        writer.commit()
+        misses = dict(reader.execute(
+            "SELECT tender_id, sig FROM value_estimate_misses").fetchall()) \
+            if reader.execute("SELECT 1 FROM sqlite_master WHERE name="
+                              "'value_estimate_misses'").fetchone() else {}
+        pending_misses: list[tuple] = []
+        skipped = 0
+
         pending: list[tuple] = []
         for tender_id in queued:
             examined += 1
@@ -471,7 +490,7 @@ def scan_all(db_path=None, *, limit: int = 0, refresh: bool = False) -> dict:
                 # Flush before dropping the snapshot so the pending writes and
                 # the reads that justified them belong to the same view of the
                 # database, then let the WAL rewind — see REOPEN_READER_EVERY.
-                _flush(writer, pending)
+                _flush(writer, pending, pending_misses)
                 reader.close()
                 reader = connect(db_path, read_only=True)
                 checkpoint_if_large(db_path, progress=log.info)
@@ -485,6 +504,16 @@ def scan_all(db_path=None, *, limit: int = 0, refresh: bool = False) -> dict:
                 " tender_value_num, value_estimated_num FROM tenders"
                 " WHERE tender_id=?", (tender_id,)).fetchone()
             if row is None:
+                continue
+            stat = reader.execute(
+                "SELECT count(*), max(x.extracted_at) FROM documents d"
+                " JOIN doc_text x ON x.document_id = d.id"
+                " WHERE d.tender_id=? AND d.status='captured' AND x.char_count > 50"
+                f"   AND d.section IN ({','.join('?' * len(NOTICE_SECTIONS))})",
+                (row["tender_id"], *NOTICE_SECTIONS)).fetchone()
+            sig = _input_sig(row, stat)
+            if row["value_estimated_num"] is None and misses.get(tender_id) == sig:
+                skipped += 1
                 continue
             # Sections are filtered in SQL, not in estimate(), because the
             # rejected ones are the bulky ones: 9,636 of these tenders have an
@@ -507,29 +536,50 @@ def scan_all(db_path=None, *, limit: int = 0, refresh: bool = False) -> dict:
                 if row["value_estimated_num"] is not None:
                     pending.append((None, None, None, None, row["tender_id"]))
                     withdrawn += 1
+                pending_misses.append((row["tender_id"], sig, now_iso()))
             else:
                 value, source = got
                 pending.append(
                     (value, source, "derived", now_iso(), row["tender_id"]))
                 estimated += 1
-            if len(pending) >= BATCH or examined % COMMIT_EVERY_EXAMINED == 0:
-                _flush(writer, pending)
-        _flush(writer, pending)
+            if len(pending) + len(pending_misses) >= BATCH \
+                    or examined % COMMIT_EVERY_EXAMINED == 0:
+                _flush(writer, pending, pending_misses)
+        _flush(writer, pending, pending_misses)
     finally:
         reader.close()
         writer.close()
-    result = {"examined": examined, "estimated": estimated, "withdrawn": withdrawn}
+    result = {"examined": examined, "estimated": estimated, "withdrawn": withdrawn,
+              "unchanged_skipped": skipped}
     log.info("value estimate done: %s", result)
     return result
 
 
-def _flush(conn, pending: list[tuple]) -> None:
-    if not pending:
+def _input_sig(row, doc_stat) -> str:
+    """Everything estimate() reads, reduced to a string that changes with it."""
+    h = hashlib.sha1()
+    for part in (row["title"], row["work_description"], _tender_emd(row),
+                 doc_stat[0], doc_stat[1]):
+        h.update(repr(part).encode())
+        h.update(b"\0")
+    return h.hexdigest()
+
+
+def _flush(conn, pending: list[tuple], misses: list[tuple] | None = None) -> None:
+    if not pending and not misses:
         return
     begin_immediate(conn)
-    conn.executemany(
-        "UPDATE tenders SET value_estimated_num=?, value_estimated_source=?,"
-        " value_estimated_confidence=?, value_estimated_at=? WHERE tender_id=?",
-        pending)
+    if pending:
+        conn.executemany(
+            "UPDATE tenders SET value_estimated_num=?, value_estimated_source=?,"
+            " value_estimated_confidence=?, value_estimated_at=? WHERE tender_id=?",
+            pending)
+    if misses:
+        conn.executemany(
+            "INSERT INTO value_estimate_misses (tender_id, sig, checked_at)"
+            " VALUES (?, ?, ?) ON CONFLICT (tender_id) DO UPDATE"
+            " SET sig = excluded.sig, checked_at = excluded.checked_at", misses)
     commit(conn)
     pending.clear()
+    if misses:
+        misses.clear()
