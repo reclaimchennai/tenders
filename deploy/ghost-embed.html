@@ -12,7 +12,7 @@
 -->
 <div class="tenders-embed" style="margin:0 calc(50% - 50vw);width:100vw;max-width:100vw">
   <iframe id="tenders-blog-1"
-          src="https://tenders.reclaimchennai.city/db/blog/1?embed=1"
+          data-src="https://tenders.reclaimchennai.city/db/blog/1?embed=1"
           title="Anatomy of a tender scam"
           loading="lazy"
           style="width:100%;border:0;display:block;min-height:1200px"
@@ -20,9 +20,21 @@
 </div>
 <script>
   (function () {
+    var ORIGIN = "https://tenders.reclaimchennai.city";
     var f = document.getElementById("tenders-blog-1");
+    // Start in the blog's own theme (deploy/ghost-theme.html sets tnTheme;
+    // without it, the reader's system setting), so the frame never opens in
+    // the other one and flashes across.
+    function theme() {
+      return window.tnTheme ? window.tnTheme.get()
+        : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    }
+    f.src = f.getAttribute("data-src") + "&theme=" + theme();
+    function tell() { try { f.contentWindow.postMessage({ tendersTheme: theme() }, ORIGIN); } catch (e) {} }
+    f.addEventListener("load", tell);
+    addEventListener("tn-theme", tell);
     addEventListener("message", function (e) {
-      if (e.origin !== "https://tenders.reclaimchennai.city") return;
+      if (e.origin !== ORIGIN) return;
       var h = e.data && e.data.tendersEmbedHeight;
       if (h) f.style.height = h + "px";
     });

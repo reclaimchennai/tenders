@@ -155,3 +155,20 @@ what it leaves out.
   (`--publish` exists but is not the default).
 - Ghost's API keys cannot change site settings (the API returns 501); title,
   description, navigation and social accounts are set in Ghost admin.
+
+### Light and dark in Ghost
+
+Ghost's "Source" theme is white only. `deploy/ghost-theme.html` adds both: it
+follows the reader's system setting, adds a toggle (bottom right, remembered),
+and messages embedded tenders posts so they always match the blog. The embed
+(`?embed=1`) takes its theme from the host page (`&theme=` first, then those
+messages), never from its own saved choice, and its light ground is white to
+blend with Ghost's. `ghost_publish.py` sets the theme code on each post; for
+the home page and every other page, paste its two parts into Ghost admin >
+Settings > Code injection.
+
+### Mobile reveal
+
+Scroll-triggered reveals use `threshold: 0`. A fractional threshold is never
+met by an element taller than the screen divided by that fraction: the
+playbook block is ten phone screens tall, and at 0.2 its cards never appeared.

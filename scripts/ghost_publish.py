@@ -121,10 +121,16 @@ def page_meta(n: int) -> dict:
             "image": meta("og:image"), "alt": meta("og:image:alt")}
 
 
+def theme_part(which: str) -> str:
+    t = (Path(__file__).resolve().parents[1] / "deploy" / "ghost-theme.html").read_text()
+    return t.split(f"<!-- {which}-START -->", 1)[1].split(f"<!-- {which}-END -->", 1)[0].strip()
+
+
 def html_body(n: int, intro: list[str]) -> str:
     embed = (Path(__file__).resolve().parents[1] / "deploy" / "ghost-embed.html").read_text()
     embed = re.sub(r"<!--.*?-->", "", embed, flags=re.S).strip()
-    embed = embed.replace("/db/blog/1?embed=1", f"/db/blog/{n}?embed=1")
+    embed = embed.replace("/db/blog/1?embed=1", f"/db/blog/{n}?embed=1").replace(
+        "tenders-blog-1", f"tenders-blog-{n}")
     paras = "".join(f"<p>{p}</p>" for p in intro)
     # kg-card markers keep the embed as one HTML card through Ghost's
     # HTML-to-Lexical conversion instead of having its script stripped.
@@ -159,6 +165,10 @@ def main() -> int:
         "twitter_title": meta["og_title"][:300], "twitter_description": meta["description"][:500],
         "twitter_image": feature,
         "canonical_url": f"{SITE}/db/blog/{a.blog}",
+        # Light and dark for this post even before the site-wide code
+        # injection is installed (deploy/ghost-theme.html explains both).
+        "codeinjection_head": theme_part("HEAD"),
+        "codeinjection_foot": theme_part("FOOT"),
         "tags": [{"name": t} for t in spec["tags"]],
     }
     found = g.get("/posts/", filter=f"slug:{spec['slug']}", formats="html").get("posts", [])

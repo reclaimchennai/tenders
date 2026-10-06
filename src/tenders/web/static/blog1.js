@@ -764,7 +764,10 @@ function observe() {
     e.target.classList.add("bl-in");
     if (e.target.getAttribute("data-fig") === "turns") playTurns();
     io.unobserve(e.target);
-  }), { threshold: 0.2 });
+  // Any part on screen, not a fraction: on a phone the playbook block is ten
+  // screens tall, so a 20% threshold could never be met and its cards stayed
+  // invisible. The bottom margin waits until the top edge is well in view.
+  }), { threshold: 0, rootMargin: "0px 0px -12% 0px" });
   figs.forEach((f) => io.observe(f));
 }
 

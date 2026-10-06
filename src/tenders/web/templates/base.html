@@ -5,10 +5,29 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <script>
-    /* Apply theme before first paint to avoid a flash. */
-    (function(){try{var t=localStorage.getItem('theme');
-      if(!t){t=window.matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';}
-      document.documentElement.setAttribute('data-theme',t);}catch(e){}})();
+    /* Apply theme before first paint to avoid a flash. Embedded (in the Ghost
+       blog), the page follows the host page's theme instead of its own saved
+       choice: ?theme= gives the first one, a message from the host the rest,
+       so the post never shows dark inside a light blog or the other way round. */
+    (function(){try{
+      var root=document.documentElement, q=new URLSearchParams(location.search), t;
+      if(q.get('embed')==='1'){
+        root.classList.add('tn-embed');
+        t=q.get('theme');
+        if(t!=='light'&&t!=='dark'){t=window.matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';}
+        addEventListener('message',function(e){
+          if(e.origin!=='https://blog.reclaimchennai.city')return;
+          var v=e.data&&e.data.tendersTheme;
+          if((v==='light'||v==='dark')&&root.getAttribute('data-theme')!==v){
+            var go=function(){root.setAttribute('data-theme',v);};
+            if(document.startViewTransition)document.startViewTransition(go);else go();
+          }
+        });
+      }else{
+        t=localStorage.getItem('theme');
+        if(!t){t=window.matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';}
+      }
+      root.setAttribute('data-theme',t);}catch(e){}})();
   </script>
   <title>{% block title %}TN Tenders Mirror{% endblock %}</title>
   <meta name="description" content="{% block description %}Public archive of Tamil Nadu government e-procurement tenders and documents — preserved before the official portal deletes them. Full-text search, live tenders, and procurement watch.{% endblock %}">

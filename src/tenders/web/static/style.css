@@ -1908,3 +1908,10 @@ html.theme-anim,html.theme-anim *{transition:background-color .4s ease,color .4s
   .cap-bar{justify-content:flex-start}
   .wm-map{height:clamp(320px,58vh,480px)}
 }
+
+/* Embedded in the Ghost blog: the page ground matches Ghost's, so the post
+   reads as part of the blog rather than a box inside it. Ghost light is white;
+   Ghost dark is set (deploy/ghost-theme.html) to this site's dark ground. */
+html.tn-embed[data-theme="light"]{--bg:#ffffff}
+html.tn-embed body{background:var(--bg)}
+html.tn-embed .bl{padding-top:8px}
