@@ -35,6 +35,7 @@ from ..stats import gather_stats
 from .progress import snapshot as progress_snapshot
 from .procurement_org import build as procurement_orgs
 from .blog_scams import build as blog_scams
+from ..firm_names import display as firm_display
 from .procurement import (
     TTL as PROCUREMENT_TTL,
     dashboard as procurement_dashboard,
@@ -113,6 +114,7 @@ try:
 except OSError:
     templates.env.globals["css_v"] = 1
     templates.env.globals["js_v"] = 1
+templates.env.filters["firm"] = firm_display
 templates.env.filters["inr"] = _format_inr_short
 templates.env.filters["filesize"] = _format_filesize
 templates.env.filters["inr_exact"] = _inr_exact

@@ -36,6 +36,18 @@ from .util import now_iso
 
 log = logging.getLogger("tax-ids")
 
+# Registrations looked up by hand on the GST portal's public taxpayer search
+# (services.gst.gov.in, "Search Taxpayer"). Shown beside a pair on /db and in
+# the blog so a reader sees what the register itself says, and when it was
+# checked. Only ever add an entry someone has actually looked up.
+GST_VERIFIED = {
+    "33AASPE1312P2ZN": {
+        "business_name": "D N CONSTRUCTION", "entity_type": "Proprietorship",
+        "registered": "2017-07-01", "pincode": "600083",
+        "registration_type": "Regular", "checked": "2026-10-06",
+    },
+}
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS bid_tax_ids (
     document_id INTEGER NOT NULL,

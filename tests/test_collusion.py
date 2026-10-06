@@ -175,3 +175,20 @@ def test_the_blog_never_cuts_a_label_short():
     code = re.sub(r"^\s*//.*$", "", js, flags=re.M)
     assert not re.search(r"\.slice\(0,\s*\d+\)\s*\+\s*\"…\"", code)
     assert "function wrapText(" in code
+
+
+def test_display_names_agree_between_server_and_browser():
+    """One table of named exceptions, in two languages. If they drift, a firm
+    reads one way on its tender page and another on /db."""
+    import json
+    import pathlib
+    import re
+    from tenders.firm_names import ALIASES, display
+    js = (pathlib.Path(__file__).resolve().parents[1] / "src" / "tenders" / "web"
+          / "static" / "firmnames.js").read_text()
+    block = re.search(r"var ALIASES = (\{.*?\});", js, re.S).group(1)
+    assert json.loads(block) == ALIASES
+    assert display("dnconstruction") == "D N CONSTRUCTION"
+    assert display("P.RADHA KRISHNAN(INDIVIDUAL)") == "P. Radha Krishnan"
+    assert display("SRI DURGA CONTRACTORS") == "Sri Durga Contractors"
+    assert display("GRS CONSTRUCTION") == "GRS Construction"

@@ -29,6 +29,7 @@
     </select>
     <label for="oc-year">Year</label>
     <select id="oc-year" class="oc-select"></select>
+    <button type="button" class="oc-play" id="oc-play" title="Step through every year">&#9654; Play years</button>
     <span class="oc-now">Showing <b id="oc-org-title"></b> · <b id="oc-year-title"></b></span>
   </div>
 
@@ -178,6 +179,19 @@
   <div id="oc-discounts"></div>
 </section>
 
+<section class="db-block oc-tile oc-wide">
+  <h2>Try a quote</h2>
+  <p class="db-sub">Move the line to a quote against the estimate and see where
+    the selected department's bids sit around it. For the Corporation, the
+    dashed lines are the 5% and 15% deposit thresholds an official described
+    to the press.</p>
+  <div class="bl-slider">
+    <label for="oc-disc">Quote below the estimate: <output id="oc-disc-out">4.99%</output></label>
+    <input id="oc-disc" type="range" min="0" max="25" step="0.01" value="4.99">
+  </div>
+  <div id="oc-slider"></div>
+</section>
+
 <section class="db-block oc-tile">
   <h2>Firms that quote the same amount</h2>
   <p class="db-sub">Pairs of firms whose bids were identical in the same tender,
@@ -205,6 +219,15 @@
     capable firms this happens honestly. Across hundreds of tenders with no
     third bidder, it is also the shape bid rotation leaves.</p>
   <div id="oc-turns"></div>
+</section>
+
+<section class="db-block oc-tile oc-wide">
+  <h2>Same-day ward batches</h2>
+  <p class="db-sub">Road-cut restorations the Corporation published as one
+    tender per street, grouped by office, day and ward. For each batch: how
+    many bids sit exactly on the 4.99% or 14.99% line, and which firms bid on
+    every street. Pick a batch to lay it out street by firm.</p>
+  <div id="oc-wards"></div>
 </section>
 
 <section class="db-block oc-tile oc-wide">
@@ -281,6 +304,8 @@
 </div>
 
 <script type="application/json" id="orgdb-data">{{ orgdb|tojson }}</script>
+<script src="/static/vendor/mp4-muxer.js?v={{ js_v }}" defer></script>
+<script type="module" src="/static/capture.js?v={{ js_v }}"></script>
 <script src="/static/orgcharts.js?v={{ js_v }}" defer></script>
 
 {% endblock %}

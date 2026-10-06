@@ -133,6 +133,11 @@
   function firmName(raw) {
     var t = String(raw || "").trim();
     if (!t) return "";
+    // Named exceptions first (firmnames.js, shared with every page).
+    var A = window.TNFirm && window.TNFirm.aliases;
+    if (A && Object.prototype.hasOwnProperty.call(A, t)) return A[t];
+    // "(INDIVIDUAL)" is the portal's bidder category, not part of a name.
+    t = t.replace(/\s*\((?:INDIVIDUAL|PROPRIETOR|PROPRIETORSHIP)\)\s*$/i, "");
     t = t.replace(/[,;.\s]+$/, "").replace(/\s+/g, " ");
     t = t.replace(/\(\s*/g, " (").replace(/\s*\)/g, ")");
     t = t.replace(/\.(?=[A-Za-z])/g, ". ");
@@ -176,6 +181,7 @@
   /* ---------- svg + image export ---------- */
 
   var charts = {};
+  var hidden = {};   // chart id -> {series index: true} hidden by a legend click
 
   // items: [{label, color}]. Structured rather than pre-built HTML because the
   // export has to redraw the legend on the canvas — the on-page legend is HTML
@@ -183,131 +189,21 @@
   // image, leaving four unlabelled colours.
   function chartShell(id, title, items, svg, legendBelow) {
     charts[id] = { title: title, items: items };
-    var legend = (items || []).map(function (it) {
-      return '<span><i class="oc-sw" style="background:' + it.color + '"></i>' +
-        esc(it.label) + "</span>";
+    // Legend items are buttons: clicking one hides or shows that series.
+    var off = hidden[id] || {};
+    var legend = (items || []).map(function (it, i) {
+      return '<button type="button" class="oc-leg' + (off[i] ? " is-off" : "") + '" data-chart="' +
+        esc(id) + '" data-i="' + i + '" aria-pressed="' + (off[i] ? "false" : "true") +
+        '"><i class="oc-sw" style="background:' + it.color + '"></i>' + esc(it.label) + "</button>";
     }).join("");
     var legendHtml = legend ? '<div class="oc-legend">' + legend + "</div>" : "";
     return (legendBelow ? "" : legendHtml) +
-      '<div class="oc-chartwrap"><button type="button" class="oc-shot" data-chart="' +
-      esc(id) + '" title="Save this chart as an image">' +
-      '<svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">' +
-      '<path fill="currentColor" d="M7 3h6l1 2h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H3a1 1 0' +
-      ' 0 1-1-1V6a1 1 0 0 1 1-1h3l1-2Zm3 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8Zm0 2a2 2 0 1 1' +
-      ' 0 4 2 2 0 0 1 0-4Z"/></svg><span>Save image</span></button>' +
+      // Snapshot and Record live on the card (attachBars), not here: a chart is
+      // redrawn on every filter change and a button inside it would vanish
+      // in the middle of a recording.
+      '<div class="oc-chartwrap" data-chart="' + esc(id) + '">' +
       '<div class="oc-scroll">' + svg + "</div></div>" +
       (legendBelow ? legendHtml : "");
-  }
-
-  function exportChart(btn) {
-    var id = btn.getAttribute("data-chart");
-    var meta = charts[id];
-    var svgNode = btn.parentNode.querySelector("svg.oc-svg");
-    if (!meta || !svgNode) return;
-
-    var vb = svgNode.viewBox.baseVal;
-    var SW = vb.width, SH = vb.height, SCALE = 2;
-    var padX = 28, headH = 92, footH = 64;
-    var W = SW + padX * 2;
-
-    // Lay the legend out first: its height decides the canvas height. Wrapped
-    // to the chart width, because an office name like "Regional office Central"
-    // beside four others does not fit on one line.
-    var LEG_FONT = "13px system-ui, -apple-system, sans-serif";
-    var measure = document.createElement("canvas").getContext("2d");
-    measure.font = LEG_FONT;
-    var SW_AVAIL = W - padX * 2, SWATCH = 11, GAP_IN = 7, GAP_OUT = 20, LINE_H = 22;
-    var lines = [[]], lineW = 0;
-    (meta.items || []).forEach(function (it) {
-      var w = SWATCH + GAP_IN + measure.measureText(it.label).width;
-      if (lineW && lineW + GAP_OUT + w > SW_AVAIL) { lines.push([]); lineW = 0; }
-      lines[lines.length - 1].push(it);
-      lineW += (lineW ? GAP_OUT : 0) + w;
-    });
-    if (!lines[0].length) lines = [];
-    var legH = lines.length ? lines.length * LINE_H + 10 : 0;
-    var H = headH + legH + SH + footH;
-
-    var canvas = document.createElement("canvas");
-    canvas.width = W * SCALE; canvas.height = H * SCALE;
-    var ctx = canvas.getContext("2d");
-    ctx.scale(SCALE, SCALE);
-    ctx.fillStyle = T.panel;
-    ctx.fillRect(0, 0, W, H);
-
-    var sub = orgName(state.org) + "  ·  " +
-      (state.year === "all"
-        ? periodLabel("all") + ", 2019 onward" : periodLabel(state.year));
-    ctx.fillStyle = T.text;
-    ctx.font = "600 22px system-ui, -apple-system, sans-serif";
-    ctx.fillText(meta.title, padX, 42);
-    ctx.fillStyle = T.muted;
-    ctx.font = "14px system-ui, -apple-system, sans-serif";
-    ctx.fillText(sub, padX, 66);
-
-    ctx.font = LEG_FONT;
-    ctx.textBaseline = "middle";
-    lines.forEach(function (line, li) {
-      var x = padX, y = headH + li * LINE_H + LINE_H / 2;
-      line.forEach(function (it) {
-        ctx.fillStyle = it.color;
-        // Rounded swatch, matching the 2px radius the page uses.
-        ctx.beginPath();
-        if (ctx.roundRect) ctx.roundRect(x, y - SWATCH / 2, SWATCH, SWATCH, 2);
-        else ctx.rect(x, y - SWATCH / 2, SWATCH, SWATCH);
-        ctx.fill();
-        x += SWATCH + GAP_IN;
-        ctx.fillStyle = T.muted;
-        ctx.fillText(it.label, x, y);
-        x += measure.measureText(it.label).width + GAP_OUT;
-      });
-    });
-    ctx.textBaseline = "alphabetic";
-
-    var svgText = new XMLSerializer().serializeToString(svgNode);
-    var img = new Image();
-    img.onload = function () {
-      ctx.drawImage(img, padX, headH + legH, SW, SH);
-      ctx.strokeStyle = T.lineSoft;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(padX, H - footH + 16);
-      ctx.lineTo(W - padX, H - footH + 16);
-      ctx.stroke();
-      ctx.fillStyle = T.faint;
-      ctx.font = "12px system-ui, -apple-system, sans-serif";
-      ctx.fillText(SOURCE, padX, H - footH + 36);
-      ctx.fillText(CREDIT + "  ·  " + new Date().toISOString().slice(0, 10),
-                   padX, H - footH + 54);
-      var name = (meta.title + "-" + orgName(state.org) + "-" + state.year)
-        .toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") + ".png";
-      if (canvas.toBlob) {
-        canvas.toBlob(function (blob) {
-          if (blob) save(URL.createObjectURL(blob), name, true);
-        }, "image/png");
-      } else {
-        save(canvas.toDataURL("image/png"), name, false);
-      }
-    };
-    img.onerror = function () {
-      btn.classList.add("oc-shot-failed");
-      btn.querySelector("span").textContent = "Could not save";
-    };
-    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svgText);
-  }
-
-  function save(url, name, revoke) {
-    var a = document.createElement("a");
-    if ("download" in a) {
-      a.href = url; a.download = name; a.rel = "noopener";
-      document.body.appendChild(a); a.click(); a.remove();
-    } else {
-      // Older iOS Safari ignores the download attribute. Opening the image lets
-      // the reader long-press and save it, which is how a picture gets kept on
-      // a phone anyway.
-      window.open(url, "_blank", "noopener");
-    }
-    if (revoke) setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
   }
 
   function svgOpen(w, h, label) {
@@ -433,7 +329,8 @@
         var h = (yBase - yTop) * v / max, yy = yBase - acc - h;
         acc += h; total += v;
         s += '<rect x="' + (cx - bw / 2) + '" y="' + yy + '" width="' + bw +
-          '" height="' + Math.max(1, h - 2) + '" fill="' + series(ki) + '"><title>' +
+          '" height="' + Math.max(1, h - 2) + '" fill="' + series(ki) + '" data-s="' + ki +
+          '" data-year="' + y + '"><title>' +
           esc(unitName(k === "__other" ? "Other offices" : k)) + ": " + fmt(v) +
           " in " + y + "</title></rect>";
       });
@@ -480,7 +377,7 @@
         var v = r[f[0]] || 0, h = (yBase - yTop) * v / max;
         s += '<rect x="' + (cx - bw * 1.6 + k * (bw + 3)) + '" y="' + (yBase - h) +
           '" width="' + bw + '" height="' + Math.max(1, h) + '" rx="2" fill="' +
-          series(k) + '"><title>' + f[1] + ": " + fmt(v) + " in " + y +
+          series(k) + '" data-s="' + k + '" data-year="' + y + '"><title>' + f[1] + ": " + fmt(v) + " in " + y +
           "</title></rect>";
       });
       s += txt(cx, yBase + 20, periodLabel(y), T.muted,
@@ -718,11 +615,11 @@
     if (state.year === "all") {
       var agg = {};
       rows.forEach(function (r) {
-        var k = r.a + " " + r.b;
+        var k = r.a + "\u0001" + r.b;
         agg[k] = (agg[k] || 0) + r.shared;
       });
       rows = Object.keys(agg).map(function (k) {
-        var p = k.split(" ");
+        var p = k.split("\u0001");
         return { a: p[0], b: p[1], shared: agg[k] };
       });
     }
@@ -990,7 +887,8 @@
         var h = (yBase - yTop) * p / max;
         var x = cx - bw - 2 + k * (bw + 4);
         s += '<rect x="' + x + '" y="' + (yBase - h) + '" width="' + bw + '" height="' +
-          Math.max(1, h) + '" rx="2" fill="' + series(side[1]) + '"><title>' +
+          Math.max(1, h) + '" rx="2" fill="' + series(side[1]) + '" data-s="' + k +
+          '" data-year="' + y + '"><title>' +
           (k ? "Other large departments" : orgName(state.org)) + ", " + periodLabel(y) +
           ": " + p + "% (" + fmt(t[side[0]][0]) + " of " + fmt(t[side[0]][1]) +
           ")</title></rect>";
@@ -1487,7 +1385,10 @@
         '<p class="db-note">Mostly ' + e.offices.map(function (o) {
           return esc(unitName(o[0])) + " (" + fmt(o[1]) + ")"; }).join(", ") +
         ". The registration can be checked on the GST portal's public taxpayer " +
-        "search.</p></div>";
+        "search" + (e.verified ? ": on " + esc(e.verified.checked) + " it listed " +
+          esc(e.verified.business_name) + ", a " + esc(e.verified.entity_type.toLowerCase()) +
+          " (one owner), registered " + esc(e.verified.registered) + ", pincode " +
+          esc(e.verified.pincode) : "") + ".</p></div>";
     });
     host.innerHTML = out;
   }
@@ -1585,7 +1486,8 @@
   var FRAMES = ["oc-units", "oc-spread", "oc-chars", "oc-pairs", "oc-wins",
                 "oc-profile", "oc-bidders", "oc-savings", "oc-stages",
                 "oc-compare", "oc-ident", "oc-discounts", "oc-ident-pairs",
-                "oc-ident-groups", "oc-lowrej", "oc-ident-examples", "oc-turns"];
+                "oc-ident-groups", "oc-lowrej", "oc-ident-examples", "oc-turns",
+                "oc-wards", "oc-slider"];
 
   function render(animate) {
     readTheme();
@@ -1599,22 +1501,19 @@
     drawStages(); drawCompare();
     drawIdent(); drawDiscounts(); drawIdentPairs(); drawIdentGroups();
     drawRejected(); drawExamples(); drawTurns();
-    drawSameOwner(); drawArticle();
+    drawSameOwner(); drawArticle(); drawWards(); drawSlider();
     ["oc-org-title", "oc-org-title2"].forEach(function (id) {
       var t = document.getElementById(id);
       if (t) t.textContent = orgName(state.org);
     });
     var y = document.getElementById("oc-year-title");
     if (y) y.textContent = periodLabel(state.year);
+    applyHidden();
     requestAnimationFrame(function () {
       nodes.forEach(function (n) { if (n) n.classList.remove("oc-fading"); });
     });
   }
 
-  document.addEventListener("click", function (e) {
-    var b = e.target.closest ? e.target.closest(".oc-shot") : null;
-    if (b) { e.preventDefault(); exportChart(b); }
-  });
 
   function fillYears(ys) {
     ys.innerHTML = '<option value="all">' +
@@ -1671,9 +1570,280 @@
     sb.addEventListener("change", function () { cmp.b = +sb.value; drawCompare(); });
   }
 
+
+  /* ---------- 14. same-day ward batches (Chennai) ---------- */
+
+  var wardPick = 0;
+  function wardGrid(b) {
+    var firms = b.firms.slice(0, 10), rows = b.tenders;
+    var lw = 220, cw = 74, rh = 38, top = 170, W = lw + firms.length * cw + 130,
+        H = top + rows.length * rh + 30;
+    var s = svgOpen(W, H, "Every bid on every road cut in Ward " + b.ward);
+    firms.forEach(function (f, j) {
+      var x = lw + j * cw + cw / 2;
+      s += '<text x="' + x + '" y="' + (top - 10) + '" fill="' + T.muted + '" font-size="11" ' +
+        'font-family="system-ui,-apple-system,sans-serif" transform="rotate(-38 ' + x + " " +
+        (top - 10) + ')">' + esc(firmName(f)) + "</text>";
+    });
+    rows.forEach(function (r, i) {
+      var y = top + i * rh;
+      var words = r.street.split(" "), lines = [""];
+      words.forEach(function (w) {
+        var cur = lines[lines.length - 1];
+        if (cur && (cur + " " + w).length > 30) lines.push(w);
+        else lines[lines.length - 1] = cur ? cur + " " + w : w;
+      });
+      lines.forEach(function (l, k) {
+        s += '<a href="/tender/' + esc(r.tender_id) + '">' +
+          txt(lw - 10, y + (lines.length > 1 ? 15 : 22) + k * 13, l, T.text, 11.5, null, "end") + "</a>";
+      });
+      var best = -99;
+      r.bids.forEach(function (x) { if (x.pct != null && x.pct > best) best = x.pct; });
+      firms.forEach(function (f, j) {
+        var bid = null;
+        r.bids.forEach(function (x) { if (x.bidder === f) bid = x; });
+        var x = lw + j * cw;
+        if (!bid) {
+          s += '<rect x="' + (x + 3) + '" y="' + (y + 3) + '" width="' + (cw - 6) + '" height="' +
+            (rh - 6) + '" rx="5" fill="none" stroke="' + T.lineSoft + '" stroke-dasharray="2 3"/>';
+          return;
+        }
+        var p = bid.pct, line5 = Math.abs(p - 4.99) <= 0.02,
+            line15 = Math.abs(p - 14.99) <= 0.02 || Math.abs(p - 15) <= 0.02;
+        var col = line5 ? series(5) : line15 ? series(2) : series(1);
+        var win = Math.abs(p - best) < 0.005;
+        s += '<rect x="' + (x + 3) + '" y="' + (y + 3) + '" width="' + (cw - 6) + '" height="' +
+          (rh - 6) + '" rx="5" fill="' + col + '"' + (win ? ' stroke="' + T.text + '" stroke-width="2"' : "") +
+          "><title>" + esc(firmName(f)) + ", " + esc(r.street) + ": " + p.toFixed(2) + "% below" +
+          (win ? " (lowest)" : "") + "</title></rect>" +
+          txt(x + cw / 2, y + rh / 2 + 4, p.toFixed(2) + "%", T.panel, 11, 650, "middle");
+      });
+    });
+    s += "</svg>";
+    return chartShell("wards", "Same-day road-cut batches, ward by ward",
+      [{ label: "exactly 4.99% below", color: series(5) },
+       { label: "14.99% or 15% below", color: series(2) },
+       { label: "any other price", color: series(1) }], s, true);
+  }
+
+  function drawWards() {
+    var host = document.getElementById("oc-wards");
+    if (!host) return;
+    var wb = COL && COL.ward_batches;
+    if (!wb || state.org !== "Corporation of Chennai") {
+      host.innerHTML = '<p class="db-sub">Ward batches are read from Corporation of Chennai ' +
+        "road-cut titles. Select the Corporation to see them.</p>";
+      return;
+    }
+    var shown = wb.shown.filter(inPeriod);
+    if (!shown.length) { host.innerHTML = empty(); return; }
+    if (wardPick >= shown.length) wardPick = 0;
+    var b = shown[wardPick];
+    var chips = '<div class="bl-chips" role="tablist">' + shown.map(function (x, i) {
+      return '<button type="button" role="tab" class="bl-chip oc-ward-chip' + (i === wardPick ? " is-on" : "") +
+        '" data-i="' + i + '">Ward ' + x.ward + " <small>" + esc(x.day) + " · " + x.n +
+        " tenders · " + Math.round(100 * x.line / x.bids) + "% on the line</small></button>";
+    }).join("") + "</div>";
+    var all = wb.all.filter(inPeriod), zero = 0, every = 0;
+    all.forEach(function (x) { if (!x.line) zero++; if (x.everywhere >= 2) every++; });
+    host.innerHTML = chips + wardGrid(b) + '<p class="db-note">Ward ' + b.ward + ", " + esc(b.office) +
+      ", " + esc(b.day) + ": " + b.n + " tenders, " + b.line + " of " + b.bids +
+      " bids exactly on the 4.99% or 14.99% line" +
+      (b.everywhere.length ? "; bid on every street: " + b.everywhere.map(function (f) {
+        return firmLink(f, { org: state.org }); }).join(", ") : "") +
+      ". Across all " + fmt(all.length) + " batches in this selection, " + fmt(zero) +
+      " have no bid on either line and " + fmt(every) + " have two or more firms bidding on every street.</p>";
+  }
+  document.addEventListener("click", function (e) {
+    var c = e.target.closest ? e.target.closest(".oc-ward-chip") : null;
+    if (c) { wardPick = +c.getAttribute("data-i"); drawWards(); }
+  });
+
+  /* ---------- 15. the deposit-line slider ---------- */
+
+  function sliderSvg(v) {
+    var oi = colIdx();
+    var all = [], same = [], H0 = COL ? COL.hist : null;
+    if (!H0) return "";
+    H0.rows.forEach(function (r) {
+      if (r.o !== oi || !inPeriod(r)) return;
+      r.all.forEach(function (c, i) { all[i] = (all[i] || 0) + c; });
+      r.ident.forEach(function (c, i) { same[i] = (same[i] || 0) + c; });
+    });
+    var W = 720, H = 270, x0 = 40, x1 = W - 30, yb = 190, lo = 0, hi = 25, max = 1;
+    function X(p) { return x0 + (x1 - x0) * (p - lo) / (hi - lo); }
+    var bars = [];
+    all.forEach(function (c, i) {
+      var p = H0.lo + i * H0.step;
+      if (p < lo - 0.01 || p > hi + 0.01) return;
+      bars.push([p, c || 0, same[i] || 0]); if (c > max) max = c;
+    });
+    var bw = (x1 - x0) / ((hi - lo) / H0.step + 1);
+    var s = svgOpen(W, H, "Where bids sit against the estimate, with a movable quote");
+    bars.forEach(function (b) {
+      var hA = 140 * b[1] / max, hI = 140 * b[2] / max, x = X(b[0]) - bw / 2;
+      s += '<rect x="' + (x + 0.5) + '" y="' + (yb - hA) + '" width="' + Math.max(1, bw - 1) +
+        '" height="' + hA + '" fill="' + T.faint + '" opacity=".5"><title>' + b[0] + "% below: " +
+        fmt(b[1]) + " bids</title></rect>";
+      if (hI) s += '<rect x="' + (x + 0.5) + '" y="' + (yb - hI) + '" width="' + Math.max(1, bw - 1) +
+        '" height="' + hI + '" fill="' + series(4) + '"><title>' + b[0] + "% below: " + fmt(b[2]) +
+        " bids identical to another firm's</title></rect>";
+    });
+    [0, 5, 10, 15, 20, 25].forEach(function (p) {
+      s += txt(X(p), yb + 18, p + "%", T.faint, 11, null, "middle");
+    });
+    s += txt((x0 + x1) / 2, yb + 40, "quoted below the department's estimate", T.faint, 11, null, "middle");
+    if (state.org === "Corporation of Chennai") {
+      [5, 15].forEach(function (p) {
+        s += '<line x1="' + X(p) + '" y1="34" x2="' + X(p) + '" y2="' + yb + '" stroke="' + series(2) +
+          '" stroke-dasharray="4 3"/>';
+      });
+    }
+    var x = X(v);
+    s += '<line x1="' + x + '" y1="26" x2="' + x + '" y2="' + yb + '" stroke="' + series(0) + '" stroke-width="2.5"/>';
+    var tier = state.org !== "Corporation of Chennai" ? "" :
+      v <= 5 ? " · no extra deposit" : v <= 15 ? " · extra deposit owed" : " · larger extra deposit owed";
+    s += txt(Math.min(Math.max(x, 100), W - 100), 18, "a quote " + v.toFixed(2) + "% below" + tier,
+             series(0), 12.5, 650, "middle");
+    s += "</svg>";
+    return s;
+  }
+  function drawSlider() {
+    var host = document.getElementById("oc-slider");
+    if (!host) return;
+    var inp = document.getElementById("oc-disc");
+    var v = inp ? parseFloat(inp.value) : 4.99;
+    host.innerHTML = chartShell("slider", "Where bids sit against the estimate",
+      [{ label: "every priced bid", color: T.faint }, { label: "identical to another firm's", color: series(4) }],
+      sliderSvg(v), true);
+  }
+  var discInput = document.getElementById("oc-disc");
+  if (discInput) discInput.addEventListener("input", function () {
+    var o = document.getElementById("oc-disc-out");
+    if (o) o.textContent = parseFloat(discInput.value).toFixed(2) + "%";
+    drawSlider(); applyHidden();
+  });
+
+  /* ---------- interaction: tooltips, click a year, legend toggles ---------- */
+
+  var tip = document.createElement("div");
+  tip.className = "oc-tip";
+  tip.setAttribute("role", "tooltip");
+  document.body.appendChild(tip);
+  // A mark's <title> becomes a styled tooltip: moved into data-tip on first
+  // hover so the browser's own (slow, unstyled) tooltip does not also appear.
+  document.addEventListener("mouseover", function (e) {
+    var el = e.target;
+    if (!el.closest || !el.closest(".oc-svg")) { tip.classList.remove("is-on"); return; }
+    var holder = el.closest("[data-tip]") || el;
+    var ti = holder.querySelector && holder.querySelector(":scope > title");
+    if (ti) { holder.setAttribute("data-tip", ti.textContent); ti.remove(); }
+    var text = holder.getAttribute && holder.getAttribute("data-tip");
+    if (!text) { tip.classList.remove("is-on"); return; }
+    tip.textContent = text + (holder.getAttribute("data-year") ? "  ·  click to show " +
+      periodLabel(holder.getAttribute("data-year")) : "");
+    tip.classList.add("is-on");
+  });
+  document.addEventListener("mousemove", function (e) {
+    if (!tip.classList.contains("is-on")) return;
+    var x = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8);
+    tip.style.transform = "translate(" + x + "px," + (e.clientY + 16) + "px)";
+  });
+  document.addEventListener("click", function (e) {
+    var yEl = e.target.closest ? e.target.closest(".oc-svg [data-year]") : null;
+    if (yEl) {
+      var y = yEl.getAttribute("data-year");
+      if (periods().indexOf(y) >= 0) {
+        state.year = y;
+        var ys = document.getElementById("oc-year");
+        if (ys) ys.value = y;
+        render(true);
+      }
+      return;
+    }
+    var lg = e.target.closest ? e.target.closest(".oc-leg") : null;
+    if (lg) {
+      var id = lg.getAttribute("data-chart"), i = lg.getAttribute("data-i");
+      var h = hidden[id] || (hidden[id] = {});
+      h[i] = !h[i];
+      lg.classList.toggle("is-off", h[i]);
+      lg.setAttribute("aria-pressed", h[i] ? "false" : "true");
+      applyHidden();
+    }
+  });
+  function applyHidden() {
+    Object.keys(hidden).forEach(function (id) {
+      var wrap = document.querySelector('.oc-chartwrap[data-chart="' + id + '"]');
+      if (!wrap) return;
+      wrap.querySelectorAll("[data-s]").forEach(function (n) {
+        n.style.opacity = hidden[id][n.getAttribute("data-s")] ? "0.08" : "";
+      });
+    });
+  }
+
+  /* ---------- play the years ---------- */
+
+  var playing = null;
+  function playYears(btn) {
+    if (playing) { clearInterval(playing); playing = null; btn.textContent = "▶ Play years"; return; }
+    var ys = periods(), i = 0, ysel = document.getElementById("oc-year");
+    btn.textContent = "■ Stop";
+    playing = setInterval(function () {
+      if (i >= ys.length) {
+        clearInterval(playing); playing = null; btn.textContent = "▶ Play years";
+        state.year = "all"; if (ysel) ysel.value = "all"; render(true); return;
+      }
+      state.year = ys[i++]; if (ysel) ysel.value = state.year; render(true);
+    }, 1400);
+  }
+  var pb = document.getElementById("oc-play");
+  if (pb) pb.addEventListener("click", function () { playYears(pb); });
+
+  /* ---------- Snapshot / Record on every card ---------- */
+
+  function attachBars() {
+    if (!window.TNCapture) { setTimeout(attachBars, 300); return; }
+    document.querySelectorAll(".oc-tile").forEach(function (tile) {
+      if (tile.querySelector(".cap-bar") || tile.querySelector("#oc-article")) return;
+      var title = (tile.querySelector("h2") || {}).textContent || "";
+      var sub = tile.querySelector(".db-sub");
+      var keep = null;
+      window.TNCapture.attachBar(tile, {
+        name: "tenders-" + title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
+        getSources: function () {
+          return Array.prototype.slice.call(tile.querySelectorAll("svg.oc-svg"));
+        },
+        meta: function () {
+          var first = tile.querySelector(".oc-chartwrap");
+          var ch = first ? charts[first.getAttribute("data-chart")] : null;
+          return {
+            kicker: "Competition & contractors · " + orgName(state.org),
+            title: title.replace(/\s+/g, " ").trim(),
+            subtitle: sub ? sub.textContent.replace(/\s+/g, " ").trim() : "",
+            legend: ch ? ch.items : [],
+            year: periodLabel(state.year),
+            source: SOURCE
+          };
+        },
+        // A recording plays the card through every year, a second each.
+        frames: Math.min(30 * 30, periods().length * 30),
+        onFrame: function (i) {
+          if (keep == null) keep = state.year;
+          var y = periods()[Math.min(periods().length - 1, Math.floor(i / 30))];
+          if (y !== state.year) { state.year = y; render(false); applyHidden(); }
+          return Promise.resolve();
+        },
+        after: function () {
+          if (keep != null) { state.year = keep; keep = null; render(false); applyHidden(); }
+        }
+      });
+    });
+  }
+
   controls();
   compareControls();
   render(false);
+  attachBars();
 
   var mq = matchMedia("(prefers-color-scheme: dark)");
   if (mq.addEventListener) {

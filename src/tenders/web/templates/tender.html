@@ -243,7 +243,8 @@
         <tbody>
         {% for b in award.bidders %}
           <tr class="{{ 'aw-l1' if b.is_winner or b.rank == 'L1' }}">
-            <td>{{ b.bidder }}</td>
+            <td>{% if b.bidder %}<a class="bid-link" href="/browse?bidder={{ b.bidder|urlencode }}"
+                title="Every tender this firm bid on · as published: {{ b.bidder }}">{{ b.bidder|firm }}</a>{% endif %}</td>
             <td class="aw-amt">₹{{ b.amount|inr_exact }}</td>
             <td class="muted">{{ b.rank or ('L1' if b.is_winner else '') }}</td>
           </tr>
@@ -441,7 +442,10 @@
     {% for b in bids %}
       <tr>
         <td class="bid-rank">{% if b.rank %}<span class="rankpill{{ ' rank-l1' if b.rank|upper == 'L1' }}">{{ b.rank }}</span>{% else %}—{% endif %}</td>
-        <td class="bid-name">{{ b.bidder or 'Not named' }}
+        {# The name links to every tender this firm bid on, filtered by the
+           raw string the portal published; the display name is cleaned. #}
+        <td class="bid-name">{% if b.bidder %}<a class="bid-link" href="/browse?bidder={{ b.bidder|urlencode }}"
+            title="Every tender this firm bid on · as published: {{ b.bidder }}">{{ b.bidder|firm }}</a>{% else %}Not named{% endif %}
           {% if b.submitted_at %}<span class="bid-when">bid {{ b.submitted_at }}</span>{% endif %}</td>
         {# Exact, never abbreviated. This column exists to be compared down,
            and the ranks are decided by the paise: L1 and L2 on the gold-ring

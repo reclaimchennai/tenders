@@ -357,6 +357,7 @@ def build(conn, orgs: list[str]) -> dict:
         "turn_rule": {"min": TURN_MIN_TOGETHER, "share": TURN_SHARE,
                       "each": TURN_EACH, "field": TURN_MAX_FIELD},
         "same_owner": same_owner(conn),
+        "ward_batches": ward_batches(conn),
         "article": article(conn),
     }
 
@@ -476,7 +477,7 @@ def firm_history(conn, firms: list[str]) -> list[dict]:
 def same_owner(conn) -> list[dict]:
     """Bidders in one tender printed with the same tax registration, and how
     often the two names have met anywhere in the archive."""
-    from ..tax_ids import shared
+    from ..tax_ids import GST_VERIFIED, shared
 
     out = []
     for e in shared(conn):
@@ -517,8 +518,89 @@ def same_owner(conn) -> list[dict]:
                     else:
                         wb += 1
                         yr[2] += 1
-        out.append({**e, "together": len(rows), "wins_a": wa, "wins_b": wb,
+        out.append({**e, "verified": GST_VERIFIED.get(e["gstin_a"]),
+                    "together": len(rows), "wins_a": wa, "wins_b": wb,
                     "two_only": two, "won_value": round(won_value),
                     "years": years,
                     "offices": sorted(offices.items(), key=lambda kv: -kv[1])[:3]})
     return out
+
+
+# Ward numbers as the titles write them: "DIVISION-181", "Div-155", "Dn 150",
+# "Ward 12". The portal calls them divisions; Chennai calls them wards.
+WARD_RE = re.compile(r"\b(?:DIVISION|DIVN|DIV|DN|WARD)\s*[-.:]?\s*(?:NO\.?\s*)?(\d{1,3})\b", re.I)
+_STREET_RE = re.compile(r"(?:PORTION|MADE BY CMWSSB|CMWSSB)\s+(?:AT|IN)\s+(.+?)\s+(?:IN\s+)?(?:DIVISION|DIVN|DIV|DN|WARD)\b",
+                        re.I)
+BATCH_MIN_TENDERS = 4
+BATCH_MIN_BIDS = 8
+BATCH_SHOWN = 10
+
+
+def _at_line(p: float) -> bool:
+    return abs(p - 4.99) <= 0.02 or abs(p - 14.99) <= 0.02 or abs(p - 15.0) <= 0.02
+
+
+def ward_batches(conn) -> dict:
+    """Road-cut restorations the Corporation published as same-day batches,
+    one tender per street, grouped by office, day and ward.
+
+    Two measures per batch: the share of bids sitting exactly at 4.99% or
+    14.99% below the estimate, and the firms that bid on every street in it.
+    Division 181 on 28 July 2026 is the extreme of the first; the second is
+    common, and is the shape of a market already divided up.
+    """
+    rows = conn.execute(
+        "SELECT t.tender_id, substr(t.published_date,1,10) d, t.organisation_chain oc,"
+        "       t.title, t.tender_value_num est FROM tenders t"
+        " WHERE t.organisation_chain >= 'Corporation of Chennai'"
+        "   AND t.organisation_chain < 'Corporation of Chennaj'"
+        "   AND t.published_date >= '2022' AND upper(t.title) LIKE '%ROAD CUT%'").fetchall()
+    groups: dict[tuple, list] = {}
+    for r in rows:
+        m = WARD_RE.search(r["title"] or "")
+        if m:
+            groups.setdefault((r["d"], r["oc"], int(m.group(1))), []).append(r)
+    batches = []
+    for (day, oc, ward), ts in groups.items():
+        if len(ts) < BATCH_MIN_TENDERS:
+            continue
+        tenders, firms, bids, line, ties = [], {}, 0, 0, 0
+        for t in sorted(ts, key=lambda x: x["tender_id"]):
+            bs = conn.execute("SELECT bidder, value_num, rank FROM tender_bids"
+                              " WHERE tender_id=? AND value_num > 0", (t["tender_id"],)).fetchall()
+            if not t["est"]:
+                continue
+            m = _STREET_RE.search(t["title"] or "")
+            street = re.sub(r"(\d)(St|Nd|Rd|Th)\b", lambda x: x.group(1) + x.group(2).lower(),
+                            (m.group(1) if m else t["tender_id"]).strip().title())
+            row = []
+            for b in bs:
+                p = round(100 * (t["est"] - b["value_num"]) / t["est"], 2)
+                row.append({"bidder": b["bidder"], "pct": p, "rank": b["rank"]})
+                firms[b["bidder"]] = firms.get(b["bidder"], 0) + 1
+                bids += 1
+                line += _at_line(p)
+            if len(bs) >= 2 and len({round(b["value_num"], 2) for b in bs}) == 1:
+                ties += 1
+            tenders.append({"tender_id": t["tender_id"], "street": street,
+                            "estimate": t["est"], "bids": row})
+        if bids < BATCH_MIN_BIDS:
+            continue
+        n = len(tenders)
+        everywhere = sorted(f for f, k in firms.items() if k == n)
+        batches.append({"day": day, "office": (oc or "").split("||")[-1].replace(",CoC", "").strip(),
+                        "ward": ward, "n": n, "bids": bids, "line": line, "ties": ties,
+                        "everywhere": everywhere, "total": sum(t["estimate"] for t in tenders),
+                        "firms": sorted(firms, key=lambda f: (-firms[f], f)),
+                        "tenders": tenders})
+    batches.sort(key=lambda b: (-(b["line"] / b["bids"]), -b["bids"]))
+    shown = batches[:BATCH_SHOWN]
+    # The batch the blog follows is always shown, whatever its rank.
+    for b in batches:
+        if b["ward"] == 181 and b["day"] == "2026-07-28" and b not in shown:
+            shown.insert(0, b)
+    summary = [{"day": b["day"], "ward": b["ward"], "office": b["office"], "n": b["n"],
+                "bids": b["bids"], "line": b["line"], "ties": b["ties"],
+                "everywhere": len(b["everywhere"])} for b in batches]
+    return {"shown": shown, "all": summary,
+            "rule": {"min_tenders": BATCH_MIN_TENDERS, "min_bids": BATCH_MIN_BIDS}}

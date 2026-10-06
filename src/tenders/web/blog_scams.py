@@ -29,6 +29,8 @@ log = logging.getLogger(__name__)
 
 STORY_TENDER = "2026_CoC_689164_1"
 STORY_DIVISION = "DIVISION-181"
+STORY_WARD = 181
+STORY_DAY = "2026-07-28"
 AMMA_TENDER = "2026_CoC_690495_1"
 TURN_PAIR = ("D.B.Veerraraghavan", "P.RADHA KRISHNAN(INDIVIDUAL)")
 COC = ("t.organisation_chain >= 'Corporation of Chennai'"
@@ -115,7 +117,7 @@ def division_grid(conn) -> dict:
                         "estimate": r["tender_value_num"], "bids": bids})
     order = sorted(firms, key=lambda f: (-firms[f], f))
     return {"day": day, "office": (office or "").split("||")[-1].replace(",CoC", "").strip(),
-            "division": STORY_DIVISION.title().replace("-", " "),
+            "ward_label": "Ward 181",
             "tenders": tenders, "firms": order,
             "total": sum(t["estimate"] or 0 for t in tenders)}
 
@@ -391,9 +393,18 @@ def build(conn, collusion: dict) -> dict:
             rem_all[k] = rem_all.get(k, 0) + v
         for k, v in r["case"].items():
             rem_case[k] = rem_case.get(k, 0) + v
+    # The story's ward batch comes from the same analysis /db shows, so the two
+    # never disagree. A title match on "DIVISION-181" alone found 14 tenders;
+    # three more on the same afternoon are written "DN-181".
+    grid = None
+    wb = collusion.get("ward_batches") or {}
+    for b in wb.get("shown", []):
+        if b["ward"] == STORY_WARD and b["day"] == STORY_DAY:
+            grid = {**b, "ward_label": f"Ward {b['ward']}"}
     return {
         "story": story(conn),
-        "grid": division_grid(conn),
+        "grid": grid or division_grid(conn),
+        "wards": wb,
         "amma": amma(conn, collusion),
         "hist": hist,
         "ident_by_year": by_year,
@@ -402,6 +413,9 @@ def build(conn, collusion: dict) -> dict:
         "same_owner": collusion.get("same_owner") or [],
         "lowrej": {"pairs": top_pairs, "remarks_all": rem_all, "remarks_case": rem_case,
                    "classes": collusion.get("remark_classes", [])},
+        "coc_totals": {k: sum(r.get(k, 0) for r in collusion["stats"] if r["o"] == ci)
+                       for k in ("contested", "ident", "l1tie", "cover", "allsame")},
+        "firms": (collusion.get("article") or {}).get("firms", []),
         "patterns": PATTERNS,
         "metrics": metric_values(collusion, extra, bunch),
     }

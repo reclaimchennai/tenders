@@ -23,6 +23,8 @@
 {% block description %}One Metrowater road cut in Chennai, followed from trench to tender to award, and what the Corporation's own bid records show about how its tenders are decided.{% endblock %}
 {% block wrapclass %} wrap-blog{% endblock %}
 {% block content %}
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Kalam:wght@400;700&family=JetBrains+Mono:wght@400;600&display=swap">
 <article class="bl">
   <header class="bl-head">
     <p class="bl-kicker"><a href="/db">Competition &amp; contractors</a> · Investigation</p>
@@ -57,7 +59,7 @@
     <ul>
       <li><b>{{ m.thresholds.value }}</b> of the Corporation's contested tenders had two or more firms quoting the identical amount, to the paisa. Across the other large departments it is {{ m.thresholds.base.split(' ')[0] }}.</li>
       <li>Those identical bids sit at exactly <b>4.99%</b> and <b>14.99%</b> below the estimate, the two lines where, by an official's own account, a firm would owe an extra deposit.</li>
-      <li>On one division in Zone 14, {{ ns.line }} of the {{ ns.bids }} bids on {{ g.tenders|length }} road-cut tenders published one afternoon sat at exactly 4.99% or 14.99% below. One firm bid on all {{ ns.srid }} and quoted 4.99% every time.</li>
+      <li>In one ward in Zone 14, {{ ns.line }} of the {{ ns.bids }} bids on {{ g.tenders|length }} road-cut tenders published one afternoon sat at exactly 4.99% or 14.99% below. One firm bid on all {{ ns.srid }} and quoted 4.99% every time.</li>
       <li><b>{{ m.lowrej.value }}</b> Corporation tenders rejected a bid cheaper than every bid they accepted; the office marked fewer than one in twenty of those "not qualified".</li>
       <li>Two "competing" bidders share one GST registration, and met in <b>{{ m.proxy.value }}</b> tenders.</li>
     </ul>
@@ -68,16 +70,16 @@
     <p class="bl-num">01</p>
     <h2>A trench in Zone 14</h2>
     <p>Kallathumedu 1st Cross Street, also called Dr. Ambedkar Street, is in
-      Division 181 of the Greater Chennai Corporation, Zone 14 (Perungudi),
+      Ward 181 of the Greater Chennai Corporation, Zone 14 (Perungudi),
       pincode {{ s.pincode }}. In mid-2026 Chennai Metrowater cut through its
       concrete surface for its own works, as it does on streets across the
       city every year.</p>
     <figure class="bl-fig" data-fig="road">
-      <div class="bl-canvas" id="fig-road"></div>
-      <figcaption>A Metrowater cut is dug, the pipe goes in, and the trench is
-        backfilled. Until the Corporation restores the concrete, what is left
-        is a strip of loose fill that turns into a pothole with the first
-        rain.</figcaption>
+      <div class="bl-canvas bl-px" id="px-road"></div>
+      <figcaption>A Metrowater cut, left open, fills with the first rain. The
+        restoration is done by a worker employed by the contractor who won the
+        tender: backfill, tamp, concrete. Who that contractor is, and what the
+        public paid, is decided long before he picks up the shovel.</figcaption>
     </figure>
     <p>Restoring the road is the Corporation's job, and it puts each
       restoration out to tender. So every Metrowater trench in the city becomes
@@ -95,18 +97,23 @@
       A bidder had to put down an earnest money deposit of ₹{{ s.emd }}, and the
       work was to take {{ s.period_days }} days.</p>
     <dl class="bl-facts">
-      <div><dt>Where</dt><dd>Kallathumedu 1st Cross St (Dr. Ambedkar St), Division 181, Unit 41, Zone 14 · {{ s.pincode }}</dd></div>
+      <div><dt>Where</dt><dd>Kallathumedu 1st Cross St (Dr. Ambedkar St), Ward 181, Unit 41, Zone 14 · {{ s.pincode }}</dd></div>
       <div><dt>Estimate</dt><dd>₹{{ "{:,.0f}".format(s.estimate) }}</dd></div>
       <div><dt>Deposit to bid</dt><dd>₹{{ s.emd }}</dd></div>
       <div><dt>Bid in</dt><dd>{{ s.covers }} envelope (technical and price together)</dd></div>
     </dl>
+    <figure class="bl-fig" data-fig="mm-life">
+      <div class="bl-canvas bl-mm" id="mm-life"></div>
+      <figcaption>The tender's path, with the portal's own dates. Every step after
+        "published" is recorded on tntenders.gov.in.</figcaption>
+    </figure>
     <p>It was not alone. The same office published <b>{{ g.tenders|length }} road-cut
-      restorations for Division 181 that same afternoon</b>, one per street.
+      restorations for Ward 181 that same afternoon</b>, one per street.
       Together they were worth ₹{{ "%.1f"|format(g.total / 1e5) }} lakh. Each, on its own, was
       small.</p>
     <figure class="bl-fig" data-fig="split">
       <div class="bl-canvas" id="fig-split"></div>
-      <figcaption>One division's road-cut restoration, published as {{ g.tenders|length }}
+      <figcaption>One ward's road-cut restoration, published as {{ g.tenders|length }}
         separate tenders on {{ g.day }}. Smaller tenders need less senior
         approval and draw less scrutiny. Splitting work by street can be
         honest; across the city, estimates bunch suspiciously just under the
@@ -147,7 +154,7 @@
       by five firms who in a competitive market would each be trying to
       undercut the others, they read:</p>
     <figure class="bl-fig" data-fig="envelopes">
-      <div class="bl-canvas" id="fig-envelopes"></div>
+      <div class="bl-canvas bl-px" id="px-bids"></div>
       <figcaption>All five bids, as the portal published them. Each is 4.99%
         below the ₹{{ "{:,.0f}".format(s.estimate) }} estimate, to the paisa, and each is ranked L1.</figcaption>
     </figure>
@@ -187,7 +194,7 @@
     </figure>
     <p>The deposit rule explains why bids stop at a line. It does not explain
       why they stop at the same one. A rival willing to quote 5.5% below would
-      take the work from five firms tied at 4.99%. On Division 181, {{ ns.line }}
+      take the work from five firms tied at 4.99%. In Ward 181, {{ ns.line }}
       of the {{ ns.bids }} bids sat at exactly 4.99% or 14.99%; {{ ns.tie }} of the
       {{ g.tenders|length }} streets ended in an all-way tie at 4.99%, {{ ns.line_win }} were won
       at the 14.99% line, and only {{ ns.other_win }} went to a firm pricing anywhere
@@ -203,6 +210,15 @@
       week later, Zone 11 (Valasaravakkam) put out an improvement to the Amma
       Unavagam on Bajanai Koil Street,
       <a class="bl-mono" href="/tender/2026_CoC_690495_1">2026_CoC_690495_1</a>. Six firms bid.</p>
+    <figure class="bl-fig" data-fig="desk">
+      <div class="bl-canvas bl-px" id="px-desk"></div>
+      <figcaption>The evaluation desk, as the record has it: the two cheapest
+        files stamped not qualified, four identical bids left standing.</figcaption>
+    </figure>
+    <figure class="bl-fig" data-fig="mm-gate">
+      <div class="bl-canvas bl-mm" id="mm-gate"></div>
+      <figcaption>The rejection gate, as a flow.</figcaption>
+    </figure>
     <figure class="bl-fig" data-fig="funnel">
       <div class="bl-canvas" id="fig-funnel"></div>
       <figcaption>The six bids, cheapest first. The two cheapest, at 18.50%
@@ -229,8 +245,8 @@
       <thead><tr><th>Rejected while cheapest</th><th>Accepted instead</th><th class="num">Times</th><th class="num">Price gap</th></tr></thead>
       <tbody>
       {% for p in blog.lowrej.pairs %}
-        <tr><td><a href="/browse?bidder={{ p[0]|urlencode }}">{{ p[0] }}</a></td>
-            <td><a href="/browse?bidder={{ p[1]|urlencode }}">{{ p[1] }}</a></td>
+        <tr><td><a href="/browse?bidder={{ p[0]|urlencode }}" title="As published: {{ p[0] }}">{{ p[0]|firm }}</a></td>
+            <td><a href="/browse?bidder={{ p[1]|urlencode }}" title="As published: {{ p[1] }}">{{ p[1]|firm }}</a></td>
             <td class="num"><b>{{ p[2] }}</b></td>
             <td class="num">₹{{ "{:,}".format(p[3]) }}</td></tr>
       {% endfor %}
@@ -241,23 +257,59 @@
   <section id="collusion" class="bl-ch">
     <p class="bl-num">07</p>
     <h2>How the collusion works</h2>
-    <p>Go back to Division 181 and lay out all {{ g.tenders|length }} streets
+    <p>Go back to Ward 181 and lay out all {{ g.tenders|length }} streets
       at once. Each row is a street; each column a firm; each cell what that
       firm quoted.</p>
     <figure class="bl-fig bl-wide" data-fig="grid">
       <div class="bl-canvas" id="fig-grid"></div>
-      <figcaption>Every bid on every Division 181 road cut published on {{ g.day }}.
+      <figcaption>Every bid on every Ward 181 road cut published on {{ g.day }}.
         Sri Durga Contractors bid on all {{ ns.srid }} and quoted 4.99% below on
         {{ ns.srid_line }}; M Kuppan bid on all {{ g.tenders|length }} too. They form a
         floor, not a competition. The work goes to whoever drops to 14.99% on a
         given street, or, where everyone holds at 4.99%, to whoever the office
         picks from the tie.</figcaption>
     </figure>
+    <figure class="bl-fig bl-wide" data-fig="wards">
+      <div class="bl-chips" id="bl-ward-chips" role="tablist" aria-label="Ward batches"></div>
+      <div class="bl-canvas" id="fig-wards"></div>
+      <figcaption id="bl-wards-cap">Other wards, other afternoons. Pick a batch to lay it out the same way.</figcaption>
+    </figure>
+    <figure class="bl-fig" data-fig="ward-scatter">
+      <div class="bl-canvas" id="fig-ward-scatter"></div>
+      <figcaption>Every same-day road-cut batch in the Corporation since 2022
+        ({{ blog.wards.all|length }} of them, at least {{ blog.wards.rule.min_tenders }} tenders and {{ blog.wards.rule.min_bids }} priced bids each).
+        Up: more of the bids sit exactly on the 4.99% or 14.99% line. Larger
+        dots: more firms that bid on every street in the batch.</figcaption>
+    </figure>
+    {% set wb = namespace(zero=0, half=0, every=0) %}
+    {% for b in blog.wards.all %}{% if b.line == 0 %}{% set wb.zero = wb.zero + 1 %}{% endif %}{% if b.line * 2 > b.bids %}{% set wb.half = wb.half + 1 %}{% endif %}{% if b.everywhere >= 2 %}{% set wb.every = wb.every + 1 %}{% endif %}{% endfor %}
+    <p>Ward 181 is the extreme. In {{ wb.zero }} of the {{ blog.wards.all|length }} batches no bid sits
+      on either line, and in only {{ wb.half }} do more than half. The commoner
+      pattern is quieter: in <b>{{ wb.every }}</b> batches, two or more firms bid on every
+      single street. Streets are not being contested one by one; a batch is
+      being bid on as a block, by the same names.</p>
+    <figure class="bl-fig" data-fig="mm-ring">
+      <div class="bl-canvas bl-mm" id="mm-ring"></div>
+      <figcaption>How a cover-bidding ring runs a batch: the textbook mechanism,
+        not a record of what any named firm agreed.</figcaption>
+    </figure>
     <p>That is the textbook shape of a bid-rigging ring. Cover bids, filed to
       lose, make each tender look contested; the designated winner on each
       street undercuts only the cover; and the rare outsider who undercuts
       everyone meets the technical evaluation. It is not confined to one
-      division.</p>
+      ward.</p>
+    <figure class="bl-fig" data-fig="mm-quad">
+      <div class="bl-canvas bl-mm" id="mm-quad"></div>
+      <ol class="bl-key" id="mm-quad-key"></ol>
+      <figcaption>The firms the newspaper named, across every Corporation tender
+        since 2019: how many priced bids each filed, and how often its amount
+        matched another firm's to the paisa.</figcaption>
+    </figure>
+    <figure class="bl-fig" data-fig="mm-flow">
+      <div class="bl-canvas bl-mm" id="mm-flow"></div>
+      <figcaption>Where the Corporation's contested tenders go: identical bids,
+        then whether the tie was at the lowest price or a tied group lost.</figcaption>
+    </figure>
     <figure class="bl-fig" data-fig="years">
       <div class="bl-canvas" id="fig-years"></div>
       <figcaption>Share of contested tenders with two or more identical bids,
@@ -278,10 +330,15 @@
     {% if blog.same_owner %}{% set so = blog.same_owner[0] %}
     <p>And sometimes the competitor is the same person. The signed finance
       summary for <a class="bl-mono" href="/tender/{{ so.tenders[0] }}">{{ so.tenders[0] }}</a> lists two bidders,
-      "{{ so.a }}" and "{{ so.b }}", with one GST registration between them:
-      <span class="bl-mono">{{ so.gstin_a }}</span>.</p>
+      {{ so.a|firm }} (printed "{{ so.a }}") and {{ so.b|firm }} (printed "{{ so.b }}"), with one GST
+      registration between them:
+      <span class="bl-mono">{{ so.gstin_a }}</span>.{% if so.verified %} The GST register's public
+      search, checked on {{ so.verified.checked }}, lists that number as
+      <b>{{ so.verified.business_name }}</b>, a {{ so.verified.entity_type|lower }}, registered since
+      {{ so.verified.registered }}. A proprietorship is one person. One person's
+      registration appears against two names competing in the same tender.{% endif %}</p>
     <figure class="bl-fig" data-fig="proxy">
-      <div class="bl-canvas" id="fig-proxy"></div>
+      <div class="bl-canvas bl-px" id="px-proxy"></div>
       <figcaption>Two bidder names, one taxpayer. The two names have bid in the
         same Corporation tender {{ "{:,}".format(so.together) }} times; {{ "{:,}".format(so.two_only) }} times nobody else bid.
         One of the two was the lowest bid {{ so.wins_a + so.wins_b }} times, worth
@@ -328,7 +385,7 @@
       <li><b>What was finally paid.</b> Final bills and any variation orders, against the bid.</li>
       <li><b>Who owns the firms.</b> Registration records for firms that recur together, checked against GST and company filings.</li>
     </ul>
-    <p>And anyone can check the street. If you live in Division 181, or near any
+    <p>And anyone can check the street. If you live in Ward 181, or near any
       of the {{ g.tenders|length }} streets in this story, a dated photograph of the
       road is evidence nobody can file away.</p>
     <p>The full analysis, for every department and year, is on
@@ -351,5 +408,7 @@
 </article>
 
 <script type="application/json" id="blog-data">{{ blog|tojson }}</script>
-<script src="/static/blog1.js?v={{ js_v }}" defer></script>
+<script src="/static/vendor/mp4-muxer.js?v={{ js_v }}" defer></script>
+<script type="module" src="/static/capture.js?v={{ js_v }}"></script>
+<script type="module" src="/static/blog1.js?v={{ js_v }}"></script>
 {% endblock %}
