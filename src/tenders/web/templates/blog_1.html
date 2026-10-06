@@ -33,7 +33,7 @@
       day it was dug to the day five contractors bid the same rupee to restore
       it. Then the whole city, from the Corporation's own records.</p>
     <p class="bl-meta">Reclaim Chennai · <time datetime="2026-10-06">6 October 2026</time>
-      · Built from {{ "{:,}".format(stats.tenders_total) }} archived tenders · Numbers update as the archive grows</p>
+      · Built from {{ stats.tenders_total|num_in }} archived tenders · Numbers update as the archive grows</p>
   </header>
 
   <div class="bl-layout">
@@ -65,6 +65,26 @@
     </ul>
   </aside>
 
+  <figure class="bl-fig bl-wide" data-fig="map">
+    <div class="wm-controls" role="group" aria-label="What the map shows">
+      <button type="button" class="bl-chip is-on" data-metric="line">On the 4.99% / 14.99% line</button>
+      <button type="button" class="bl-chip" data-metric="ident">Identical bids</button>
+      <button type="button" class="bl-chip" data-metric="lowrej">Cheaper bid rejected</button>
+      <span class="wm-spacer"></span>
+      <button type="button" class="bl-chip" id="wm-replay">Replay</button>
+      <button type="button" class="bl-chip" id="wm-city">Whole city</button>
+    </div>
+    <div class="bl-canvas bl-map" id="fig-map"></div>
+    <div id="fig-map-legend"></div>
+    <figcaption>Chennai's 200 wards, coloured by what the Corporation's own bid
+      records show in each since 2019; Zone boundaries drawn darker. The map
+      opens on the whole city and moves to Zone 14, then to Ward 181, where
+      this story starts. A ward is read from the tender's title ("Division
+      181", "Dn-181"), which about three in four contested Corporation tenders
+      give; a ward with fewer than ten contested tenders is left grey rather
+      than coloured on too little evidence.</figcaption>
+  </figure>
+
   {# -------------------------------------------------------------- #}
   <section id="trench" class="bl-ch">
     <p class="bl-num">01</p>
@@ -93,12 +113,12 @@
     <p>On {{ s.events[1].at[:10] if s.events|length > 1 else "" }}, the Zone 14 office published
       tender <a class="bl-mono" href="/tender/{{ s.tender_id }}">{{ s.tender_id }}</a>:
       restoration of the concrete road-cut portion on Kallathumedu 1st Cross
-      Street. The department's estimate was <b>₹{{ "{:,.0f}".format(s.estimate) }}</b>.
+      Street. The department's estimate was <b>₹{{ s.estimate|inr_whole }}</b>.
       A bidder had to put down an earnest money deposit of ₹{{ s.emd }}, and the
       work was to take {{ s.period_days }} days.</p>
     <dl class="bl-facts">
       <div><dt>Where</dt><dd>Kallathumedu 1st Cross St (Dr. Ambedkar St), Ward 181, Unit 41, Zone 14 · {{ s.pincode }}</dd></div>
-      <div><dt>Estimate</dt><dd>₹{{ "{:,.0f}".format(s.estimate) }}</dd></div>
+      <div><dt>Estimate</dt><dd>₹{{ s.estimate|inr_whole }}</dd></div>
       <div><dt>Deposit to bid</dt><dd>₹{{ s.emd }}</dd></div>
       <div><dt>Bid in</dt><dd>{{ s.covers }} envelope (technical and price together)</dd></div>
     </dl>
@@ -156,7 +176,7 @@
     <figure class="bl-fig" data-fig="envelopes">
       <div class="bl-canvas bl-px" id="px-bids"></div>
       <figcaption>All five bids, as the portal published them. Each is 4.99%
-        below the ₹{{ "{:,.0f}".format(s.estimate) }} estimate, to the paisa, and each is ranked L1.</figcaption>
+        below the ₹{{ s.estimate|inr_whole }} estimate, to the paisa, and each is ranked L1.</figcaption>
     </figure>
     <p>The remark the office entered at the opening was <q>Five Tender received
       L1 is awarded</q>. The same words appear on the signed finance document,
@@ -182,7 +202,7 @@
       additional security deposit, and a larger one past 15%. Try it:</p>
     <figure class="bl-fig bl-interactive" data-fig="slider">
       <div class="bl-slider">
-        <label for="bl-disc">Your quote, below the ₹{{ "{:,.0f}".format(s.estimate) }} estimate:
+        <label for="bl-disc">Your quote, below the ₹{{ s.estimate|inr_whole }} estimate:
           <output id="bl-disc-out">4.99%</output></label>
         <input id="bl-disc" type="range" min="0" max="25" step="0.01" value="4.99">
       </div>
@@ -248,7 +268,7 @@
         <tr><td><a href="/browse?bidder={{ p[0]|urlencode }}" title="As published: {{ p[0] }}">{{ p[0]|firm }}</a></td>
             <td><a href="/browse?bidder={{ p[1]|urlencode }}" title="As published: {{ p[1] }}">{{ p[1]|firm }}</a></td>
             <td class="num"><b>{{ p[2] }}</b></td>
-            <td class="num">₹{{ "{:,}".format(p[3]) }}</td></tr>
+            <td class="num">₹{{ p[3]|num_in }}</td></tr>
       {% endfor %}
       </tbody>
     </table></div>
@@ -340,7 +360,7 @@
     <figure class="bl-fig" data-fig="proxy">
       <div class="bl-canvas bl-px" id="px-proxy"></div>
       <figcaption>Two bidder names, one taxpayer. The two names have bid in the
-        same Corporation tender {{ "{:,}".format(so.together) }} times; {{ "{:,}".format(so.two_only) }} times nobody else bid.
+        same Corporation tender {{ so.together|num_in }} times; {{ so.two_only|num_in }} times nobody else bid.
         One of the two was the lowest bid {{ so.wins_a + so.wins_b }} times, worth
         ₹{{ "%.2f"|format(so.won_value / 1e7) }} crore. The registration is
         checkable on the GST portal's public taxpayer search.</figcaption>

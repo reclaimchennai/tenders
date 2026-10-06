@@ -413,6 +413,7 @@ def build(conn, collusion: dict) -> dict:
         "same_owner": collusion.get("same_owner") or [],
         "lowrej": {"pairs": top_pairs, "remarks_all": rem_all, "remarks_case": rem_case,
                    "classes": collusion.get("remark_classes", [])},
+        "ward_stats": collusion.get("ward_stats", []),
         "coc_totals": {k: sum(r.get(k, 0) for r in collusion["stats"] if r["o"] == ci)
                        for k in ("contested", "ident", "l1tie", "cover", "allsame")},
         "firms": (collusion.get("article") or {}).get("firms", []),

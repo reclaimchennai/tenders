@@ -118,6 +118,10 @@ templates.env.filters["firm"] = firm_display
 templates.env.filters["inr"] = _format_inr_short
 templates.env.filters["filesize"] = _format_filesize
 templates.env.filters["inr_exact"] = _inr_exact
+# Whole rupees and plain counts, in the same Indian grouping (16,47,629): the
+# blog printed "1,647,629" beside the portal's "1,00,227.32".
+templates.env.filters["inr_whole"] = lambda n: _inr_exact(round(n or 0)).removesuffix(".00")
+templates.env.filters["num_in"] = lambda n: _inr_exact(int(n or 0)).removesuffix(".00")
 # Dates are formatted for display only — never parsed back, sorted or compared.
 templates.env.filters["day"] = fmt_date
 templates.env.filters["daytime"] = fmt_datetime
@@ -236,7 +240,10 @@ def blog_tender_scams(request: Request):
     """Anatomy of a tender scam: one road cut followed through the process,
     then the city. Built from the same cached analysis as /db."""
     return templates.TemplateResponse(request, "blog_1.html",
-                                      {"blog": _blog_scams(), "stats": _stats()})
+                                      {"blog": _blog_scams(), "stats": _stats(),
+                                       # ?embed=1: no site header or footer, for an
+                                       # iframe in the Ghost blog post.
+                                       "embed": request.query_params.get("embed") == "1"})
 
 
 @app.get("/db/blog/1/patterns.json")

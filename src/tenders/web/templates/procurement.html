@@ -155,6 +155,22 @@
 </section>
 
 <section class="db-block oc-tile oc-wide">
+  <h2>Ward by ward</h2>
+  <p class="db-sub">Chennai's wards, coloured by what the Corporation's bid
+    records show in each, for the selected year. The ward is read from the
+    tender's title, which about three in four contested Corporation tenders
+    give; wards with fewer than ten contested tenders stay grey. Hover a ward
+    for its figures.</p>
+  <div class="wm-controls" id="oc-map-controls" role="group" aria-label="What the map shows">
+    <button type="button" class="bl-chip is-on" data-metric="line">On the 4.99% / 14.99% line</button>
+    <button type="button" class="bl-chip" data-metric="ident">Identical bids</button>
+    <button type="button" class="bl-chip" data-metric="lowrej">Cheaper bid rejected</button>
+  </div>
+  <div class="bl-canvas bl-map" id="oc-map"></div>
+  <div id="oc-map-legend"></div>
+</section>
+
+<section class="db-block oc-tile oc-wide">
   <h2>Identical bids</h2>
   <p class="db-sub">Tenders in which two or more firms quoted exactly the same
     amount, to the paisa. This is not proof of collusion on its own: in a

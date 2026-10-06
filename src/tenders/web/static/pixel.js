@@ -223,10 +223,11 @@ function sky(L, t, w, h, horizon) {
 }
 
 /* A Chennai row: flat roofs with parapets, black water tanks, a coconut tree. */
-function houses(L, base, w, seed = 0) {
+function houses(L, base, w, seed = 0, templeAt = -1) {
   const walls = [C.wallA, C.wallB, C.wallC, C.wallD, C.wallE];
   let x = -12, i = seed;
   while (x < w + 10) {
+    if (i === templeAt) { temple(L, x, base); x += 34; i++; continue; }
     const bw = 34 + ((i * 7) % 3) * 8, bh = 30 + ((i * 5) % 4) * 7;
     const col = walls[i % walls.length];
     L.rect(x, base - bh, bw, bh, col);
@@ -252,6 +253,75 @@ function houses(L, base, w, seed = 0) {
       });
     }
     x += bw + 6; i++;
+  }
+}
+
+/* A small South Indian temple squeezed between houses: a tiered gopuram in
+   ochre and cream with coloured bands, a kalasam on top, and a mandapam with
+   its door at street level. 30 pixels wide. */
+function temple(L, x, base) {
+  const ochre = "#e2b25d", cream = "#f4e3bd", band = "#c9563f", teal = "#4f9b93", dark = "#7a4b2a";
+  L.rect(x + 2, base - 16, 26, 16, cream);                  // mandapam
+  L.rect(x + 2, base - 17, 26, 2, band);
+  L.rect(x + 11, base - 11, 8, 11, dark);                    // door
+  L.rect(x + 12, base - 12, 6, 1, ochre);
+  for (let k = 0; k < 6; k++) L.px(x + 4 + k * 4, base - 15, k % 2 ? teal : band);
+  // gopuram: tiers narrowing upward
+  const tiers = 6;
+  for (let k = 0; k < tiers; k++) {
+    const tw = 24 - k * 3.4, ty = base - 17 - (k + 1) * 6, tx = x + 15 - tw / 2;
+    L.rect(tx, ty, tw, 6, k % 2 ? cream : ochre);
+    L.rect(tx, ty + 5, tw, 1, band);
+    for (let j = 1; j < tw - 1; j += 3) L.px(tx + j, ty + 2, k % 2 ? teal : dark);   // niches
+  }
+  const top = base - 17 - tiers * 6;
+  L.rect(x + 11, top - 3, 8, 3, ochre);                      // barrel roof
+  L.rect(x + 12, top - 6, 2, 3, "#d9a63a"); L.rect(x + 14, top - 7, 2, 4, "#d9a63a"); L.rect(x + 16, top - 6, 2, 3, "#d9a63a");  // kalasams
+}
+
+/* A parked car, side on. */
+function car(L, x, y, body, roof) {
+  L.rect(x + 5, y, 16, 5, roof);
+  L.rect(x + 7, y + 1, 5, 3, C.win); L.rect(x + 14, y + 1, 5, 3, C.win);
+  L.rect(x, y + 5, 27, 6, body);
+  L.rect(x, y + 7, 27, 1, "rgba(255,255,255,0.25)");
+  L.rect(x + 25, y + 6, 2, 2, "#f6e7a1");                    // headlamp
+  [[x + 3, y + 10], [x + 19, y + 10]].forEach(([wx, wy]) => {
+    L.rect(wx, wy, 5, 4, C.black); L.px(wx + 2, wy + 1, C.steel);
+  });
+}
+
+/* An empty pushcart stall (thallu vandi): a wooden bed on two cart wheels,
+   poles for an awning, nothing on it for sale. */
+function pushcart(L, x, y) {
+  L.rect(x, y + 6, 20, 3, C.wood); L.rect(x, y + 5, 20, 1, "#a8763f");
+  L.rect(x + 1, y - 6, 1, 12, C.wood); L.rect(x + 18, y - 6, 1, 12, C.wood);
+  L.rect(x - 1, y - 7, 22, 2, "#4f8a8b");                    // awning slat
+  L.rect(x + 20, y + 7, 6, 1, C.wood);                       // handle
+  [[x + 2, y + 9], [x + 13, y + 9]].forEach(([wx, wy]) => {
+    L.rect(wx, wy, 5, 5, C.black); L.rect(wx + 1, wy + 1, 3, 3, "#8a6a45"); L.px(wx + 2, wy + 2, C.black);
+  });
+}
+
+/* A pothole: a dark uneven hollow with a lip, sometimes holding water. */
+function pothole(L, x, y, w, wet) {
+  L.rect(x + 1, y, w - 2, 1, "#55595e");
+  L.rect(x, y + 1, w, 2, "#3d4044");
+  L.rect(x + 2, y + 3, w - 4, 1, "#55595e");
+  if (wet) L.rect(x + 2, y + 1, w - 4, 1, "#7fa8c6");
+}
+
+/* Pixel marks that draw on stroke by stroke: an X for a rejected bid, a tick
+   for an accepted one. p runs 0 to 1. Drawn at `sc` pixels per cell. */
+const X_MARK = [[0,0],[1,1],[2,2],[3,3],[4,4],[5,5],[6,6],[6,0],[5,1],[4,2],[2,4],[1,5],[0,6]];
+const TICK = [[0,4],[1,5],[2,6],[3,5],[4,4],[5,3],[6,2],[7,1],[8,0]];
+function mark(L, kind, x, y, p, sc = 2) {
+  const cells = kind === "x" ? X_MARK : TICK;
+  const n = Math.round(cells.length * Math.max(0, Math.min(1, p)));
+  const col = kind === "x" ? "#c94b44" : "#3f9a63";
+  for (let i = 0; i < n; i++) {
+    const [cx, cy] = cells[i];
+    L.rect(x + cx * sc, y + cy * sc, sc + 1, sc + 1, col);
   }
 }
 
@@ -322,12 +392,19 @@ export function roadScene(host, data) {
     draw(Ls, t) {
       const s = Ls.sky, tw = Ls.town, st = Ls.street, fx = Ls.fx;
       sky(s, t, W + 16, H, HOR);
-      houses(tw, HOR, W + 16, 1);
+      houses(tw, HOR, W + 16, 1, 4);
       // street
       st.rect(-8, HOR, W + 16, 3, C.curb);
       st.rect(-8, ROAD - 1, W + 16, H - ROAD + 1, C.road);
-      for (let x = 4; x < W + 16; x += 22) st.rect(x, ROAD + 18, 11, 2, C.dash);
+      for (let x = 4; x < W + 16; x += 22) st.rect(x, ROAD + 22, 11, 2, C.dash);
       for (let x = 0; x < W + 16; x += 7) st.px(x, ROAD + 6 + (x % 3), C.road2);
+      // the street as it is: old potholes, parked cars, empty pushcarts
+      [[52, ROAD + 16, 9, true], [212, ROAD + 30, 7, false], [262, ROAD + 14, 8, true],
+       [104, ROAD + 34, 6, false]].forEach(([x, y, w, wet]) => pothole(st, x, y, w, wet));
+      car(st, 6, ROAD + 1, "#b8c1c9", "#a3adb6");
+      car(st, 238, ROAD + 1, "#c4574f", "#a8443d");
+      pushcart(st, 88, HOR - 7);
+      pushcart(st, 196, HOR - 7);
       // the trench through the road
       const fillTop = ease(TD, 4, 6, 10.5, t);           // fill level, from the bottom
       const conc = ease(0, 1, 11, 13.5, t);
@@ -376,7 +453,7 @@ export function roadScene(host, data) {
       else if (t >= 13.5) { wx = TX + TW - 4; pose = 4; }
       if (t >= 5.2) worker(fx, wx, ROAD - 26, pose);
       // an auto goes by on the finished road; a crow overhead
-      if (t > 14.5) auto(fx, Math.round(ease(-30, W + 20, 14.5, 19.5, t)), ROAD + 6);
+      if (t > 14.5) auto(fx, Math.round(ease(-30, W + 20, 14.5, 19.5, t)), ROAD + 26);
       crow(fx, Math.round((t * 22) % (W + 40)) - 20, 18 + Math.round(Math.sin(t) * 2), t);
       // caption strip inside the scene
       const cap = t < 5.5 ? "METROWATER CUT. THEN THE RAIN." : t < 11 ? "CONTRACT WORKER BACKFILLS"
@@ -390,20 +467,23 @@ export function roadScene(host, data) {
 /* ---------- scene 2: bids arrive, then open ---------- */
 
 export function bidsScene(host, data) {
-  const W = 300, H = 150;
+  // Wide enough that the longest firm name and the amount never meet.
+  const W = 360, H = 160;
   const bids = (data.bids || []).slice().sort((a, b) => (a.submitted || "") < (b.submitted || "") ? -1 : 1);
   const toMin = (iso) => { const m = /T(\d\d):(\d\d)/.exec(iso || ""); return m ? +m[1] * 60 + +m[2] : 0; };
   const DAY0 = 6 * 60, DAY1 = 15 * 60;
   return new PixelScene(host, {
     w: W, h: H, duration: 18, still: 16,
     label: "Pixel animation: five sealed bids arrive on the last morning, then open to the same amount",
-    layers: [["bg", 0], ["fg", 1]],
+    // Indoors, nothing drifts: text sits on one layer and its paper on
+    // another, and a parallax difference slid labels off their folders.
+    layers: [["bg", 0], ["fg", 0]],
     draw(Ls, t) {
       const b = Ls.bg, f = Ls.fg;
       b.rect(-8, 0, W + 16, H, "#e8eef1");
       for (let y = 0; y < H; y += 8) b.rect(-8, y, W + 16, 1, "#dfe7eb");
       // the portal: a server cabinet
-      const px = 232;
+      const px = 300;
       b.rect(px, 30, 48, 84, "#7f8d9b"); b.rect(px + 2, 32, 44, 80, "#98a5b2");
       for (let k = 0; k < 6; k++) {
         b.rect(px + 5, 37 + k * 12, 38, 9, "#6f7d8b");
@@ -436,16 +516,16 @@ export function bidsScene(host, data) {
         bids.forEach((bd, i) => {
           const y = 40 + i * 15;
           const x = 14;
-          f.rect(x, y, 200, 13, C.paper);
+          f.rect(x, y, 262, 13, C.paper);
           f.rect(x, y, 2, 13, i === 0 ? C.red : "#c9c2b0");
           // Names are shown whole: the row is wide enough for the longest.
           const name = (window.TNFirm ? window.TNFirm.display(bd.bidder) : bd.bidder).toUpperCase();
           f.text(name, x + 5, y + 3, C.ink);
           if (reveal > i / bids.length) {
-            f.text("₹" + Number(bd.value).toLocaleString("en-IN", { minimumFractionDigits: 2 }), x + 196, y + 3, C.red, 1, "right");
+            f.text("₹" + Number(bd.value).toLocaleString("en-IN", { minimumFractionDigits: 2 }), x + 258, y + 3, C.red, 1, "right");
           }
         });
-        if (t > 15) f.text("ALL L1", 256, 128, C.red, 2, "center");
+        if (t > 15) f.text("ALL TIED AT L1", 145, 126, C.red, 2, "center");
       }
     },
   });
@@ -459,7 +539,9 @@ export function deskScene(host, data) {
   return new PixelScene(host, {
     w: W, h: H, duration: 14, still: 12,
     label: "Pixel animation: at the evaluation desk the two cheapest bids are stamped not qualified",
-    layers: [["bg", 0], ["fg", 1]],
+    // Indoors, nothing drifts: text sits on one layer and its paper on
+    // another, and a parallax difference slid labels off their folders.
+    layers: [["bg", 0], ["fg", 0]],
     draw(Ls, t) {
       const b = Ls.bg, f = Ls.fg;
       b.rect(-8, 0, W + 16, H, "#efe9df");
@@ -472,14 +554,12 @@ export function deskScene(host, data) {
         const x = 8 + i * 48, y = 70;
         const rej = /^Rejected/.test(bd.status || "");
         const stamped = rej && t > 4 + i * 1.6;
-        b.rect(x, y, 44, 28, "#f6e7b8"); b.rect(x, y, 44, 3, "#e3cf93");
+        b.rect(x, y, 44, 34, "#f6e7b8"); b.rect(x, y, 44, 3, "#e3cf93");
         f.text(String(bd.pct || "").replace("-", "") + "%", x + 22, y + 8, C.ink, 1, "center");
         if (stamped) {
-          f.rect(x + 2, y + 17, 40, 9, "rgba(201,75,68,0.85)");
-          f.text("REJECT", x + 22, y + 18, "#fff8f0", 1, "center");
+          mark(f, "x", x + 15, y + 15, (t - (4 + i * 1.6)) / 0.5, 2);
         } else if (!rej && t > 8.5) {
-          f.rect(x + 14, y + 17, 16, 9, "rgba(63,154,99,0.9)");
-          f.text("L1", x + 22, y + 18, "#f4fff6", 1, "center");
+          mark(f, "tick", x + 13, y + 16, (t - 8.5 - i * 0.15) / 0.5, 2);
         }
       });
       // the stamp arm comes down on each rejected file in turn

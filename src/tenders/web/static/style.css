@@ -1767,7 +1767,11 @@ body:has(main.wrap-blog) .site-header{position:static}
 .bl-fig{margin:26px 0 30px}
 .bl-canvas{overflow-x:auto;-webkit-overflow-scrolling:touch;border:1px solid var(--line-soft);
   border-radius:var(--radius);background:var(--panel);padding:8px}
-.bl-svg{display:block;width:100%;min-width:560px;height:auto}
+/* Charts are drawn for the width they have (blog1.js fw()), so they need no
+   minimum; only the street-by-firm grid, a table at heart, keeps one and
+   scrolls sideways on a phone. */
+.bl-svg{display:block;width:100%;height:auto}
+.bl-svg-wide{min-width:560px}
 .bl-fig figcaption{font-size:14px;line-height:1.55;color:var(--muted);margin-top:10px}
 @media (min-width:1080px){.bl-wide{margin-left:-60px;margin-right:-60px}}
 .bl-steps{list-style:none;counter-reset:s;padding:0;margin:0 0 22px;display:grid;gap:10px}
@@ -1878,3 +1882,29 @@ body:has(main.wrap-blog) .site-header{position:static}
 .oc-play{height:42px;padding:0 16px;border-radius:var(--radius-sm);border:1px solid var(--line);
   background:var(--panel);color:var(--text);font:600 13.5px system-ui;cursor:pointer}
 .oc-play:hover{border-color:var(--accent);color:var(--accent)}
+
+/* Theme switch: crossfade (View Transitions), or eased colours as a fallback. */
+::view-transition-old(root),::view-transition-new(root){animation-duration:.45s;animation-timing-function:ease}
+html.theme-anim,html.theme-anim *{transition:background-color .4s ease,color .4s ease,border-color .4s ease,fill .4s ease,stroke .4s ease!important}
+/* Ward map */
+.bl-map{padding:0;overflow:hidden}
+.wm-map{width:100%;height:clamp(360px,62vh,620px)}
+.wm-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 10px}
+.wm-spacer{flex:1}
+.wm-legend{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;font-size:12.5px;color:var(--muted);margin:10px 0 0}
+.wm-legend-t{font-weight:600;color:var(--text);margin-right:4px}
+.wm-legend i{display:inline-block;width:14px;height:14px;border-radius:3px;margin-right:5px;vertical-align:-2px}
+.wm-legend i.wm-none{background:repeating-linear-gradient(45deg,var(--line) 0 3px,transparent 3px 6px);border:1px solid var(--line)}
+.wm-pop .maplibregl-popup-content{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:10px;
+  font:13px/1.5 system-ui;padding:8px 12px;box-shadow:0 6px 24px rgba(0,0,0,.15)}
+.wm-pop .maplibregl-popup-tip{display:none}
+@media (max-width:600px){
+  .bl-body{font-size:16.5px;line-height:1.66}
+  .bl-head h1{font-size:34px}
+  .bl-canvas{padding:4px}
+  .bl-fig figcaption{font-size:13.5px}
+  .bl-tldr{padding:14px 16px}
+  .bl-tldr ul{font-size:15px}
+  .cap-bar{justify-content:flex-start}
+  .wm-map{height:clamp(320px,58vh,480px)}
+}

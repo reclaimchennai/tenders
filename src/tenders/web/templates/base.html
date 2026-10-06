@@ -46,6 +46,7 @@
   <meta name="theme-color" content="#0d0f14">
 </head>
 <body>
+{% if not embed %}
 <header class="site-header">
   <div class="wrap">
     <a class="brand" href="/">
@@ -67,6 +68,7 @@
     </nav>
   </div>
 </header>
+{% endif %}
 <main class="wrap{% block wrapclass %}{% endblock %}">
   {% block content %}{% endblock %}
 </main>
@@ -84,11 +86,21 @@
   (function(){
     var btn = document.querySelector('.theme-toggle');
     if(!btn) return;
+    /* A smooth switch: the View Transitions API crossfades the whole page,
+       charts included (they redraw synchronously on the attribute change, so
+       the new snapshot already holds them). Elsewhere, colours ease over. */
     btn.addEventListener('click', function(){
-      var cur = document.documentElement.getAttribute('data-theme') === 'light' ? 'light':'dark';
+      var root = document.documentElement;
+      var cur = root.getAttribute('data-theme') === 'light' ? 'light':'dark';
       var next = cur === 'light' ? 'dark' : 'light';
-      document.documentElement.setAttribute('data-theme', next);
+      var apply = function(){ root.setAttribute('data-theme', next); };
       try{ localStorage.setItem('theme', next); }catch(e){}
+      if (document.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        document.startViewTransition(apply);
+      } else {
+        root.classList.add('theme-anim'); apply();
+        setTimeout(function(){ root.classList.remove('theme-anim'); }, 500);
+      }
     });
   })();
   /* PWA: register service worker (installable, network pass-through, push) */
@@ -104,7 +116,18 @@
 <script src="/static/saved.js?v={{ css_v }}" defer></script>
 {% if push_enabled %}<script src="/static/notify.js?v={{ css_v }}" defer></script>{% endif %}
 <script src="/static/firmnames.js?v={{ js_v }}"></script>
+{% if embed %}
+<script>
+  /* Embedded (e.g. in a Ghost post): tell the parent page how tall this is,
+     so its iframe can grow to fit instead of scrolling inside itself. */
+  (function(){
+    function send(){ parent.postMessage({tendersEmbedHeight: document.documentElement.scrollHeight}, "*"); }
+    new ResizeObserver(send).observe(document.body); addEventListener("load", send);
+  })();
+</script>
+{% endif %}
 {% block scripts %}{% endblock %}
+{% if not embed %}
 <footer class="site-footer">
   <div class="wrap">
     <p>Independent public-interest archive of Tamil Nadu government e-procurement
@@ -115,5 +138,6 @@
     <p class="muted"><a href="/credits">Credits</a></p>
   </div>
 </footer>
+{% endif %}
 </body>
 </html>

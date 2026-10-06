@@ -358,6 +358,7 @@ def build(conn, orgs: list[str]) -> dict:
                       "each": TURN_EACH, "field": TURN_MAX_FIELD},
         "same_owner": same_owner(conn),
         "ward_batches": ward_batches(conn),
+        "ward_stats": ward_stats(conn),
         "article": article(conn),
     }
 
@@ -571,8 +572,10 @@ def ward_batches(conn) -> dict:
             if not t["est"]:
                 continue
             m = _STREET_RE.search(t["title"] or "")
-            street = re.sub(r"(\d)(St|Nd|Rd|Th)\b", lambda x: x.group(1) + x.group(2).lower(),
-                            (m.group(1) if m else t["tender_id"]).strip().title())
+            # No street in the title: show the tender ID as published, not
+            # title-cased ("2026_Coc_685535_1" read as a street name).
+            street = (re.sub(r"(\d)(St|Nd|Rd|Th)\b", lambda x: x.group(1) + x.group(2).lower(),
+                             m.group(1).strip().title()) if m else t["tender_id"])
             row = []
             for b in bs:
                 p = round(100 * (t["est"] - b["value_num"]) / t["est"], 2)
@@ -604,3 +607,56 @@ def ward_batches(conn) -> dict:
                 "everywhere": len(b["everywhere"])} for b in batches]
     return {"shown": shown, "all": summary,
             "rule": {"min_tenders": BATCH_MIN_TENDERS, "min_bids": BATCH_MIN_BIDS}}
+
+
+def ward_stats(conn) -> list[dict]:
+    """Per ward, per year: what the map colours. Corporation of Chennai only,
+    since the ward is read from the title ("DIVISION-181", "Dn 150", ...) and
+    other bodies number their wards differently. About three in four contested
+    Corporation tenders name a ward; the rest are city-wide or unnamed, and are
+    left off the map rather than guessed.
+    """
+    acc: dict[tuple, dict] = {}
+    cur = conn.execute(
+        "SELECT t.tender_id, t.title, t.published_date, t.tender_value_num,"
+        "       b.bidder, b.value_num, b.status"
+        "  FROM tenders t JOIN tender_bids b ON b.tender_id = t.tender_id"
+        " WHERE t.organisation_chain >= 'Corporation of Chennai'"
+        "   AND t.organisation_chain < 'Corporation of Chennaj'"
+        "   AND t.published_date >= ? AND b.value_num > 0"
+        " ORDER BY t.tender_id", (FIRST_YEAR,))
+
+    def flush(rows):
+        if len(rows) < 2:
+            return
+        m = WARD_RE.search(rows[0][1] or "")
+        if not m or not 1 <= int(m.group(1)) <= 200:
+            return
+        date, est = rows[0][2], rows[0][3]
+        k = (int(m.group(1)), date[:4], _part(date))
+        a = acc.setdefault(k, {"contested": 0, "ident": 0, "bids": 0, "line": 0, "lowrej": 0})
+        a["contested"] += 1
+        vals = [round(r[5], 2) for r in rows]
+        if len(set(vals)) < len(vals):
+            a["ident"] += 1
+        for r in rows:
+            if est and _plausible(r[5], est):
+                a["bids"] += 1
+                a["line"] += _at_line(100 * (est - r[5]) / est)
+        acc_b = [r[5] for r in rows if (r[6] or "").startswith("Accepted")]
+        rej_b = [r[5] for r in rows if (r[6] or "").startswith("Rejected-Tech")]
+        if acc_b and rej_b and min(rej_b) < min(acc_b):
+            a["lowrej"] += 1
+
+    current, rows = None, []
+    for r in cur:
+        if r[0] != current:
+            flush(rows)
+            current, rows = r[0], []
+        rows.append(tuple(r))
+    flush(rows)
+    # Rows as arrays, not objects: 2,000-odd rows with repeated key names were
+    # 206 KB of payload for a map that needs five numbers per ward and year.
+    # Order: [ward, year, part, contested, identical, bids, on the line, cheaper rejected]
+    return [[k[0], k[1], k[2], v["contested"], v["ident"], v["bids"], v["line"], v["lowrej"]]
+            for k, v in acc.items()]

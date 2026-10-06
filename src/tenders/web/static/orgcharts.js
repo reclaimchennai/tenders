@@ -1501,7 +1501,7 @@
     drawStages(); drawCompare();
     drawIdent(); drawDiscounts(); drawIdentPairs(); drawIdentGroups();
     drawRejected(); drawExamples(); drawTurns();
-    drawSameOwner(); drawArticle(); drawWards(); drawSlider();
+    drawSameOwner(); drawArticle(); drawWards(); drawSlider(); drawMap();
     ["oc-org-title", "oc-org-title2"].forEach(function (id) {
       var t = document.getElementById(id);
       if (t) t.textContent = orgName(state.org);
@@ -1571,13 +1571,60 @@
   }
 
 
+
+  /* ---------- 16. ward map (Chennai) ---------- */
+
+  var wm = null, wmMod = null, wmMetric = "line";
+  function drawMap() {
+    var host = document.getElementById("oc-map");
+    if (!host || !COL || !COL.ward_stats) return;
+    var card = host.closest(".oc-tile");
+    var isCoc = state.org === "Corporation of Chennai";
+    if (card) card.style.display = isCoc ? "" : "none";
+    if (!isCoc) return;
+    if (wm) { wm.refresh({ keep: inPeriod }); return; }
+    if (drawMap.loading) return;
+    drawMap.loading = true;
+    var v = (document.querySelector('script[src*="orgcharts.js"]') || {}).src || "";
+    v = v.indexOf("?") >= 0 ? v.slice(v.indexOf("?")) : "";
+    import("/static/wardmap.js" + v).then(function (mod) {
+      wmMod = mod;
+      wm = new mod.WardMap(host, { rows: COL.ward_stats, metric: wmMetric, keep: inPeriod });
+      document.getElementById("oc-map-legend").innerHTML = mod.legendHtml(wmMetric);
+    }).catch(function () {
+      host.innerHTML = '<p class="db-sub">The map needs WebGL.</p>';
+    });
+  }
+  var mc = document.getElementById("oc-map-controls");
+  if (mc) mc.addEventListener("click", function (e) {
+    var b = e.target.closest ? e.target.closest("[data-metric]") : null;
+    if (!b || !wm) return;
+    wmMetric = b.getAttribute("data-metric");
+    mc.querySelectorAll("[data-metric]").forEach(function (x) { x.classList.toggle("is-on", x === b); });
+    wm.refresh({ metric: wmMetric, keep: inPeriod });
+    document.getElementById("oc-map-legend").innerHTML = wmMod.legendHtml(wmMetric);
+  });
+
   /* ---------- 14. same-day ward batches (Chennai) ---------- */
 
   var wardPick = 0;
   function wardGrid(b) {
-    var firms = b.firms.slice(0, 10), rows = b.tenders;
-    var lw = 220, cw = 74, rh = 38, top = 170, W = lw + firms.length * cw + 130,
-        H = top + rows.length * rh + 30;
+    // Rows as tall as their wrapped street name; some titles list six streets.
+    var firms = b.firms.slice(0, 10), rows = b.tenders, LH = 13;
+    var lw = 220, cw = 74, top = 170, W = Math.max(560, lw + firms.length * cw + 130);
+    function wrapL(str) {
+      var lines = [""];
+      String(str || "").split(/\s+/).forEach(function (w) {
+        var cur = lines[lines.length - 1];
+        if (cur && (cur + " " + w).length > 30) lines.push(w);
+        else lines[lines.length - 1] = cur ? cur + " " + w : w;
+      });
+      return lines;
+    }
+    var heights = rows.map(function (r) { return Math.max(38, wrapL(r.street).length * LH + 12); });
+    var ys = [], acc = top;
+    heights.forEach(function (h) { ys.push(acc); acc += h; });
+    var H = acc + 20;
     var s = svgOpen(W, H, "Every bid on every road cut in Ward " + b.ward);
     firms.forEach(function (f, j) {
       var x = lw + j * cw + cw / 2;
@@ -1586,37 +1633,32 @@
         (top - 10) + ')">' + esc(firmName(f)) + "</text>";
     });
     rows.forEach(function (r, i) {
-      var y = top + i * rh;
-      var words = r.street.split(" "), lines = [""];
-      words.forEach(function (w) {
-        var cur = lines[lines.length - 1];
-        if (cur && (cur + " " + w).length > 30) lines.push(w);
-        else lines[lines.length - 1] = cur ? cur + " " + w : w;
-      });
+      var y = ys[i], rh = heights[i], lines = wrapL(r.street);
+      var ty = y + rh / 2 - ((lines.length - 1) * LH) / 2 + 4;
       lines.forEach(function (l, k) {
         s += '<a href="/tender/' + esc(r.tender_id) + '">' +
-          txt(lw - 10, y + (lines.length > 1 ? 15 : 22) + k * 13, l, T.text, 11.5, null, "end") + "</a>";
+          txt(lw - 10, ty + k * LH, l, T.text, 11.5, null, "end") + "</a>";
       });
       var best = -99;
       r.bids.forEach(function (x) { if (x.pct != null && x.pct > best) best = x.pct; });
+      var cy = y + rh / 2 - 16;
       firms.forEach(function (f, j) {
         var bid = null;
         r.bids.forEach(function (x) { if (x.bidder === f) bid = x; });
         var x = lw + j * cw;
         if (!bid) {
-          s += '<rect x="' + (x + 3) + '" y="' + (y + 3) + '" width="' + (cw - 6) + '" height="' +
-            (rh - 6) + '" rx="5" fill="none" stroke="' + T.lineSoft + '" stroke-dasharray="2 3"/>';
+          s += '<rect x="' + (x + 3) + '" y="' + cy + '" width="' + (cw - 6) + '" height="32" rx="5" ' +
+            'fill="none" stroke="' + T.lineSoft + '" stroke-dasharray="2 3"/>';
           return;
         }
         var p = bid.pct, line5 = Math.abs(p - 4.99) <= 0.02,
             line15 = Math.abs(p - 14.99) <= 0.02 || Math.abs(p - 15) <= 0.02;
         var col = line5 ? series(5) : line15 ? series(2) : series(1);
         var win = Math.abs(p - best) < 0.005;
-        s += '<rect x="' + (x + 3) + '" y="' + (y + 3) + '" width="' + (cw - 6) + '" height="' +
-          (rh - 6) + '" rx="5" fill="' + col + '"' + (win ? ' stroke="' + T.text + '" stroke-width="2"' : "") +
-          "><title>" + esc(firmName(f)) + ", " + esc(r.street) + ": " + p.toFixed(2) + "% below" +
-          (win ? " (lowest)" : "") + "</title></rect>" +
-          txt(x + cw / 2, y + rh / 2 + 4, p.toFixed(2) + "%", T.panel, 11, 650, "middle");
+        s += '<rect x="' + (x + 3) + '" y="' + cy + '" width="' + (cw - 6) + '" height="32" rx="5" fill="' + col + '"' +
+          (win ? ' stroke="' + T.text + '" stroke-width="2"' : "") + "><title>" + esc(firmName(f)) + ", " +
+          esc(r.street) + ": " + p.toFixed(2) + "% below" + (win ? " (lowest)" : "") + "</title></rect>" +
+          txt(x + cw / 2, cy + 20, p.toFixed(2) + "%", T.panel, 11, 650, "middle");
       });
     });
     s += "</svg>";
@@ -1811,7 +1853,10 @@
       window.TNCapture.attachBar(tile, {
         name: "tenders-" + title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
         getSources: function () {
-          return Array.prototype.slice.call(tile.querySelectorAll("svg.oc-svg"));
+          var out = Array.prototype.slice.call(tile.querySelectorAll("svg.oc-svg"));
+          // The ward map is a WebGL canvas, kept readable for capture.
+          if (wm && tile.querySelector("#oc-map")) out.push(wm.canvas());
+          return out;
         },
         meta: function () {
           var first = tile.querySelector(".oc-chartwrap");
@@ -1846,7 +1891,12 @@
   attachBars();
 
   var mq = matchMedia("(prefers-color-scheme: dark)");
-  if (mq.addEventListener) {
-    mq.addEventListener("change", function () { render(false); });
+  function rethemed() {
+    render(false);
+    if (wm) { wm.retheme(); document.getElementById("oc-map-legend").innerHTML = wmMod.legendHtml(wmMetric); }
   }
+  if (mq.addEventListener) mq.addEventListener("change", rethemed);
+  // The site toggle sets data-theme; charts are redrawn in the new colours.
+  new MutationObserver(rethemed).observe(document.documentElement,
+    { attributes: true, attributeFilter: ["data-theme"] });
 })();
