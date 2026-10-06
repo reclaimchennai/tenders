@@ -1,0 +1,355 @@
+{% extends "base.html" %}
+{% set s = blog.story %}
+{% set g = blog.grid %}
+{% set m = blog.metrics %}
+{# Division 181, counted from the bids rather than written by hand: an earlier
+   draft said "nobody crossed the line", and three streets prove otherwise. #}
+{% set ns = namespace(bids=0, line=0, tie=0, line_win=0, other_win=0, srid=0, srid_line=0, two=0) %}
+{% for t in g.tenders %}
+  {% set lows = t.bids|map(attribute='pct')|select('number')|list %}
+  {% set top = lows|max if lows else none %}
+  {% set nl = namespace(n=0) %}{% for b in t.bids %}{% if b.pct == top %}{% set nl.n = nl.n + 1 %}{% endif %}{% endfor %}
+  {% for b in t.bids %}
+    {% set ns.bids = ns.bids + 1 %}
+    {% if b.pct is number and ((b.pct - 4.99)|abs <= 0.02 or (b.pct - 14.99)|abs <= 0.02) %}{% set ns.line = ns.line + 1 %}{% endif %}
+    {% if b.bidder == 'SRI DURGA CONTRACTORS' %}{% set ns.srid = ns.srid + 1 %}{% if (b.pct - 4.99)|abs <= 0.02 %}{% set ns.srid_line = ns.srid_line + 1 %}{% endif %}{% endif %}
+  {% endfor %}
+  {% if top is not none and (top - 4.99)|abs <= 0.02 and nl.n == t.bids|length %}{% set ns.tie = ns.tie + 1 %}
+  {% elif top is not none and top >= 14.97 and top <= 15.01 %}{% set ns.line_win = ns.line_win + 1 %}
+  {% else %}{% set ns.other_win = ns.other_win + 1 %}{% endif %}
+{% endfor %}
+{% for x in blog.turns.seq %}{% if x[2] == 2 %}{% set ns.two = ns.two + 1 %}{% endif %}{% endfor %}
+{% block title %}Anatomy of a tender scam — TN Tenders Mirror{% endblock %}
+{% block description %}One Metrowater road cut in Chennai, followed from trench to tender to award, and what the Corporation's own bid records show about how its tenders are decided.{% endblock %}
+{% block wrapclass %} wrap-blog{% endblock %}
+{% block content %}
+<article class="bl">
+  <header class="bl-head">
+    <p class="bl-kicker"><a href="/db">Competition &amp; contractors</a> · Investigation</p>
+    <h1>Anatomy of a tender scam</h1>
+    <p class="bl-dek">One trench on one street in Perungudi, followed from the
+      day it was dug to the day five contractors bid the same rupee to restore
+      it. Then the whole city, from the Corporation's own records.</p>
+    <p class="bl-meta">Reclaim Chennai · <time datetime="2026-10-06">6 October 2026</time>
+      · Built from {{ "{:,}".format(stats.tenders_total) }} archived tenders · Numbers update as the archive grows</p>
+  </header>
+
+  <div class="bl-layout">
+  <nav class="bl-toc" aria-label="Contents">
+    <p>Contents</p>
+    <ol>
+      <li><a href="#trench">A trench in Zone 14</a></li>
+      <li><a href="#tender">The pothole becomes a tender</a></li>
+      <li><a href="#bidding">How a bid reaches the Corporation</a></li>
+      <li><a href="#opening">Opening the envelopes</a></li>
+      <li><a href="#evaluation">How bids are judged</a></li>
+      <li><a href="#rejected">Accepted, or rejected</a></li>
+      <li><a href="#collusion">How the collusion works</a></li>
+      <li><a href="#playbook">The playbook</a></li>
+      <li><a href="#next">What would settle it</a></li>
+    </ol>
+  </nav>
+
+  <div class="bl-body">
+
+  <aside class="bl-tldr">
+    <h2>The short version</h2>
+    <ul>
+      <li><b>{{ m.thresholds.value }}</b> of the Corporation's contested tenders had two or more firms quoting the identical amount, to the paisa. Across the other large departments it is {{ m.thresholds.base.split(' ')[0] }}.</li>
+      <li>Those identical bids sit at exactly <b>4.99%</b> and <b>14.99%</b> below the estimate, the two lines where, by an official's own account, a firm would owe an extra deposit.</li>
+      <li>On one division in Zone 14, {{ ns.line }} of the {{ ns.bids }} bids on {{ g.tenders|length }} road-cut tenders published one afternoon sat at exactly 4.99% or 14.99% below. One firm bid on all {{ ns.srid }} and quoted 4.99% every time.</li>
+      <li><b>{{ m.lowrej.value }}</b> Corporation tenders rejected a bid cheaper than every bid they accepted; the office marked fewer than one in twenty of those "not qualified".</li>
+      <li>Two "competing" bidders share one GST registration, and met in <b>{{ m.proxy.value }}</b> tenders.</li>
+    </ul>
+  </aside>
+
+  {# -------------------------------------------------------------- #}
+  <section id="trench" class="bl-ch">
+    <p class="bl-num">01</p>
+    <h2>A trench in Zone 14</h2>
+    <p>Kallathumedu 1st Cross Street, also called Dr. Ambedkar Street, is in
+      Division 181 of the Greater Chennai Corporation, Zone 14 (Perungudi),
+      pincode {{ s.pincode }}. In mid-2026 Chennai Metrowater cut through its
+      concrete surface for its own works, as it does on streets across the
+      city every year.</p>
+    <figure class="bl-fig" data-fig="road">
+      <div class="bl-canvas" id="fig-road"></div>
+      <figcaption>A Metrowater cut is dug, the pipe goes in, and the trench is
+        backfilled. Until the Corporation restores the concrete, what is left
+        is a strip of loose fill that turns into a pothole with the first
+        rain.</figcaption>
+    </figure>
+    <p>Restoring the road is the Corporation's job, and it puts each
+      restoration out to tender. So every Metrowater trench in the city becomes
+      a small public contract, and a chance to see how those contracts are
+      decided.</p>
+  </section>
+
+  <section id="tender" class="bl-ch">
+    <p class="bl-num">02</p>
+    <h2>The pothole becomes a tender</h2>
+    <p>On {{ s.events[1].at[:10] if s.events|length > 1 else "" }}, the Zone 14 office published
+      tender <a class="bl-mono" href="/tender/{{ s.tender_id }}">{{ s.tender_id }}</a>:
+      restoration of the concrete road-cut portion on Kallathumedu 1st Cross
+      Street. The department's estimate was <b>₹{{ "{:,.0f}".format(s.estimate) }}</b>.
+      A bidder had to put down an earnest money deposit of ₹{{ s.emd }}, and the
+      work was to take {{ s.period_days }} days.</p>
+    <dl class="bl-facts">
+      <div><dt>Where</dt><dd>Kallathumedu 1st Cross St (Dr. Ambedkar St), Division 181, Unit 41, Zone 14 · {{ s.pincode }}</dd></div>
+      <div><dt>Estimate</dt><dd>₹{{ "{:,.0f}".format(s.estimate) }}</dd></div>
+      <div><dt>Deposit to bid</dt><dd>₹{{ s.emd }}</dd></div>
+      <div><dt>Bid in</dt><dd>{{ s.covers }} envelope (technical and price together)</dd></div>
+    </dl>
+    <p>It was not alone. The same office published <b>{{ g.tenders|length }} road-cut
+      restorations for Division 181 that same afternoon</b>, one per street.
+      Together they were worth ₹{{ "%.1f"|format(g.total / 1e5) }} lakh. Each, on its own, was
+      small.</p>
+    <figure class="bl-fig" data-fig="split">
+      <div class="bl-canvas" id="fig-split"></div>
+      <figcaption>One division's road-cut restoration, published as {{ g.tenders|length }}
+        separate tenders on {{ g.day }}. Smaller tenders need less senior
+        approval and draw less scrutiny. Splitting work by street can be
+        honest; across the city, estimates bunch suspiciously just under the
+        round limits, as chapter 8 shows.</figcaption>
+    </figure>
+  </section>
+
+  <section id="bidding" class="bl-ch">
+    <p class="bl-num">03</p>
+    <h2>How a bid reaches the Corporation</h2>
+    <p>Every Corporation tender runs through the state portal,
+      tntenders.gov.in. A contractor registers with a digital signature
+      certificate, downloads the tender documents, pays the earnest money, and
+      uploads a bid before the deadline. For a percentage-rate works tender like
+      this one, the price is a single number: how far above or below the
+      department's estimate the firm will do the whole job.</p>
+    <ol class="bl-steps" data-steps>
+      <li><b>Register.</b> A firm signs up on the portal with a digital signature certificate.</li>
+      <li><b>Download.</b> The notice and the bill of quantities are public until the deadline.</li>
+      <li><b>Deposit.</b> Earnest money, here ₹{{ s.emd }}, is paid online.</li>
+      <li><b>Quote.</b> The firm enters one percentage against the estimate. The portal multiplies it out.</li>
+      <li><b>Seal.</b> Bids are encrypted until the opening. Nobody, in theory, sees anyone else's.</li>
+    </ol>
+    <p>Five firms bid on Kallathumedu 1st Cross Street, all on the morning
+      bidding closed.</p>
+    <figure class="bl-fig" data-fig="timeline">
+      <div class="bl-canvas" id="fig-timeline"></div>
+      <figcaption>The tender's life, from the portal's own timestamps. The five
+        bids arrived between 06:28 and 13:09 on the last day. Hover a marker
+        for its time.</figcaption>
+    </figure>
+  </section>
+
+  <section id="opening" class="bl-ch">
+    <p class="bl-num">04</p>
+    <h2>Opening the envelopes</h2>
+    <p>The bids were opened the next afternoon. Sealed and submitted separately,
+      by five firms who in a competitive market would each be trying to
+      undercut the others, they read:</p>
+    <figure class="bl-fig" data-fig="envelopes">
+      <div class="bl-canvas" id="fig-envelopes"></div>
+      <figcaption>All five bids, as the portal published them. Each is 4.99%
+        below the ₹{{ "{:,.0f}".format(s.estimate) }} estimate, to the paisa, and each is ranked L1.</figcaption>
+    </figure>
+    <p>The remark the office entered at the opening was <q>Five Tender received
+      L1 is awarded</q>. The same words appear on the signed finance document,
+      which this archive holds. The Times of India quoted them on 6 October.
+      On the next street, Kallathumedu 2nd Cross, four of the same firms did
+      it again, at 4.99%, and the signed document for that tender carries the
+      identical remark, "Five Tenders received", though only four bids were
+      published.</p>
+  </section>
+
+  <section id="evaluation" class="bl-ch">
+    <p class="bl-num">05</p>
+    <h2>How bids are judged</h2>
+    <p>On paper, evaluation has two steps. A committee checks each bidder's
+      documents and eligibility, the technical evaluation, and the
+      qualifying bids are then ranked by price. The cheapest is L1 and wins.
+      For this tender the portal records the committee as
+      <q>{{ s.committee_chair }}</q>, with one member: <q>{{ s.committee_members }}</q>.
+      The chair and the committee are one officer. That is common: {{ m.committee.value }} of
+      Corporation evaluations since 2024 list a committee of one.</p>
+    <p>Why would five firms all stop at 4.99%? A senior official gave the
+      answer to the Times of India: bids more than 5% below the estimate owe an
+      additional security deposit, and a larger one past 15%. Try it:</p>
+    <figure class="bl-fig bl-interactive" data-fig="slider">
+      <div class="bl-slider">
+        <label for="bl-disc">Your quote, below the ₹{{ "{:,.0f}".format(s.estimate) }} estimate:
+          <output id="bl-disc-out">4.99%</output></label>
+        <input id="bl-disc" type="range" min="0" max="25" step="0.01" value="4.99">
+      </div>
+      <div class="bl-canvas" id="fig-slider"></div>
+      <figcaption>Move the slider. The deposit tiers are as the official
+        described them; the bars are every priced bid in a Corporation tender
+        since 2019, by distance from the estimate. Competition would spread
+        them out. Instead they stack at the lines.</figcaption>
+    </figure>
+    <p>The deposit rule explains why bids stop at a line. It does not explain
+      why they stop at the same one. A rival willing to quote 5.5% below would
+      take the work from five firms tied at 4.99%. On Division 181, {{ ns.line }}
+      of the {{ ns.bids }} bids sat at exactly 4.99% or 14.99%; {{ ns.tie }} of the
+      {{ g.tenders|length }} streets ended in an all-way tie at 4.99%, {{ ns.line_win }} were won
+      at the 14.99% line, and only {{ ns.other_win }} went to a firm pricing anywhere
+      else. Because every firm that stops at 4.99% produces the identical
+      amount, the tie is automatic, and the choice of winner passes from price
+      to the officer.</p>
+  </section>
+
+  <section id="rejected" class="bl-ch">
+    <p class="bl-num">06</p>
+    <h2>Accepted, or rejected</h2>
+    <p>When a firm outside the group does undercut, there is a second gate. A
+      week later, Zone 11 (Valasaravakkam) put out an improvement to the Amma
+      Unavagam on Bajanai Koil Street,
+      <a class="bl-mono" href="/tender/2026_CoC_690495_1">2026_CoC_690495_1</a>. Six firms bid.</p>
+    <figure class="bl-fig" data-fig="funnel">
+      <div class="bl-canvas" id="fig-funnel"></div>
+      <figcaption>The six bids, cheapest first. The two cheapest, at 18.50%
+        and 18.10% below, were rejected at the technical stage as "Not
+        qualified". The four left had quoted exactly 14.99% below and tied for
+        L1. The same two outsiders, and the same outcome, recur on the Amma
+        Unavagam at Bharathi Salai the same day.</figcaption>
+    </figure>
+    <p>Across the city this has happened in <b>{{ m.lowrej.value }}</b> Corporation tenders
+      since per-bid status began to be published in 2024, at a cost of
+      {{ m.lowrej.base.split(' paid')[0] }} above the cheapest bid. Each rejection can
+      have a real reason. But look at what the evaluating offices wrote on
+      the rejected bids:</p>
+    <figure class="bl-fig" data-fig="remarks">
+      <div class="bl-canvas" id="fig-remarks"></div>
+      <figcaption>The remark recorded against each technically rejected bid.
+        Among all rejected bids, more than a third say "not qualified". Among
+        rejected bids that were the cheapest in their tender, almost none do;
+        most say "Qualified".</figcaption>
+    </figure>
+    <p>And the same names recur on both sides. The firm most often rejected
+      while cheapest lost each time to the same rival:</p>
+    <div class="bl-tablewrap"><table class="bl-table">
+      <thead><tr><th>Rejected while cheapest</th><th>Accepted instead</th><th class="num">Times</th><th class="num">Price gap</th></tr></thead>
+      <tbody>
+      {% for p in blog.lowrej.pairs %}
+        <tr><td><a href="/browse?bidder={{ p[0]|urlencode }}">{{ p[0] }}</a></td>
+            <td><a href="/browse?bidder={{ p[1]|urlencode }}">{{ p[1] }}</a></td>
+            <td class="num"><b>{{ p[2] }}</b></td>
+            <td class="num">₹{{ "{:,}".format(p[3]) }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+  </section>
+
+  <section id="collusion" class="bl-ch">
+    <p class="bl-num">07</p>
+    <h2>How the collusion works</h2>
+    <p>Go back to Division 181 and lay out all {{ g.tenders|length }} streets
+      at once. Each row is a street; each column a firm; each cell what that
+      firm quoted.</p>
+    <figure class="bl-fig bl-wide" data-fig="grid">
+      <div class="bl-canvas" id="fig-grid"></div>
+      <figcaption>Every bid on every Division 181 road cut published on {{ g.day }}.
+        Sri Durga Contractors bid on all {{ ns.srid }} and quoted 4.99% below on
+        {{ ns.srid_line }}; M Kuppan bid on all {{ g.tenders|length }} too. They form a
+        floor, not a competition. The work goes to whoever drops to 14.99% on a
+        given street, or, where everyone holds at 4.99%, to whoever the office
+        picks from the tie.</figcaption>
+    </figure>
+    <p>That is the textbook shape of a bid-rigging ring. Cover bids, filed to
+      lose, make each tender look contested; the designated winner on each
+      street undercuts only the cover; and the rare outsider who undercuts
+      everyone meets the technical evaluation. It is not confined to one
+      division.</p>
+    <figure class="bl-fig" data-fig="years">
+      <div class="bl-canvas" id="fig-years"></div>
+      <figcaption>Share of contested tenders with two or more identical bids,
+        Corporation of Chennai against the other large departments, by year.</figcaption>
+    </figure>
+    <p>Some rings do not need identical prices at all. They take turns. Two
+      contractors in this archive met in {{ blog.turns.seq|length }} Corporation tenders with
+      published prices; in {{ ns.two }} of them no third firm bid, and the lowest bid
+      alternated between the two.</p>
+    <figure class="bl-fig bl-interactive" data-fig="turns">
+      <button type="button" class="bl-play" id="bl-turns-play">Play the {{ blog.turns.seq|length }} meetings</button>
+      <div class="bl-canvas" id="fig-turns"></div>
+      <figcaption>Each square is one tender where both bid, in date order:
+        which of the two was cheapest. The running tally is the point: across
+        hundreds of meetings, the work is split between the two, never taken by
+        one.</figcaption>
+    </figure>
+    {% if blog.same_owner %}{% set so = blog.same_owner[0] %}
+    <p>And sometimes the competitor is the same person. The signed finance
+      summary for <a class="bl-mono" href="/tender/{{ so.tenders[0] }}">{{ so.tenders[0] }}</a> lists two bidders,
+      "{{ so.a }}" and "{{ so.b }}", with one GST registration between them:
+      <span class="bl-mono">{{ so.gstin_a }}</span>.</p>
+    <figure class="bl-fig" data-fig="proxy">
+      <div class="bl-canvas" id="fig-proxy"></div>
+      <figcaption>Two bidder names, one taxpayer. The two names have bid in the
+        same Corporation tender {{ "{:,}".format(so.together) }} times; {{ "{:,}".format(so.two_only) }} times nobody else bid.
+        One of the two was the lowest bid {{ so.wins_a + so.wins_b }} times, worth
+        ₹{{ "%.2f"|format(so.won_value / 1e7) }} crore. The registration is
+        checkable on the GST portal's public taxpayer search.</figcaption>
+    </figure>
+    {% endif %}
+  </section>
+
+  <section id="playbook" class="bl-ch">
+    <p class="bl-num">08</p>
+    <h2>The playbook</h2>
+    <p>Bid rigging is one family of scheme among several. Here is each one the
+      Corporation's process is open to: how it is run, step by step, and what
+      the portal's own records can show about it. Where the records cannot
+      show it, that is said too, and where we looked for a scheme and did not
+      find it, that is said as well.</p>
+    <div class="bl-legend-status">
+      <span class="bl-st bl-st-measured">Shown in the records</span>
+      <span class="bl-st bl-st-partial">Partly visible</span>
+      <span class="bl-st bl-st-invisible">Not visible on the portal</span>
+      <span class="bl-st bl-st-not_found">Tested, not found</span>
+    </div>
+    <div class="bl-cards" id="bl-cards"></div>
+    <figure class="bl-fig" data-fig="bunch">
+      <div class="bl-canvas" id="fig-bunch"></div>
+      <figcaption>Splitting, in the estimates. Corporation tender estimates
+        since 2022 in ₹2.5 lakh steps. The count falls off a cliff at ₹50
+        lakh: work is being sized to stay under it.</figcaption>
+    </figure>
+    <p class="bl-small">The catalogue is data: <a href="/db/blog/1/patterns.json">/db/blog/1/patterns.json</a>.</p>
+  </section>
+
+  <section id="next" class="bl-ch">
+    <p class="bl-num">09</p>
+    <h2>What would settle it</h2>
+    <p>Everything above comes from what the portal publishes. The rest of the
+      story sits in files the Corporation holds, and every one of them can be
+      asked for under the Right to Information Act:</p>
+    <ul class="bl-list">
+      <li><b>How each tie was broken.</b> For tenders where several firms were L1, the file noting that chose the winner.</li>
+      <li><b>Why the cheapest bid failed.</b> The technical evaluation sheet for each of the {{ m.lowrej.value }} tenders, with the document the rejected firm lacked.</li>
+      <li><b>Whether the road was restored.</b> Measurement books, completion certificates and before-and-after photographs for each road cut.</li>
+      <li><b>What was finally paid.</b> Final bills and any variation orders, against the bid.</li>
+      <li><b>Who owns the firms.</b> Registration records for firms that recur together, checked against GST and company filings.</li>
+    </ul>
+    <p>And anyone can check the street. If you live in Division 181, or near any
+      of the {{ g.tenders|length }} streets in this story, a dated photograph of the
+      road is evidence nobody can file away.</p>
+    <p>The full analysis, for every department and year, is on
+      <a href="/db">Competition &amp; contractors</a>.</p>
+  </section>
+
+  <aside class="bl-disclaimer">
+    <h2>About this analysis</h2>
+    <p>This article reports what the Tamil Nadu e-procurement portal published
+      about these tenders, as preserved in this archive, and patterns computed
+      from it. Identical bids, repeated pairings and rejected cheaper bids are
+      indicators that warrant explanation, not proof of wrongdoing by any
+      named firm or official, and each can have a lawful explanation. Firm
+      names are reproduced as the portal recorded them. Corrections are
+      welcome and will be published.</p>
+  </aside>
+
+  </div>
+  </div>
+</article>
+
+<script type="application/json" id="blog-data">{{ blog|tojson }}</script>
+<script src="/static/blog1.js?v={{ js_v }}" defer></script>
+{% endblock %}

@@ -34,6 +34,7 @@ from ..shortnames import headline, main_place, pretty_name
 from ..stats import gather_stats
 from .progress import snapshot as progress_snapshot
 from .procurement_org import build as procurement_orgs
+from .blog_scams import build as blog_scams
 from .procurement import (
     TTL as PROCUREMENT_TTL,
     dashboard as procurement_dashboard,
@@ -219,6 +220,28 @@ def procurement_db(request: Request):
          "orgdb": cached("procurement_orgs", PROCUREMENT_TTL,
                          lambda: procurement_orgs(_reader()))},
     )
+
+
+def _blog_scams() -> dict:
+    orgdb = cached("procurement_orgs", PROCUREMENT_TTL,
+                   lambda: procurement_orgs(_reader()))
+    return cached("blog_scams", PROCUREMENT_TTL,
+                  lambda: blog_scams(_reader(), orgdb["collusion"]))
+
+
+@app.get("/db/blog/1", response_class=HTMLResponse)
+def blog_tender_scams(request: Request):
+    """Anatomy of a tender scam: one road cut followed through the process,
+    then the city. Built from the same cached analysis as /db."""
+    return templates.TemplateResponse(request, "blog_1.html",
+                                      {"blog": _blog_scams(), "stats": _stats()})
+
+
+@app.get("/db/blog/1/patterns.json")
+def blog_tender_scams_patterns():
+    """The catalogue of schemes with their live figures, as data."""
+    b = _blog_scams()
+    return JSONResponse({"patterns": b["patterns"], "metrics": b["metrics"]})
 
 
 @app.get("/history", response_class=HTMLResponse)

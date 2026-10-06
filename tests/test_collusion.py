@@ -141,3 +141,37 @@ def test_turn_taking_counts_who_was_lowest(tmp_path):
         for k in ("n", "wa", "wb", "two"):
             tot[k] = tot.get(k, 0) + r[k]
     assert tot == {"n": 16, "wa": 8, "wb": 8, "two": 16}
+
+
+def test_a_gstin_misread_by_ocr_is_repaired_by_its_checksum():
+    from tenders.gstin import repair, valid
+    assert valid("33AASPE1312P2ZN")
+    assert repair("33AASPE1312P22N") == ("33AASPE1312P2ZN", "corrected")
+    assert repair("33BAMPM7934C2ZP")[1] == "invalid"
+
+
+def test_every_scheme_in_the_catalogue_says_what_the_records_can_show():
+    """The post's catalogue is its database. Each entry must state its status
+    honestly and carry steps and a signal; a scheme marked as shown in the
+    records must point at a live figure."""
+    from tenders.web.blog_scams import PATTERNS
+    ids = set()
+    for p in PATTERNS:
+        assert p["status"] in ("measured", "partial", "invisible", "not_found"), p["id"]
+        assert p["steps"] and p["signal"] and p["name"], p["id"]
+        assert p["id"] not in ids
+        ids.add(p["id"])
+        if p["status"] == "measured":
+            assert p["metric"], f"{p['id']} is 'measured' but shows no figure"
+
+
+def test_the_blog_never_cuts_a_label_short():
+    """Front-end rule: labels wrap, they are not truncated with an ellipsis.
+    Three figures shipped that way on the first draft of the post."""
+    import pathlib
+    import re
+    js = (pathlib.Path(__file__).resolve().parents[1] / "src" / "tenders" / "web"
+          / "static" / "blog1.js").read_text()
+    code = re.sub(r"^\s*//.*$", "", js, flags=re.M)
+    assert not re.search(r"\.slice\(0,\s*\d+\)\s*\+\s*\"…\"", code)
+    assert "function wrapText(" in code

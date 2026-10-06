@@ -30,6 +30,7 @@ import logging
 import re
 
 from .config import load_config
+from .gstin import repair
 from .index_fts import begin_immediate, commit, open_writer
 from .util import now_iso
 
@@ -77,8 +78,14 @@ def parse(text: str) -> list[tuple[str, str, str]]:
         if close < 0:
             continue
         gstin = re.sub(r"\s+", "", tail[:close]).upper()
-        if len(gstin) != 15 or not _PAN.fullmatch(gstin[2:12]):
+        if len(gstin) != 15:
             continue      # "NA", or a number too damaged to trust
+        # The checksum repairs a single OCR confusion where exactly one
+        # variant is valid; an unrepairable number keeps its PAN only if
+        # that PAN is well formed, since the PAN is what matching uses.
+        gstin, _ = repair(gstin)
+        if not _PAN.fullmatch(gstin[2:12]):
+            continue
         line_start = text.rfind("\n", 0, m.start()) + 1
         line = text[line_start:m.start()]
         # Only the percentage-rate layout, where each bidder is its own
