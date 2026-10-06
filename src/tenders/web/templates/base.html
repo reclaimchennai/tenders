@@ -27,7 +27,7 @@
   {%- set og_desc = og.description if og else self.description() %}
   {%- set og_img = og.image if og else "https://tenders.reclaimchennai.city/static/og.png?v=" ~ css_v %}
   {%- set og_alt = og.alt if og else "TN Tenders Mirror — Tamil Nadu government tender archive" %}
-  <meta property="og:type" content="website">
+  <meta property="og:type" content="{{ og.type if og and og.type else 'website' }}">
   <meta property="og:site_name" content="TN Tenders Mirror">
   <meta property="og:title" content="{{ og_title }}">
   <meta property="og:description" content="{{ og_desc }}">
@@ -44,6 +44,7 @@
   <meta name="twitter:image" content="{{ og_img }}">
   <meta name="twitter:image:alt" content="{{ og_alt }}">
   <meta name="theme-color" content="#0d0f14">
+  {% block head_extra %}{% endblock %}
 </head>
 <body>
 {% if not embed %}

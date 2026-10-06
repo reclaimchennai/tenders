@@ -8,6 +8,10 @@ advisory:
 - **"Front-end rules: never clip, never silently truncate"** — the `/db` layout
   and charting rules below are a summary of it.
 
+Writing or changing a `/db/blog/<n>` investigation, or publishing one to the
+Ghost blog: follow `docs/BLOG.md` (structure, voice, figure kinds, the fact
+rules learned on post 1, verification, Ghost).
+
 ## Hard rules
 
 **Never `overflow: hidden` on anything containing data.** It clips numbers

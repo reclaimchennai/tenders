@@ -6,6 +6,8 @@ writes). Server-rendered with Jinja2 — no client framework, for longevity.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import logging
 
 import json
@@ -239,8 +241,29 @@ def _blog_scams() -> dict:
 def blog_tender_scams(request: Request):
     """Anatomy of a tender scam: one road cut followed through the process,
     then the city. Built from the same cached analysis as /db."""
+    from .blogcard import TITLE, DEK, token as card_token
+    blog = _blog_scams()
+    m = blog.get("metrics", {})
+    og = {
+        "title": f"{TITLE}: how Chennai's road-cut tenders are decided",
+        # What a search result or a share preview shows: the finding, in numbers
+        # the page itself computes, not a teaser.
+        "description": (
+            f"One Metrowater road cut in Ward 181, followed from trench to award. "
+            f"{m.get('thresholds', {}).get('value', '')} of the Corporation's contested tenders "
+            f"had firms quoting the identical amount, against "
+            f"{m.get('thresholds', {}).get('base', '').split(' ')[0]} elsewhere; bids pile up "
+            f"at exactly 4.99% and 14.99% below the estimate; "
+            f"{m.get('lowrej', {}).get('value', '')} tenders rejected a cheaper bid."),
+        "image": "https://tenders.reclaimchennai.city/og/blog/1.png?v=" + card_token(blog),
+        "alt": f"{TITLE}. {DEK}",
+        "type": "article",
+    }
     return templates.TemplateResponse(request, "blog_1.html",
-                                      {"blog": _blog_scams(), "stats": _stats(),
+                                      {"blog": blog, "stats": _stats(), "og": og,
+                                       # The figures are rebuilt every cache period, so
+                                       # the article honestly says when it last changed.
+                                       "modified": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                                        # ?embed=1: no site header or footer, for an
                                        # iframe in the Ghost blog post.
                                        "embed": request.query_params.get("embed") == "1"})
@@ -792,6 +815,42 @@ def watches_redirect():
 def _doc_count(tender_id: str) -> int:
     return _reader().execute("SELECT count(*) FROM documents WHERE tender_id=?",
                          (tender_id,)).fetchone()[0]
+
+
+@app.get("/robots.txt", include_in_schema=False)
+def robots_txt():
+    """Crawlers are welcome everywhere public; the sitemap names the pages
+    worth indexing first."""
+    from fastapi.responses import PlainTextResponse
+    return PlainTextResponse("User-agent: *\nAllow: /\n\n"
+                             "Sitemap: https://tenders.reclaimchennai.city/sitemap.xml\n")
+
+
+@app.get("/sitemap.xml", include_in_schema=False)
+def sitemap_xml():
+    """The analysis pages. Individual tenders are reached from them and from
+    search; 700,000 tender URLs in one sitemap would bury these."""
+    from fastapi.responses import Response
+    today = datetime.now(timezone.utc).date().isoformat()
+    urls = [("/", "daily", "0.8"), ("/db", "daily", "1.0"), ("/db/blog/1", "weekly", "1.0"),
+            ("/browse", "daily", "0.6")]
+    body = "".join(f"<url><loc>https://tenders.reclaimchennai.city{u}</loc><lastmod>{today}</lastmod>"
+                   f"<changefreq>{c}</changefreq><priority>{pr}</priority></url>" for u, c, pr in urls)
+    return Response('<?xml version="1.0" encoding="UTF-8"?>'
+                    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + body + "</urlset>",
+                    media_type="application/xml")
+
+
+@app.get("/og/blog/1.png", include_in_schema=False)
+def og_blog_1():
+    """Share card for /db/blog/1, redrawn whenever its headline numbers change."""
+    from .blogcard import is_fresh as blog_fresh, render as blog_render
+    blog = _blog_scams()
+    out = og_path(cfg, "blog-1")
+    if not blog_fresh(out, blog):
+        blog_render(blog, out)
+    return FileResponse(out, media_type="image/png",
+                        headers={"Cache-Control": "public, max-age=86400"})
 
 
 @app.get("/og/{tender_id}.png", include_in_schema=False)

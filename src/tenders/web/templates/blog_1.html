@@ -20,8 +20,37 @@
 {% endfor %}
 {% for x in blog.turns.seq %}{% if x[2] == 2 %}{% set ns.two = ns.two + 1 %}{% endif %}{% endfor %}
 {% block title %}Anatomy of a tender scam — TN Tenders Mirror{% endblock %}
-{% block description %}One Metrowater road cut in Chennai, followed from trench to tender to award, and what the Corporation's own bid records show about how its tenders are decided.{% endblock %}
+{% block description %}{{ og.description }}{% endblock %}
 {% block wrapclass %} wrap-blog{% endblock %}
+{% block head_extra %}
+  <link rel="canonical" href="https://tenders.reclaimchennai.city/db/blog/1">
+  <meta name="author" content="Reclaim Chennai">
+  <meta name="keywords" content="Chennai tenders, Greater Chennai Corporation, bid rigging, cartel, road cut restoration, Metrowater, identical bids, tntenders.gov.in, procurement, Ward 181, Kottivakkam">
+  <meta name="robots" content="index,follow,max-image-preview:large">
+  <meta property="article:published_time" content="2026-10-06T00:00:00+05:30">
+  <meta property="article:modified_time" content="{{ modified }}">
+  <meta property="article:section" content="Investigation">
+  <meta property="article:tag" content="Bid rigging">
+  <meta property="article:tag" content="Greater Chennai Corporation">
+  <meta property="article:tag" content="Public procurement">
+  <script type="application/ld+json">{{ {
+    "@context": "https://schema.org",
+    "@type": "NewsArticle",
+    "headline": "Anatomy of a tender scam",
+    "alternativeHeadline": og.title,
+    "description": og.description,
+    "image": [og.image],
+    "datePublished": "2026-10-06T00:00:00+05:30",
+    "dateModified": modified,
+    "author": {"@type": "Organization", "name": "Reclaim Chennai", "url": "https://reclaimchennai.city"},
+    "publisher": {"@type": "Organization", "name": "Reclaim Chennai",
+                  "logo": {"@type": "ImageObject", "url": "https://tenders.reclaimchennai.city/static/icon-192.png"}},
+    "mainEntityOfPage": "https://tenders.reclaimchennai.city/db/blog/1",
+    "about": ["Bid rigging", "Public procurement in Chennai", "Greater Chennai Corporation"],
+    "contentLocation": {"@type": "Place", "name": "Ward 181, Zone 14, Chennai"},
+    "isAccessibleForFree": true
+  }|tojson }}</script>
+{% endblock %}
 {% block content %}
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Kalam:wght@400;700&family=JetBrains+Mono:wght@400;600&display=swap">
