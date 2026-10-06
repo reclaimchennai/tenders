@@ -1,0 +1,17 @@
+[Unit]
+Description=TN Tenders mirror — read bidder tax registrations from new evaluation summaries
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/projects/tender
+ExecStart=%h/projects/tender/.venv/bin/python -c "from tenders.config import setup_logging; import logging; setup_logging(logging.INFO); from tenders.tax_ids import scan; scan()"
+# A full pass over 24k summaries took 36 s; the first run of a day reads only
+# what extraction added since. Bounded by RUN_LIMIT so it always finishes.
+TimeoutStartSec=30min
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=1G
+
+[Install]
+WantedBy=default.target

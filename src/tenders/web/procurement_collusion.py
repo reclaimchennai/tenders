@@ -79,6 +79,36 @@ TOP_GROUPS = 12
 EXAMPLES_PER_ORG = 25
 
 
+# Remark classes for a technically rejected bid. The remark is free text typed
+# by the evaluating office; a rejection whose own remark reads "Qualified", or
+# names a price rank, gives no technical reason at all.
+REMARK_CLASSES = ["Says qualified", "Names a price rank", "Says not qualified",
+                  "Other reason", "No remark"]
+
+
+def _remark_class(r: str | None) -> str:
+    t = re.sub(r"[^a-z0-9 ]", " ", (r or "").lower()).strip()
+    if not t:
+        return "No remark"
+    if re.fullmatch(r"(l|h)\s*\d+|rank\s*\d+", t):
+        return "Names a price rank"
+    if re.search(r"\b(not|non|dis)\s*(technically\s*)?(qualif|eligib)", t):
+        return "Says not qualified"
+    if re.fullmatch(r"(technically\s*)?qualified|accept(ed)?|ok", t):
+        return "Says qualified"
+    return "Other reason"
+
+
+# Turn-taking: two firms that keep meeting and between them win nearly every
+# time, each a fair share. Counted only in tenders with at most this many priced
+# bids, past which a pair meeting means little and the pair count explodes.
+TURN_MAX_FIELD = 8
+TURN_MIN_TOGETHER = 15
+TURN_SHARE = 0.8
+TURN_EACH = 0.2
+TOP_TURNS = 25
+
+
 def _org(chain: str | None) -> str:
     return (chain or "").split("||", 1)[0]
 
@@ -109,6 +139,9 @@ def build(conn, orgs: list[str]) -> dict:
     pairs: dict[tuple, int] = {}
     groups: dict[tuple, list] = {}
     examples: dict[str, list] = {o: [] for o in orgs}
+    cases: list[dict] = []
+    remarks: dict[tuple, dict] = {}
+    turns: dict[tuple, list] = {}
 
     def stat(key):
         s = stats.get(key)
@@ -121,7 +154,7 @@ def build(conn, orgs: list[str]) -> dict:
     def flush(bids):
         if len(bids) < 2:
             return
-        tid, _, _, _, _, est, date, chain = bids[0]
+        tid, _, _, _, _, est, date, chain, _ = bids[0]
         org = _org(chain)
         if org not in keep or not date or date[:4] < FIRST_YEAR:
             return
@@ -180,18 +213,56 @@ def build(conn, orgs: list[str]) -> dict:
                        "l1": biggest == low,
                        "firms": sorted(set(tied[biggest]))})
 
-        acc = [b[2] for b in bids if (b[4] or "").startswith("Accepted")]
-        rej = [b[2] for b in bids if (b[4] or "").startswith("Rejected-Tech")]
+        acc = [b for b in bids if (b[4] or "").startswith("Accepted")]
+        rej = [b for b in bids if (b[4] or "").startswith("Rejected-Tech")]
+        if rej:
+            rk = remarks.setdefault((org, y, p), {"all": {}, "case": {}})
+            for b in rej:
+                c = _remark_class(b[8])
+                rk["all"][c] = rk["all"].get(c, 0) + 1
         if acc and rej:
             s["with_rej"] += 1
-            lo_a, lo_r = min(acc), min(rej)
-            if lo_r < lo_a and _plausible(lo_a, est) and _plausible(lo_r, est):
+            la = min(acc, key=lambda b: b[2])
+            lr = min(rej, key=lambda b: b[2])
+            if lr[2] < la[2] and _plausible(la[2], est) and _plausible(lr[2], est):
                 s["lowrej"] += 1
-                s["lowrej_extra"] += lo_a - lo_r
+                s["lowrej_extra"] += la[2] - lr[2]
+                c = _remark_class(lr[8])
+                rk["case"][c] = rk["case"].get(c, 0) + 1
+                parts = (chain or "").split("||")
+                cases.append({
+                    "t": tid, "o": org, "year": y, "p": p, "date": date[:10],
+                    "office": parts[1].strip() if len(parts) > 1 else "",
+                    "est": est, "rej": lr[1], "rv": lr[2], "remark": lr[8] or "",
+                    "rclass": c, "acc": la[1], "av": la[2],
+                    "below": sum(1 for b in rej if b[2] < la[2]),
+                    "n": len(bids),
+                    "tied": sum(1 for b in acc if round(b[2], 2) == round(la[2], 2))})
+
+        # Turn-taking. The winner is the lowest priced bid when it is
+        # unique; a tie has no winner to credit.
+        if len(bids) <= TURN_MAX_FIELD:
+            ordered = sorted(bids, key=lambda b: b[2])
+            win = ordered[0][1] if ordered[0][2] < ordered[1][2] else None
+            names = sorted({b[1] for b in bids if b[1]})
+            two = len(names) == 2
+            for a, b2 in itertools.combinations(names, 2):
+                k = (org, a, b2, y, p)
+                t = turns.get(k)
+                if t is None:
+                    t = turns[k] = [0, 0, 0, 0, 0]
+                t[0] += 1
+                if win == a:
+                    t[1] += 1
+                elif win == b2:
+                    t[2] += 1
+                if two:
+                    t[3] += 1
 
     cur = conn.execute(
         "SELECT b.tender_id, b.bidder, b.value_num, b.rank, b.status,"
-        "       t.tender_value_num, t.published_date, t.organisation_chain"
+        "       t.tender_value_num, t.published_date, t.organisation_chain,"
+        "       b.remarks"
         "  FROM tender_bids b JOIN tenders t ON t.tender_id = b.tender_id"
         " WHERE b.value_num > 0 AND t.published_date >= ?"
         " ORDER BY b.tender_id", (FIRST_YEAR,))
@@ -222,6 +293,43 @@ def build(conn, orgs: list[str]) -> dict:
             e["title"] = (titles.get(e["t"]) or "")[:160]
 
     oi = {o: i for i, o in enumerate(orgs)}
+
+    # Turn-taking pairs qualify on their whole record, then are carried per
+    # period so the page can still filter by year.
+    total: dict[tuple, list] = {}
+    for (org, a, b2, y, p), t in turns.items():
+        tt = total.setdefault((org, a, b2), [0, 0, 0, 0])
+        for i in range(4):
+            tt[i] += t[i]
+    keep_pairs = {k for k, t in total.items()
+                  if t[0] >= TURN_MIN_TOGETHER and t[1] + t[2] >= TURN_SHARE * t[0]
+                  and min(t[1], t[2]) >= TURN_EACH * t[0]}
+    ranked = sorted(keep_pairs, key=lambda k: -total[k][0])
+    per_org: dict[str, int] = {}
+    chosen = set()
+    for k in ranked:
+        if per_org.get(k[0], 0) < TOP_TURNS:
+            per_org[k[0]] = per_org.get(k[0], 0) + 1
+            chosen.add(k)
+    out_turns = [{"o": oi[org], "a": a, "b": b2, "year": y, "p": p,
+                  "n": t[0], "wa": t[1], "wb": t[2], "two": t[3]}
+                 for (org, a, b2, y, p), t in turns.items() if (org, a, b2) in chosen]
+    turns.clear()
+    turn_counts = {}
+    for k in keep_pairs:
+        turn_counts[oi[k[0]]] = turn_counts.get(oi[k[0]], 0) + 1
+
+    titles_c = {}
+    ids = [c["t"] for c in cases]
+    for i in range(0, len(ids), 500):
+        chunk = ids[i:i + 500]
+        ph = ",".join("?" * len(chunk))
+        for r in conn.execute(f"SELECT tender_id, title FROM tenders"
+                              f" WHERE tender_id IN ({ph})", chunk):
+            titles_c[r[0]] = (r[1] or "")[:140]
+    for c in cases:
+        c["title"] = titles_c.get(c["t"], "")
+        c["o"] = oi[c["o"]]
     out_pairs = _top_per_org_year(
         [{"o": oi[k[0]], "year": k[1], "p": k[2], "a": k[3], "b": k[4], "n": n}
          for k, n in pairs.items() if n >= 2], TOP_PAIRS)
@@ -240,6 +348,15 @@ def build(conn, orgs: list[str]) -> dict:
         "pairs": out_pairs,
         "groups": out_groups,
         "examples": {oi[o]: ex for o, ex in examples.items() if ex},
+        "cases": cases,
+        "remark_classes": REMARK_CLASSES,
+        "remarks": [{"o": oi[k[0]], "year": k[1], "p": k[2], **v}
+                    for k, v in remarks.items()],
+        "turns": out_turns,
+        "turn_counts": turn_counts,
+        "turn_rule": {"min": TURN_MIN_TOGETHER, "share": TURN_SHARE,
+                      "each": TURN_EACH, "field": TURN_MAX_FIELD},
+        "same_owner": same_owner(conn),
         "article": article(conn),
     }
 
@@ -353,4 +470,55 @@ def firm_history(conn, firms: list[str]) -> list[dict]:
         top = sorted(partners.items(), key=lambda kv: -kv[1])[:4]
         out.append({"firm": f, "priced": len(rows), "ident": ident,
                     "partners": [{"firm": k, "n": n} for k, n in top]})
+    return out
+
+
+def same_owner(conn) -> list[dict]:
+    """Bidders in one tender printed with the same tax registration, and how
+    often the two names have met anywhere in the archive."""
+    from ..tax_ids import shared
+
+    out = []
+    for e in shared(conn):
+        rows = conn.execute(
+            "SELECT x.tender_id, x.value_num va, y.value_num vb,"
+            "       (SELECT count(*) FROM tender_bids z WHERE z.tender_id = x.tender_id) n,"
+            "       t.organisation_chain oc, t.published_date pd"
+            "  FROM tender_bids x JOIN tender_bids y"
+            "    ON y.tender_id = x.tender_id AND y.bidder = ?"
+            "  JOIN tenders t ON t.tender_id = x.tender_id"
+            " WHERE x.bidder = ?", (e["b"], e["a"])).fetchall()
+        wa = wb = two = 0
+        years: dict[str, list] = {}
+        offices: dict[str, int] = {}
+        won_value = 0.0
+        for r in rows:
+            # [met, a lowest, b lowest, both priced]. Before 2022 most of
+            # these tenders carry no published prices, so "won" is unknown
+            # for them rather than lost, and the page has to say so.
+            yr = years.setdefault((r["pd"] or "")[:4], [0, 0, 0, 0])
+            yr[0] += 1
+            off = ((r["oc"] or "").split("||") + [""])[1].strip()
+            offices[off] = offices.get(off, 0) + 1
+            if r["n"] == 2:
+                two += 1
+            if r["va"] and r["vb"]:
+                yr[3] += 1
+            if r["va"] and r["vb"] and r["va"] != r["vb"]:
+                low = min(r["va"], r["vb"])
+                lowest = conn.execute("SELECT min(value_num) FROM tender_bids"
+                                      " WHERE tender_id=? AND value_num > 0",
+                                      (r["tender_id"],)).fetchone()[0]
+                if lowest == low:
+                    won_value += low
+                    if r["va"] < r["vb"]:
+                        wa += 1
+                        yr[1] += 1
+                    else:
+                        wb += 1
+                        yr[2] += 1
+        out.append({**e, "together": len(rows), "wins_a": wa, "wins_b": wb,
+                    "two_only": two, "won_value": round(won_value),
+                    "years": years,
+                    "offices": sorted(offices.items(), key=lambda kv: -kv[1])[:3]})
     return out

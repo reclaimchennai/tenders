@@ -1133,16 +1133,363 @@
         "per-bid evaluation status in 2024, so earlier years cannot answer this.</p>";
       return;
     }
-    host.innerHTML = '<div class="oc-cmp-figs oc-figs-4">' +
+    var cases = COL.cases.filter(function (c) { return c.o === oi && inPeriod(c); });
+
+    var figs = '<div class="oc-cmp-figs oc-figs-4">' +
       '<div><span class="oc-fig">' + fmt(mine.with_rej) + "</span><span>tenders with " +
       "both an accepted and a technically rejected priced bid</span></div>" +
-      '<div><span class="oc-fig">' + fmt(mine.lowrej) + "</span><span>of them rejected " +
-      "a bid cheaper than every accepted one<br><small class=\"oc-faint\">" +
+      '<div><span class="oc-fig">' + fmt(mine.lowrej) + "</span><span>rejected a bid " +
+      "cheaper than every accepted one<br><small class=\"oc-faint\">" +
       pctOf(mine.lowrej, mine.with_rej) + "% · other large departments " +
       pctOf(rest.lowrej, rest.with_rej) + "%</small></span></div>" +
-      '<div><span class="oc-fig">' + inr(mine.lowrej_extra) + "</span><span>difference " +
-      "between the cheapest accepted and the cheapest rejected bid, summed</span></div>" +
-      "</div>";
+      '<div><span class="oc-fig">' + inr(mine.lowrej_extra) + "</span><span>paid above " +
+      "the cheapest rejected bid, summed</span></div>" +
+      '<div><span class="oc-fig">' + fmt(cases.filter(function (c) {
+        return c.rclass !== "Says not qualified"; }).length) + "</span><span>of them " +
+      "carry no “not qualified” remark from the department</span></div></div>";
+
+    host.innerHTML = figs +
+      '<div class="oc-split"><div>' + rejPeriodChart(oi) + "</div><div>" +
+      remarkChart(oi) + "</div></div>" + rejScatter(cases) +
+      '<div class="oc-split"><div><h3 class="oc-h3">Most often rejected while cheapest</h3>' +
+      firmCount(cases, "rej", "Rejected cheapest", "rv") +
+      '</div><div><h3 class="oc-h3">Won after a cheaper bid was rejected</h3>' +
+      firmCount(cases, "acc", "Won", "av") + "</div></div>" +
+      rejPairs(cases) +
+      '<h3 class="oc-h3">Every case in this selection</h3>' + rejList(cases);
+  }
+
+  function rejPeriodChart(oi) {
+    var years = periods(), by = {};
+    COL.stats.forEach(function (r) {
+      var k = periodOf(r);
+      if (years.indexOf(k) < 0) return;
+      var t = by[k] || (by[k] = { m: [0, 0], o: [0, 0] });
+      var side = r.o === oi ? "m" : "o";
+      t[side][0] += r.lowrej; t[side][1] += r.with_rej;
+    });
+    years = years.filter(function (y) { return by[y] && (by[y].m[1] || by[y].o[1]); });
+    if (!years.length) return "";
+    var max = 0;
+    years.forEach(function (y) {
+      max = Math.max(max, pctOf(by[y].m[0], by[y].m[1]), pctOf(by[y].o[0], by[y].o[1]));
+    });
+    max = niceMax(Math.max(max, 1), 4).max;
+    var W = 420, H = 260, x0 = 46, yTop = 26, yBase = 206;
+    var band = (W - x0 - 12) / years.length, bw = Math.min(26, band * 0.3);
+    var s = svgOpen(W, H, "Share of tenders rejecting a cheaper bid");
+    for (var i = 0; i <= 4; i++) {
+      var yy = yBase - (yBase - yTop) * i / 4;
+      s += '<line x1="' + x0 + '" y1="' + yy + '" x2="' + (W - 6) + '" y2="' + yy +
+        '" stroke="' + T.lineSoft + '"/>' + txt(x0 - 6, yy + 4,
+        Math.round(max * i / 4) + "%", T.faint, 11, null, "end");
+    }
+    years.forEach(function (y, i) {
+      var cx = x0 + band * i + band / 2;
+      [["m", 4], ["o", 5]].forEach(function (sd, k) {
+        var t = by[y][sd[0]], pc = pctOf(t[0], t[1]), h = (yBase - yTop) * pc / max;
+        var x = cx - bw - 2 + k * (bw + 4);
+        s += '<rect x="' + x + '" y="' + (yBase - h) + '" width="' + bw + '" height="' +
+          Math.max(1, h) + '" rx="2" fill="' + series(sd[1]) + '"><title>' + pc + "% (" +
+          fmt(t[0]) + " of " + fmt(t[1]) + ")</title></rect>";
+        if (!k && t[1]) s += txt(x + bw / 2, yBase - h - 6, pc + "%", T.text, 10, 600, "middle");
+      });
+      s += txt(cx, yBase + 18, periodLabel(y), T.muted, 11, null, "middle");
+    });
+    s += txt((x0 + W) / 2, H - 10, "of tenders with an accepted and a rejected priced bid",
+             T.faint, 10.5, null, "middle");
+    s += "</svg>";
+    return chartShell("lowrej-years", "Tenders that rejected a cheaper bid",
+      [{ label: orgName(state.org), color: series(4) },
+       { label: "Other large departments", color: series(5) }], s, true);
+  }
+
+  function remarkChart(oi) {
+    var all = {}, cs = {}, na = 0, nc = 0;
+    COL.remarks.forEach(function (r) {
+      if (r.o !== oi || !inPeriod(r)) return;
+      Object.keys(r.all).forEach(function (k) { all[k] = (all[k] || 0) + r.all[k]; na += r.all[k]; });
+      Object.keys(r.case).forEach(function (k) { cs[k] = (cs[k] || 0) + r.case[k]; nc += r.case[k]; });
+    });
+    if (!nc) return "";
+    var cls = COL.remark_classes.filter(function (k) { return all[k] || cs[k]; });
+    var W = 420, rowH = 40, x0 = 150, H = 30 + cls.length * rowH;
+    var s = svgOpen(W, H, "What the department wrote on the rejected bid");
+    cls.forEach(function (k, i) {
+      var y = 14 + i * rowH;
+      var pc = pctOf(cs[k] || 0, nc), pa = pctOf(all[k] || 0, na);
+      s += txt(x0 - 10, y + 17, k, T.text, 12, null, "end");
+      s += '<rect x="' + x0 + '" y="' + y + '" width="' + Math.max(1, (W - x0 - 50) * pc / 100) +
+        '" height="13" rx="2" fill="' + series(4) + '"><title>Rejected cheaper bids: ' + pc +
+        "%</title></rect>" + txt(x0 + (W - x0 - 50) * pc / 100 + 5, y + 11, pc + "%", T.text, 10.5, 600);
+      s += '<rect x="' + x0 + '" y="' + (y + 16) + '" width="' + Math.max(1, (W - x0 - 50) * pa / 100) +
+        '" height="13" rx="2" fill="' + series(5) + '"><title>All rejected priced bids: ' + pa +
+        "%</title></rect>" + txt(x0 + (W - x0 - 50) * pa / 100 + 5, y + 27, pa + "%", T.muted, 10.5);
+    });
+    s += "</svg>";
+    return chartShell("lowrej-remarks", "What the department wrote on the rejected bid",
+      [{ label: "Rejected while cheapest (" + fmt(nc) + ")", color: series(4) },
+       { label: "Every rejected priced bid (" + fmt(na) + ")", color: series(5) }], s, true);
+  }
+
+  /* Each case as a point: how far below the estimate the rejected bid was
+     against how far below the winning bid was. Every point sits under the
+     diagonal by construction; its distance below it is the premium paid. */
+  function rejScatter(cases) {
+    var pts = cases.filter(function (c) { return c.est; }).map(function (c) {
+      return { c: c, x: 100 * (c.est - c.rv) / c.est, y: 100 * (c.est - c.av) / c.est };
+    });
+    if (!pts.length) return "";
+    var lo = -15, hi = 35;
+    pts.forEach(function (p) { lo = Math.min(lo, Math.floor(Math.min(p.x, p.y) / 5) * 5);
+                               hi = Math.max(hi, Math.ceil(Math.max(p.x, p.y) / 5) * 5); });
+    var W = 760, H = 380, x0 = 60, x1 = W - 20, yTop = 20, yBase = H - 52;
+    function X(v) { return x0 + (x1 - x0) * (v - lo) / (hi - lo); }
+    function Y(v) { return yBase - (yBase - yTop) * (v - lo) / (hi - lo); }
+    var s = svgOpen(W, H, "Rejected bid against the bid that won");
+    for (var v = lo; v <= hi; v += 5) {
+      s += '<line x1="' + X(v) + '" y1="' + yTop + '" x2="' + X(v) + '" y2="' + yBase +
+        '" stroke="' + T.lineSoft + '"/><line x1="' + x0 + '" y1="' + Y(v) + '" x2="' + x1 +
+        '" y2="' + Y(v) + '" stroke="' + T.lineSoft + '"/>' +
+        txt(X(v), yBase + 16, (v > 0 ? "−" : v < 0 ? "+" : "") + Math.abs(v) + "%", T.faint, 10.5, null, "middle") +
+        txt(x0 - 8, Y(v) + 4, (v > 0 ? "−" : v < 0 ? "+" : "") + Math.abs(v) + "%", T.faint, 10.5, null, "end");
+    }
+    s += '<line x1="' + X(lo) + '" y1="' + Y(lo) + '" x2="' + X(hi) + '" y2="' + Y(hi) +
+      '" stroke="' + T.muted + '" stroke-dasharray="5 4"/>' +
+      txt(X(lo + (hi - lo) * 0.18) + 8, Y(lo + (hi - lo) * 0.18) - 8, "same price",
+          T.muted, 11);
+    pts.forEach(function (p) {
+      s += '<a href="/tender/' + encodeURIComponent(p.c.t) + '"><line x1="' + X(p.x) + '" y1="' +
+        Y(p.x) + '" x2="' + X(p.x) + '" y2="' + Y(p.y) + '" stroke="' + series(4) +
+        '" stroke-opacity="0.35"/><circle cx="' + X(p.x).toFixed(1) + '" cy="' + Y(p.y).toFixed(1) +
+        '" r="4" fill="' + series(4) + '" fill-opacity="0.8"><title>' + esc(p.c.t) + ": rejected " +
+        esc(p.c.rej) + " at " + rupees(p.c.rv) + ", won by " + esc(p.c.acc) + " at " +
+        rupees(p.c.av) + " (" + inr(p.c.av - p.c.rv) + " more)</title></circle></a>";
+    });
+    s += txt((x0 + x1) / 2, H - 14, "the cheapest rejected bid, against the estimate",
+             T.faint, 11, null, "middle");
+    s += '<text x="16" y="' + ((yTop + yBase) / 2) + '" fill="' + T.faint + '" font-size="11" ' +
+      'font-family="system-ui, -apple-system, sans-serif" text-anchor="middle" transform="rotate(-90 16 ' +
+      ((yTop + yBase) / 2) + ')">the bid that was accepted</text>';
+    s += "</svg>";
+    return '<h3 class="oc-h3">What was rejected, against what was accepted</h3>' +
+      '<p class="db-sub">One dot per tender. The dashed line is where the two prices ' +
+      "would be equal; the drop from it to the dot is what accepting the dearer bid " +
+      "cost. Each dot opens its tender.</p>" +
+      chartShell("lowrej-scatter", "Rejected cheaper bid against the accepted bid",
+        [{ label: "A tender (" + fmt(pts.length) + ")", color: series(4) }], s, true);
+  }
+
+  function firmCount(cases, key, label, vkey) {
+    var agg = {};
+    cases.forEach(function (c) {
+      var a = agg[c[key]] || (agg[c[key]] = { n: 0, extra: 0 });
+      a.n += 1; a.extra += c.av - c.rv;
+    });
+    var rows = Object.keys(agg).map(function (k) { return { f: k, n: agg[k].n, x: agg[k].extra }; })
+      .sort(function (a, b) { return b.n - a.n || b.x - a.x; }).slice(0, 10);
+    var s = '<div class="oc-tablewrap"><table class="db-table oc-table"><thead><tr>' +
+      '<th>Firm</th><th class="num">' + label + '</th><th class="num">Price gap</th>' +
+      "</tr></thead><tbody>";
+    rows.forEach(function (r) {
+      s += "<tr><td>" + firmLink(r.f, { org: state.org }) + '</td><td class="num"><b>' +
+        fmt(r.n) + '</b></td><td class="num">' + inr(r.x) + "</td></tr>";
+    });
+    return s + "</tbody></table></div>";
+  }
+
+  /* The same two firms on either side of a rejection, again and again: one
+     rejected while cheapest, the other accepted. */
+  function rejPairs(cases) {
+    var agg = {};
+    cases.forEach(function (c) {
+      var k = c.rej + "\u0001" + c.acc;
+      var a = agg[k] || (agg[k] = { rej: c.rej, acc: c.acc, n: 0, x: 0, eg: [] });
+      a.n += 1; a.x += c.av - c.rv;
+      if (a.eg.length < 3) a.eg.push(c.t);
+    });
+    var rows = Object.keys(agg).map(function (k) { return agg[k]; })
+      .filter(function (r) { return r.n >= 2; })
+      .sort(function (a, b) { return b.n - a.n || b.x - a.x; }).slice(0, 12);
+    if (!rows.length) return "";
+    var s = '<h3 class="oc-h3">The same firm rejected in favour of the same firm</h3>' +
+      '<div class="oc-tablewrap"><table class="db-table oc-table"><thead><tr>' +
+      "<th>Rejected while cheapest</th><th>Accepted instead</th>" +
+      '<th class="num">Times</th><th class="num">Price gap</th><th>For example</th>' +
+      "</tr></thead><tbody>";
+    rows.forEach(function (r) {
+      s += "<tr><td>" + firmLink(r.rej, { org: state.org }) + "</td><td>" +
+        firmLink(r.acc, { org: state.org }) + '</td><td class="num"><b>' + fmt(r.n) +
+        '</b></td><td class="num">' + inr(r.x) + "</td><td>" +
+        r.eg.map(tenderLink).join("<br>") + "</td></tr>";
+    });
+    return s + "</tbody></table></div>";
+  }
+
+  // The fifteen largest gaps are shown; the rest open on request. All 105
+  // Corporation cases at once made this one card fifteen screens tall.
+  var REJ_SHOWN = 15;
+
+  function rejList(cases) {
+    var rows = cases.slice().sort(function (a, b) { return (b.av - b.rv) - (a.av - a.rv); });
+    var head = rows.slice(0, REJ_SHOWN), tail = rows.slice(REJ_SHOWN);
+    return rejTable(head) + (tail.length ? '<details class="oc-more"><summary>Show the ' +
+      "other " + fmt(tail.length) + " case" + (tail.length > 1 ? "s" : "") + "</summary>" +
+      rejTable(tail) + "</details>" : "");
+  }
+
+  function rejTable(rows) {
+    var s = '<div class="oc-tablewrap"><table class="db-table oc-table"><thead><tr>' +
+      "<th>Tender</th><th>Work</th><th>Rejected</th><th class=\"num\">Its bid</th>" +
+      "<th>Department's remark</th><th>Accepted</th><th class=\"num\">Its bid</th>" +
+      '<th class="num">Paid above</th></tr></thead><tbody>';
+    rows.forEach(function (c) {
+      s += "<tr><td>" + tenderLink(c.t) + '<br><small class="oc-faint">' + esc(c.date) +
+        "</small></td><td class=\"oc-wrap\">" + esc(c.title) + "</td><td>" +
+        firmLink(c.rej, { org: state.org }) + (c.below > 1 ? '<br><small class="oc-faint">+' +
+        (c.below - 1) + " more cheaper, also rejected</small>" : "") +
+        '</td><td class="num">' + rupees(c.rv) + "</td><td class=\"oc-wrap\">" +
+        esc(c.remark || "(none)") + "</td><td>" + firmLink(c.acc, { org: state.org }) +
+        (c.tied > 1 ? '<br><small class="oc-faint">tied with ' + (c.tied - 1) + " other" +
+        (c.tied > 2 ? "s" : "") + "</small>" : "") + '</td><td class="num">' + rupees(c.av) +
+        '</td><td class="num"><b>' + inr(c.av - c.rv) + "</b><br><small class=\"oc-faint\">" +
+        (Math.round(1000 * (c.av - c.rv) / c.est) / 10) + "% of estimate</small></td></tr>";
+    });
+    return s + "</tbody></table></div>";
+  }
+
+  /* ---------- 12. firms that take turns ---------- */
+
+  function drawTurns() {
+    var host = document.getElementById("oc-turns");
+    if (!host) return;
+    var oi = colIdx();
+    if (!COL || oi < 0) { host.innerHTML = empty(); return; }
+    var agg = {};
+    COL.turns.forEach(function (r) {
+      if (r.o !== oi || !inPeriod(r)) return;
+      var k = r.a + "\u0001" + r.b;
+      var a = agg[k] || (agg[k] = { a: r.a, b: r.b, n: 0, wa: 0, wb: 0, two: 0 });
+      a.n += r.n; a.wa += r.wa; a.wb += r.wb; a.two += r.two;
+    });
+    var rows = Object.keys(agg).map(function (k) { return agg[k]; })
+      .filter(function (r) { return r.n >= 5; })
+      .sort(function (x, y) { return y.n - x.n; }).slice(0, 15);
+    var R = COL.turn_rule;
+    var others = 0;
+    Object.keys(COL.turn_counts).forEach(function (k) { if (+k !== oi) others += COL.turn_counts[k]; });
+    var head = '<p class="db-note">' + fmt(COL.turn_counts[String(oi)] || 0) + " pairs in " +
+      esc(orgName(state.org)) + " meet the rule over all years (" + fmt(others) +
+      " across the other large departments). Counted in tenders since 2019 with " +
+      "published prices and no more than " + R.field + " bidders, so a pair's count here " +
+      "can be lower than its total elsewhere on the page.</p>";
+    if (!rows.length) { host.innerHTML = head + empty(); return; }
+
+    // Names sit above each bar at full width. In a left-hand column the
+    // longest pair ran off the edge of the chart and lost its first letters.
+    var W = 760, rowH = 44, x0 = 0, H = 12 + rows.length * rowH;
+    var s = svgOpen(W, H, "Who won when the pair met");
+    rows.forEach(function (r, i) {
+      var y = 22 + i * rowH, w = W - x0 - 60, other = r.n - r.wa - r.wb;
+      s += txt(x0, y - 5, firmName(r.a) + "  /  " + firmName(r.b), T.text, 12);
+      var x = x0;
+      [[r.wa, 0, firmName(r.a) + " lowest"], [r.wb, 1, firmName(r.b) + " lowest"],
+       [other, 5, "Another firm lowest, or a tie"]].forEach(function (seg) {
+        var ww = w * seg[0] / r.n;
+        if (seg[0]) s += '<rect x="' + x.toFixed(1) + '" y="' + y + '" width="' +
+          Math.max(1, ww - 1).toFixed(1) + '" height="20" rx="2" fill="' + series(seg[1]) +
+          '"><title>' + esc(seg[2]) + ": " + fmt(seg[0]) + "</title></rect>";
+        x += ww;
+      });
+      s += txt(x0 + w + 8, y + 15, fmt(r.n), T.muted, 12);
+    });
+    s += "</svg>";
+    var t = '<div class="oc-tablewrap"><table class="db-table oc-table"><thead><tr>' +
+      "<th>Firm</th><th>Firm</th><th class=\"num\">Met</th>" +
+      '<th class="num">No other bidder</th><th class="num">First lowest</th>' +
+      '<th class="num">Second lowest</th></tr></thead><tbody>';
+    rows.forEach(function (r) {
+      t += "<tr><td>" + firmLink(r.a, { org: state.org }) + "</td><td>" +
+        firmLink(r.b, { org: state.org }) + '</td><td class="num"><b>' + fmt(r.n) +
+        '</b></td><td class="num">' + fmt(r.two) + " (" + pctOf(r.two, r.n) + "%)</td>" +
+        '<td class="num">' + fmt(r.wa) + '</td><td class="num">' + fmt(r.wb) + "</td></tr>";
+    });
+    t += "</tbody></table></div>";
+    host.innerHTML = head + chartShell("turns", "Who was lowest when the pair met",
+      [{ label: "First firm lowest", color: series(0) },
+       { label: "Second firm lowest", color: series(1) },
+       { label: "Another firm lowest, or a tie", color: series(5) }], s) + t;
+  }
+
+  /* ---------- 13. one taxpayer, two bidders ---------- */
+
+  function drawSameOwner() {
+    var host = document.getElementById("oc-sameowner");
+    if (!host || !COL) return;
+    var list = COL.same_owner || [];
+    if (!list.length) {
+      host.innerHTML = '<p class="db-sub">No two bidders in one tender are printed with ' +
+        "the same tax registration in the summaries read so far.</p>";
+      return;
+    }
+    var out = "";
+    list.forEach(function (e, idx) {
+      var ys = Object.keys(e.years).sort();
+      var max = 0;
+      ys.forEach(function (y) { max = Math.max(max, e.years[y][0]); });
+      max = niceMax(max, 4).max;
+      var W = 720, H = 260, x0 = 50, yTop = 20, yBase = 210;
+      var band = (W - x0 - 10) / ys.length, bw = Math.min(40, band * 0.6);
+      var s = svgOpen(W, H, "Tenders where both bid, by year");
+      s += axisY(x0, W - 6, yTop, yBase, max, 4);
+      ys.forEach(function (y, i) {
+        var d = e.years[y], cx = x0 + band * i + band / 2, acc = 0;
+        var other = d[3] - d[1] - d[2], noprice = d[0] - d[3];
+        [[d[1], 0, firmName(e.a) + " lowest"], [d[2], 1, firmName(e.b) + " lowest"],
+         [other, 5, "Another firm lowest, or a tie"], [noprice, 3, "No prices published"]]
+          .forEach(function (seg) {
+            if (!seg[0]) return;
+            var h = (yBase - yTop) * seg[0] / max;
+            s += '<rect x="' + (cx - bw / 2) + '" y="' + (yBase - acc - h) + '" width="' + bw +
+              '" height="' + Math.max(1, h - 1) + '" fill="' + series(seg[1]) + '"><title>' +
+              esc(seg[2]) + ", " + y + ": " + fmt(seg[0]) + "</title></rect>";
+            acc += h;
+          });
+        s += txt(cx, yBase - acc - 6, fmt(d[0]), T.text, 11, 600, "middle");
+        s += txt(cx, yBase + 18, y, T.muted, 11.5, null, "middle");
+      });
+      s += "</svg>";
+      out += '<div class="oc-case"><h3 class="oc-h3">' + firmLink(e.a) + " and " +
+        firmLink(e.b) + "</h3>" +
+        '<p class="db-sub">Printed with tax registration <span class="oc-mono">' +
+        esc(e.gstin_a) + "</span> (PAN <span class=\"oc-mono\">" + esc(e.pan) +
+        "</span>) for both, in the signed finance summary of " +
+        e.tenders.map(function (t, i) {
+          return tenderLink(t) + (e.documents && e.documents[i] ?
+            ' (<a class="oc-link" href="/view/' + e.documents[i] + '">the document</a>)' : "");
+        }).join(", ") + ".</p>" +
+        '<div class="oc-cmp-figs oc-figs-4">' +
+        '<div><span class="oc-fig">' + fmt(e.together) + "</span><span>tenders in which " +
+        "both names bid</span></div>" +
+        '<div><span class="oc-fig">' + fmt(e.two_only) + "</span><span>of them with no " +
+        "other bidder at all</span></div>" +
+        '<div><span class="oc-fig">' + fmt(e.wins_a + e.wins_b) + "</span><span>where one " +
+        "of the two was the lowest bid<br><small class=\"oc-faint\">" + fmt(e.wins_a) + " " +
+        esc(firmName(e.a)) + " · " + fmt(e.wins_b) + " " + esc(firmName(e.b)) +
+        "</small></span></div>" +
+        '<div><span class="oc-fig">' + inr(e.won_value) + "</span><span>in those lowest " +
+        "bids</span></div></div>" +
+        chartShell("sameowner-" + idx, "Tenders where both bid, by year",
+          [{ label: firmName(e.a) + " lowest", color: series(0) },
+           { label: firmName(e.b) + " lowest", color: series(1) },
+           { label: "Another firm lowest, or a tie", color: series(5) },
+           { label: "No prices published", color: series(3) }], s) +
+        '<p class="db-note">Mostly ' + e.offices.map(function (o) {
+          return esc(unitName(o[0])) + " (" + fmt(o[1]) + ")"; }).join(", ") +
+        ". The registration can be checked on the GST portal's public taxpayer " +
+        "search.</p></div>";
+    });
+    host.innerHTML = out;
   }
 
   function drawExamples() {
@@ -1238,7 +1585,7 @@
   var FRAMES = ["oc-units", "oc-spread", "oc-chars", "oc-pairs", "oc-wins",
                 "oc-profile", "oc-bidders", "oc-savings", "oc-stages",
                 "oc-compare", "oc-ident", "oc-discounts", "oc-ident-pairs",
-                "oc-ident-groups", "oc-lowrej", "oc-ident-examples"];
+                "oc-ident-groups", "oc-lowrej", "oc-ident-examples", "oc-turns"];
 
   function render(animate) {
     readTheme();
@@ -1251,7 +1598,8 @@
     drawBidders(); drawWins(); drawPairs(); drawSavings();
     drawStages(); drawCompare();
     drawIdent(); drawDiscounts(); drawIdentPairs(); drawIdentGroups();
-    drawRejected(); drawExamples();
+    drawRejected(); drawExamples(); drawTurns();
+    drawSameOwner(); drawArticle();
     ["oc-org-title", "oc-org-title2"].forEach(function (id) {
       var t = document.getElementById(id);
       if (t) t.textContent = orgName(state.org);
@@ -1326,7 +1674,7 @@
   controls();
   compareControls();
   render(false);
-  drawArticle();
+
   var mq = matchMedia("(prefers-color-scheme: dark)");
   if (mq.addEventListener) {
     mq.addEventListener("change", function () { render(false); });

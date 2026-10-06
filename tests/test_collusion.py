@@ -85,3 +85,59 @@ def test_the_typed_percentage_is_read_from_the_finance_summary():
     assert got[393777.86] == (463213.57, "-14.99")
     assert got[377519.06] == (463213.57, "-18.50")
     assert 1.0 not in got
+
+
+def test_the_tax_id_parser_reads_numbered_rows_only():
+    """The confirmed case, as the OCR text has it, plus the item-rate layout
+    whose column headers interleave and produced two unconfirmable pairs."""
+    from tenders.tax_ids import parse
+
+    text = ("1.00 s.mahadevan(GSTN-33BAMPM7934C2ZP) 2046301.42 -11.00\n"
+            "2.00dnconstruction(GSTN-33AASPE1312P2ZN) 2046301.42 -18.50\n"
+            "3.00 sathiyaenterprises(GSTN-33AASPE1312P22N) 2046301.42 -4.99\n"
+            "4.00 vidhya construction(GSTN-NA) 2046301.42 -4.99\n"
+            "Item Code Mars Construction (GSTN- M Karthik (GSTN-33AAKFM7100R1ZZ)\n")
+    got = [(n, p) for n, _, p in parse(text)]
+    assert got == [("s.mahadevan", "BAMPM7934C"), ("dnconstruction", "AASPE1312P"),
+                   ("sathiyaenterprises", "AASPE1312P")]
+
+
+def test_a_shared_pan_needs_two_recorded_bidders(tmp_path):
+    """A printed name counts only once it matches a bidder the portal recorded
+    for the tender; OCR garbage around the same firm must not pair with it."""
+    from tenders import tax_ids
+
+    c = _db(tmp_path, [("T1", 2046301, [("dnconstruction", 1667735.66, "Accepted", "L1"),
+                                        ("sathiyaenterprises", 1944190.98, "Accepted", "L2")])])
+    c.executescript(tax_ids.SCHEMA)
+    c.executemany("INSERT INTO bid_tax_ids VALUES (?,?,?,?,?)", [
+        (9, "T1", "dnconstruction", "33AASPE1312P2ZN", "AASPE1312P"),
+        (9, "T1", "sathiyaenterprises", "33AASPE1312P22N", "AASPE1312P"),
+        (9, "T1", "Rate dnconstruction", "33AASPE1312P2ZN", "AASPE1312P"),
+    ])
+    got = tax_ids.shared(c)
+    assert [(e["a"], e["b"], e["tenders"]) for e in got] == \
+        [("dnconstruction", "sathiyaenterprises", ["T1"])]
+
+
+def test_a_rejection_remark_is_classified_by_what_it_gives_as_a_reason():
+    rc = pc._remark_class
+    assert rc("Qualified") == "Says qualified"
+    assert rc("L2") == "Names a price rank"
+    assert rc("TECHNICALLY NOT QUALIFIED") == "Says not qualified"
+    assert rc("Not Technically Eligible") == "Says not qualified"
+    assert rc("document not submitted") == "Other reason"
+    assert rc(None) == "No remark"
+
+
+def test_turn_taking_counts_who_was_lowest(tmp_path):
+    rows = []
+    for i in range(16):
+        a, b = (100, 101) if i % 2 else (101, 100)
+        rows.append((f"T{i}", 110, [("A", a, "Accepted", ""), ("B", b, "Accepted", "")]))
+    d = pc.build(_db(tmp_path, rows), [ORG])
+    tot = {}
+    for r in d["turns"]:
+        for k in ("n", "wa", "wb", "two"):
+            tot[k] = tot.get(k, 0) + r[k]
+    assert tot == {"n": 16, "wa": 8, "wb": 8, "two": 16}

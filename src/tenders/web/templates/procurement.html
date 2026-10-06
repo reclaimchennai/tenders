@@ -137,6 +137,19 @@
 </section>
 
 {# ---------------- Identical bids: added after the 6 Oct 2026 TOI report ---------------- #}
+<section class="db-block oc-tile oc-wide" id="one-taxpayer">
+  <h2>One taxpayer, two bidders</h2>
+  <p class="db-sub">The evaluation summaries print a GST registration beside
+    each bidder. A GST number contains its holder's PAN, and a PAN belongs to
+    one taxpayer, so two differently named bidders in one tender carrying the
+    same registration are one taxpayer submitting two bids. Unlike every
+    other measure on this page, this needs no inference. Read from every
+    summary in the archive that prints a registration on a numbered bidder
+    row, and confirmed by eye against the signed PDF before publishing. Not
+    filtered by the controls above.</p>
+  <div id="oc-sameowner"></div>
+</section>
+
 <section class="db-block oc-tile oc-wide">
   <h2>Identical bids</h2>
   <p class="db-sub">Tenders in which two or more firms quoted exactly the same
@@ -179,14 +192,28 @@
   <div id="oc-ident-groups"></div>
 </section>
 
-<section class="db-block oc-tile">
+<section class="db-block oc-tile oc-wide">
+  <h2>Firms that take turns</h2>
+  <p class="db-sub">Pairs of firms that keep meeting and between them are the
+    lowest bid nearly every time, each a fair share: at least
+    {{ orgdb.collusion.turn_rule.min }} tenders together, the pair lowest in
+    {{ (orgdb.collusion.turn_rule.share * 100)|int }}% of them, each firm in at
+    least {{ (orgdb.collusion.turn_rule.each * 100)|int }}%. In a market of two
+    capable firms this happens honestly. Across hundreds of tenders with no
+    third bidder, it is also the shape bid rotation leaves.</p>
+  <div id="oc-turns"></div>
+</section>
+
+<section class="db-block oc-tile oc-wide">
   <h2>Cheaper bid rejected at technical stage</h2>
   <p class="db-sub">Tenders where a bid priced below every accepted bid was
-    rejected as technically unqualified. Each one can have an ordinary
-    reason, such as missing documents or experience, so this is a count to
-    check, not a finding. Bids implausibly far from the estimate are left
-    out: one Corporation bid is recorded as ₹2,02,44,79,807, which is its own
-    tender number.</p>
+    rejected as technically unqualified, so the department paid more. Each
+    one can have an ordinary reason, such as missing documents or
+    experience; what the evaluating office wrote against the rejected bid is
+    shown beside it, against what it writes on rejected bids generally. Bids
+    implausibly far from the estimate are left out: one Corporation bid is
+    recorded as ₹2,02,44,79,807, which is its own tender number. The portal
+    has published per-bid evaluation status since 2024 only.</p>
   <div id="oc-lowrej"></div>
 </section>
 

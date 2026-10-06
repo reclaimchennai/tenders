@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily read of bidder tax registrations for /db
+
+[Timer]
+# Own slot, clear of the hourly :10 reclaim and the 2-hourly :25/:40/:50 jobs.
+OnCalendar=*-*-* 05:35:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
