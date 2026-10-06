@@ -1695,3 +1695,18 @@ html.dv-open{overflow:hidden}
   color:var(--text);line-height:1.1}
 .oc-table .oc-sw{display:inline-block;vertical-align:-1px;margin-right:7px}
 .oc-select-sm{max-width:min(70vw,220px)}
+
+/* Identical bids (/db). Long text cells wrap: .oc-table keeps cells on one line
+   so numbers never break, which a work title or a list of firms cannot obey
+   without pushing the table into a long sideways scroll. */
+.oc-table td.oc-wrap{white-space:normal;min-width:18ch;max-width:46ch}
+.oc-figs-4 > div{flex:1 1 170px;min-width:0}
+.oc-faint{color:var(--faint);font-size:11.5px}
+.oc-mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px}
+.oc-table tr.oc-hl td{background:var(--accent-soft)}
+.oc-case{margin:0 0 20px}
+.oc-case .oc-h3{margin-top:18px}
+.oc-news{border-left:3px solid var(--accent);padding-left:16px}
+.oc-news blockquote{margin:12px 0;padding:0;color:var(--muted);font-style:italic}
+.oc-news .oc-byline{font-size:12.5px;color:var(--faint);margin:0 0 12px}
+.oc-claims td{vertical-align:top}

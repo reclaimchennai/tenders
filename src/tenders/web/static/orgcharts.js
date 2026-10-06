@@ -888,11 +888,357 @@
       "</optgroup>";
   }
 
+  /* ---------- 11. identical bids and collusion signals ----------
+   * Built from DATA.collusion (procurement_collusion.py). Identical quotes are
+   * not proof of collusion and every block says what else could explain it:
+   * in a percentage-rate tender two firms that independently pick -4.99% quote
+   * identical amounts automatically. Each figure is offered against the other
+   * large departments in the same period, because the claim worth testing is
+   * whether one body looks different from its peers.
+   */
+
+  var COL = DATA.collusion || null;
+
+  function colIdx() { return COL ? COL.orgs.indexOf(state.org) : -1; }
+
+  function inr(n) {
+    n = Math.round(n || 0);
+    if (Math.abs(n) >= 1e7) return "₹" + (n / 1e7).toFixed(2) + " crore";
+    if (Math.abs(n) >= 1e5) return "₹" + (n / 1e5).toFixed(2) + " lakh";
+    return "₹" + fmt(n);
+  }
+  function rupees(v) {
+    return "₹" + Number(v || 0).toLocaleString("en-IN",
+      { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+  function pctOf(a, b) { return b ? Math.round(1000 * a / b) / 10 : 0; }
+  function tenderLink(id) {
+    return '<a class="oc-link oc-mono" href="/tender/' + encodeURIComponent(id) +
+      '">' + esc(id) + "</a>";
+  }
+
+  function colStats(pred) {
+    var keys = ["contested", "ident", "ident_disc", "l1tie", "cover", "allsame",
+                "with_rej", "lowrej", "lowrej_extra"];
+    var acc = {};
+    keys.forEach(function (k) { acc[k] = 0; });
+    COL.stats.forEach(function (r) {
+      if (!pred(r)) return;
+      keys.forEach(function (k) { acc[k] += r[k] || 0; });
+    });
+    return acc;
+  }
+
+  function drawIdent() {
+    var host = document.getElementById("oc-ident");
+    if (!host) return;
+    var oi = colIdx();
+    if (!COL || oi < 0) { host.innerHTML = empty(); return; }
+    var mine = colStats(function (r) { return r.o === oi && inPeriod(r); });
+    var rest = colStats(function (r) { return r.o !== oi && inPeriod(r); });
+    if (!mine.contested) { host.innerHTML = empty(); return; }
+
+    function fig(n, label, sub) {
+      return '<div><span class="oc-fig">' + n + "</span><span>" + label +
+        (sub ? '<br><small class="oc-faint">' + sub + "</small>" : "") + "</span></div>";
+    }
+    var figs = '<div class="oc-cmp-figs oc-figs-4">' +
+      fig(fmt(mine.contested), "tenders with two or more priced bids") +
+      fig(pctOf(mine.ident, mine.contested) + "%",
+          "had firms quoting the identical amount",
+          fmt(mine.ident) + " tenders · other large departments " +
+          pctOf(rest.ident, rest.contested) + "%") +
+      fig(pctOf(mine.cover, mine.contested) + "%",
+          "had a tied group that lost to another firm",
+          fmt(mine.cover) + " tenders · the pattern in 2026_CoC_689091_1") +
+      fig(pctOf(mine.l1tie, mine.contested) + "%",
+          "were tied at the lowest price",
+          fmt(mine.l1tie) + " tenders · the choice of winner falls to the department") +
+      "</div>";
+
+    // Share of contested tenders with identical quotes, per period, against
+    // every other department in the payload.
+    var years = periods();
+    var by = {};
+    COL.stats.forEach(function (r) {
+      var k = periodOf(r);
+      if (years.indexOf(k) < 0) return;
+      var side = r.o === oi ? "m" : "o";
+      var t = by[k] || (by[k] = { m: [0, 0], o: [0, 0] });
+      t[side][0] += r.ident; t[side][1] += r.contested;
+    });
+    var max = 0;
+    years.forEach(function (y) {
+      var t = by[y]; if (!t) return;
+      max = Math.max(max, pctOf(t.m[0], t.m[1]), pctOf(t.o[0], t.o[1]));
+    });
+    max = niceMax(Math.max(max, 1), 4).max;
+    var W = 720, H = 280, x0 = 54, yTop = 26, yBase = 226;
+    var band = (W - x0 - 16) / years.length, bw = Math.min(22, band * 0.28);
+    var s = svgOpen(W, H, "Share of contested tenders with identical quotes");
+    for (var i = 0; i <= 4; i++) {
+      var v = max * i / 4, yy = yBase - (yBase - yTop) * i / 4;
+      s += '<line x1="' + x0 + '" y1="' + yy + '" x2="' + (W - 8) + '" y2="' + yy +
+        '" stroke="' + T.lineSoft + '"/>' + txt(x0 - 8, yy + 4, Math.round(v) + "%",
+        T.faint, 11, null, "end");
+    }
+    years.forEach(function (y, i) {
+      var t = by[y] || { m: [0, 0], o: [0, 0] };
+      var cx = x0 + band * i + band / 2;
+      [["m", 4], ["o", 5]].forEach(function (side, k) {
+        var p = pctOf(t[side[0]][0], t[side[0]][1]);
+        var h = (yBase - yTop) * p / max;
+        var x = cx - bw - 2 + k * (bw + 4);
+        s += '<rect x="' + x + '" y="' + (yBase - h) + '" width="' + bw + '" height="' +
+          Math.max(1, h) + '" rx="2" fill="' + series(side[1]) + '"><title>' +
+          (k ? "Other large departments" : orgName(state.org)) + ", " + periodLabel(y) +
+          ": " + p + "% (" + fmt(t[side[0]][0]) + " of " + fmt(t[side[0]][1]) +
+          ")</title></rect>";
+        if (!k && t.m[1]) s += txt(x + bw / 2, yBase - h - 6, p + "%", T.text, 10, 600, "middle");
+      });
+      s += txt(cx, yBase + 18, periodLabel(y), T.muted, state.mode === "fy" ? 10 : 12,
+               null, "middle");
+    });
+    s += "</svg>";
+    host.innerHTML = figs + chartShell("ident", "Tenders with identical quotes",
+      [{ label: orgName(state.org), color: series(4) },
+       { label: "The other " + (COL.orgs.length - 1) + " largest departments",
+         color: series(5) }], s);
+  }
+
+  function drawDiscounts() {
+    var host = document.getElementById("oc-discounts");
+    if (!host) return;
+    var oi = colIdx();
+    if (!COL || oi < 0) { host.innerHTML = empty(); return; }
+    var H0 = COL.hist, n = 0;
+    var all = [], same = [];
+    H0.rows.forEach(function (r) {
+      if (r.o !== oi || !inPeriod(r)) return;
+      r.all.forEach(function (v, i) { all[i] = (all[i] || 0) + v; n += v; });
+      r.ident.forEach(function (v, i) { same[i] = (same[i] || 0) + v; });
+    });
+    if (!n) { host.innerHTML = empty(); return; }
+    var bins = all.length, max = Math.max.apply(null, all);
+    max = niceMax(max, 4).max;
+    var W = 760, H = 300, x0 = 58, yTop = 28, yBase = 236, x1 = W - 12;
+    var bw = (x1 - x0) / bins;
+    function xOf(d) { return x0 + ((d - H0.lo) / H0.step + 0.5) * bw; }
+    var s = svgOpen(W, H, "Where bids sit against the estimate");
+    s += axisY(x0, x1, yTop, yBase, max, 4);
+    [5, 15].forEach(function (d) {
+      s += '<line x1="' + xOf(d) + '" y1="' + (yTop - 8) + '" x2="' + xOf(d) + '" y2="' +
+        yBase + '" stroke="' + series(2) + '" stroke-width="1.5" stroke-dasharray="4 3"/>' +
+        txt(xOf(d) + 4, yTop - 10, d + "% below", series(2), 11, 600);
+    });
+    for (var i = 0; i < bins; i++) {
+      var d = H0.lo + i * H0.step;
+      var a = all[i] || 0, b = same[i] || 0;
+      var ha = (yBase - yTop) * a / max, hb = (yBase - yTop) * b / max;
+      var lbl = (d > 0 ? d + "% below" : d < 0 ? (-d) + "% above" : "at") + " estimate";
+      if (a) s += '<rect x="' + (x0 + i * bw + 0.5) + '" y="' + (yBase - ha) + '" width="' +
+        Math.max(1, bw - 1) + '" height="' + ha + '" fill="' + T.faint +
+        '"><title>' + lbl + ": " + fmt(a) + " bids</title></rect>";
+      if (b) s += '<rect x="' + (x0 + i * bw + 0.5) + '" y="' + (yBase - hb) + '" width="' +
+        Math.max(1, bw - 1) + '" height="' + hb + '" fill="' + series(4) + '"><title>' +
+        lbl + ": " + fmt(b) + " bids identical to another firm's</title></rect>";
+    }
+    for (var t = -10; t <= 30; t += 5) {
+      s += txt(xOf(t), yBase + 18, t === 0 ? "at estimate" : (t > 0 ? "−" + t + "%" :
+               "+" + (-t) + "%"), T.muted, 11, null, "middle");
+    }
+    s += txt((x0 + x1) / 2, H - 14, "quoted price against the department's estimate " +
+             "(left: above it, right: below it)", T.faint, 11, null, "middle");
+    s += "</svg>";
+    host.innerHTML = chartShell("discounts", "Where bids sit against the estimate",
+      [{ label: "All priced bids (" + fmt(n) + ")", color: T.faint },
+       { label: "Bids identical to another firm's in the same tender", color: series(4) },
+       { label: "5% and 15% below: the deposit thresholds a GCC official described",
+         color: series(2) }], s);
+  }
+
+  function colPeriodRows(list) {
+    var oi = colIdx();
+    return list.filter(function (r) { return r.o === oi && inPeriod(r); });
+  }
+
+  function drawIdentPairs() {
+    var host = document.getElementById("oc-ident-pairs");
+    if (!host) return;
+    if (!COL) { host.innerHTML = empty(); return; }
+    var agg = {};
+    colPeriodRows(COL.pairs).forEach(function (r) {
+      var k = r.a + "\u0001" + r.b;
+      agg[k] = (agg[k] || 0) + r.n;
+    });
+    var rows = Object.keys(agg).map(function (k) {
+      var p = k.split("\u0001"); return { a: p[0], b: p[1], n: agg[k] };
+    }).sort(function (x, y) { return y.n - x.n; }).slice(0, 15);
+    if (!rows.length) {
+      host.innerHTML = '<p class="db-sub">No two firms quoted identical amounts in ' +
+        "more than one tender in this department and year.</p>";
+      return;
+    }
+    var s = '<div class="oc-tablewrap"><table class="db-table oc-table"><thead><tr>' +
+      "<th>Contractor</th><th>Contractor</th>" +
+      '<th class="num">Tenders quoted identically</th></tr></thead><tbody>';
+    rows.forEach(function (r) {
+      s += "<tr><td>" + firmLink(r.a, { org: state.org }) + "</td><td>" +
+        firmLink(r.b, { org: state.org }) + '</td><td class="num"><b>' + fmt(r.n) +
+        "</b></td></tr>";
+    });
+    host.innerHTML = s + "</tbody></table></div>";
+  }
+
+  function drawIdentGroups() {
+    var host = document.getElementById("oc-ident-groups");
+    if (!host) return;
+    if (!COL) { host.innerHTML = empty(); return; }
+    var agg = {};
+    colPeriodRows(COL.groups).forEach(function (r) {
+      var k = r.firms.join("\u0001");
+      var a = agg[k] || (agg[k] = { firms: r.firms, n: 0, eg: [] });
+      a.n += r.n;
+      r.eg.forEach(function (t) { if (a.eg.length < 3) a.eg.push(t); });
+    });
+    var rows = Object.keys(agg).map(function (k) { return agg[k]; })
+      .sort(function (x, y) { return y.n - x.n; }).slice(0, 12);
+    if (!rows.length) {
+      host.innerHTML = '<p class="db-sub">No group of firms quoted identically more than ' +
+        "once in this department and year.</p>";
+      return;
+    }
+    var s = '<div class="oc-tablewrap"><table class="db-table oc-table"><thead><tr>' +
+      '<th>Firms, quoting the same amount</th><th class="num">Tenders</th>' +
+      "<th>For example</th></tr></thead><tbody>";
+    rows.forEach(function (r) {
+      s += "<tr><td>" + r.firms.map(function (f) {
+        return firmLink(f, { org: state.org });
+      }).join(", ") + '</td><td class="num"><b>' + fmt(r.n) + "</b></td><td>" +
+        r.eg.map(tenderLink).join("<br>") + "</td></tr>";
+    });
+    host.innerHTML = s + "</tbody></table></div>";
+  }
+
+  function drawRejected() {
+    var host = document.getElementById("oc-lowrej");
+    if (!host) return;
+    var oi = colIdx();
+    if (!COL || oi < 0) { host.innerHTML = empty(); return; }
+    var mine = colStats(function (r) { return r.o === oi && inPeriod(r); });
+    var rest = colStats(function (r) { return r.o !== oi && inPeriod(r); });
+    if (!mine.with_rej) {
+      host.innerHTML = '<p class="db-sub">No tender in this selection records both an ' +
+        "accepted and a technically rejected priced bid. The portal began publishing " +
+        "per-bid evaluation status in 2024, so earlier years cannot answer this.</p>";
+      return;
+    }
+    host.innerHTML = '<div class="oc-cmp-figs oc-figs-4">' +
+      '<div><span class="oc-fig">' + fmt(mine.with_rej) + "</span><span>tenders with " +
+      "both an accepted and a technically rejected priced bid</span></div>" +
+      '<div><span class="oc-fig">' + fmt(mine.lowrej) + "</span><span>of them rejected " +
+      "a bid cheaper than every accepted one<br><small class=\"oc-faint\">" +
+      pctOf(mine.lowrej, mine.with_rej) + "% · other large departments " +
+      pctOf(rest.lowrej, rest.with_rej) + "%</small></span></div>" +
+      '<div><span class="oc-fig">' + inr(mine.lowrej_extra) + "</span><span>difference " +
+      "between the cheapest accepted and the cheapest rejected bid, summed</span></div>" +
+      "</div>";
+  }
+
+  function drawExamples() {
+    var host = document.getElementById("oc-ident-examples");
+    if (!host) return;
+    var oi = colIdx();
+    var ex = (COL && COL.examples[String(oi)]) || [];
+    ex = ex.filter(inPeriod);
+    if (!ex.length) { host.innerHTML = empty(); return; }
+    var s = '<div class="oc-tablewrap"><table class="db-table oc-table"><thead><tr>' +
+      "<th>Tender</th><th>Work</th><th>Firms quoting the same amount</th>" +
+      '<th class="num">Amount</th><th class="num">Below estimate</th>' +
+      "<th>Outcome</th></tr></thead><tbody>";
+    ex.forEach(function (e) {
+      s += "<tr><td>" + tenderLink(e.t) + '<br><small class="oc-faint">' + esc(e.date) +
+        "</small></td><td class=\"oc-wrap\">" + esc(e.title) + "</td><td class=\"oc-wrap\">" +
+        e.firms.map(function (f) { return firmLink(f, { org: state.org }); }).join(", ") +
+        '</td><td class="num">' + rupees(e.v) + '</td><td class="num">' +
+        (e.disc == null ? "—" : e.disc + "%") + "</td><td class=\"oc-wrap\">" +
+        (e.l1 ? "Tied for lowest" : "Lost to a lower bid") + " · " + e.k + " of " + e.n +
+        " bids</td></tr>";
+    });
+    host.innerHTML = s + "</tbody></table></div><p class=\"db-note\">The " + ex.length +
+      " most recent in this selection. Below estimate is computed against the " +
+      "tender's published value, which the portal rounds, so it can differ from the " +
+      "firm's typed percentage by a few hundredths.</p>";
+  }
+
+  /* The five tenders the article named. Not filtered by the controls: they are
+     a fixed set and the point is to see them whole. */
+  function drawArticle() {
+    var host = document.getElementById("oc-article");
+    if (!host || !COL || !COL.article) return;
+    var A = COL.article, out = "";
+    A.tenders.forEach(function (t) {
+      if (t.missing) {
+        out += "<h3 class=\"oc-h3\">" + esc(t.t) + "</h3><p class=\"db-sub\">Not in " +
+          "this archive.</p>";
+        return;
+      }
+      out += '<div class="oc-case"><h3 class="oc-h3">' + tenderLink(t.t) + "</h3>" +
+        '<p class="db-sub">' + esc(t.title) + " · published " + esc(t.date) +
+        " · estimate " + rupees(t.est) + "</p>";
+      out += '<div class="oc-tablewrap"><table class="db-table oc-table"><thead><tr>' +
+        "<th>Bidder</th><th class=\"num\">Quoted</th><th class=\"num\">Amount</th>" +
+        "<th class=\"num\">Same amount as</th><th>Rank</th><th>Evaluation</th>" +
+        "</tr></thead><tbody>";
+      t.bids.forEach(function (b) {
+        var q = b.pct != null ? String(b.pct).replace(/^-/, "\u2212") + "%" :
+          (t.est && b.value_num ? "≈ −" +
+            (Math.round(10000 * (t.est - b.value_num) / t.est) / 100) + "%" : "—");
+        out += "<tr" + (b.same > 1 ? ' class="oc-hl"' : "") + "><td>" +
+          firmLink(b.bidder, { org: "Corporation of Chennai" }) + '</td><td class="num">' +
+          esc(q) + '</td><td class="num">' + (b.value_num ? rupees(b.value_num) : "—") +
+          '</td><td class="num">' + (b.same > 1 ? (b.same - 1) + " other" +
+          (b.same > 2 ? "s" : "") : "—") + "</td><td>" + esc(b.rank || "") +
+          "</td><td class=\"oc-wrap\">" + esc(b.status || "") + (b.remarks ? " · " + esc(b.remarks) : "") +
+          "</td></tr>";
+      });
+      out += "</tbody></table></div>";
+      if (t.remarks && t.remarks.length) {
+        out += '<p class="db-note">Finance remark on file: <q>' +
+          esc(t.remarks.join(" / ")) + "</q></p>";
+      }
+      if (t.docs && t.docs.length) {
+        out += '<p class="db-note">Evaluation documents: ' + t.docs.map(function (d) {
+          return '<a class="oc-link" href="/view/' + d.id + '">' + esc(d.name) + "</a>";
+        }).join(" · ") + "</p>";
+      }
+      out += "</div>";
+    });
+
+    var f = A.firms.slice().sort(function (a, b) { return b.ident - a.ident; });
+    out += '<h3 class="oc-h3">The same firms across all Corporation tenders since 2019</h3>' +
+      '<div class="oc-tablewrap"><table class="db-table oc-table"><thead><tr>' +
+      '<th>Firm</th><th class="num">Priced bids</th>' +
+      '<th class="num">Identical to another firm</th><th class="num">Share</th>' +
+      "<th>Most often matched</th></tr></thead><tbody>";
+    f.forEach(function (r) {
+      out += "<tr><td>" + firmLink(r.firm, { org: "Corporation of Chennai" }) +
+        '</td><td class="num">' + fmt(r.priced) + '</td><td class="num">' +
+        fmt(r.ident) + '</td><td class="num"><b>' + pctOf(r.ident, r.priced) +
+        "%</b></td><td class=\"oc-wrap\">" + r.partners.map(function (p) {
+          return firmLink(p.firm, { org: "Corporation of Chennai" }) + " (" + p.n + ")";
+        }).join(", ") + "</td></tr>";
+    });
+    out += "</tbody></table></div>";
+    host.innerHTML = out;
+  }
+
   /* ---------- render ---------- */
 
   var FRAMES = ["oc-units", "oc-spread", "oc-chars", "oc-pairs", "oc-wins",
                 "oc-profile", "oc-bidders", "oc-savings", "oc-stages",
-                "oc-compare"];
+                "oc-compare", "oc-ident", "oc-discounts", "oc-ident-pairs",
+                "oc-ident-groups", "oc-lowrej", "oc-ident-examples"];
 
   function render(animate) {
     readTheme();
@@ -904,6 +1250,8 @@
     drawUnits(); drawProfile(); drawSpread(); drawChars();
     drawBidders(); drawWins(); drawPairs(); drawSavings();
     drawStages(); drawCompare();
+    drawIdent(); drawDiscounts(); drawIdentPairs(); drawIdentGroups();
+    drawRejected(); drawExamples();
     ["oc-org-title", "oc-org-title2"].forEach(function (id) {
       var t = document.getElementById(id);
       if (t) t.textContent = orgName(state.org);
@@ -978,6 +1326,7 @@
   controls();
   compareControls();
   render(false);
+  drawArticle();
   var mq = matchMedia("(prefers-color-scheme: dark)");
   if (mq.addEventListener) {
     mq.addEventListener("change", function () { render(false); });

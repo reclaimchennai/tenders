@@ -1,0 +1,87 @@
+"""Identical bids and the measures built on them (/db).
+
+Each test pins a decision that, made the other way, would put a wrong number
+in front of readers looking at a press allegation of cartelisation.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+
+from tenders.db import init_db
+from tenders.web import procurement_collusion as pc
+
+ORG = "Corporation of Chennai"
+
+
+def _db(tmp_path, tenders):
+    db = tmp_path / "t.db"
+    init_db(db, backup=False)
+    c = sqlite3.connect(db)
+    for tid, est, bids in tenders:
+        c.execute("INSERT INTO tenders (tender_id, title, tender_value_num, published_date,"
+                  " organisation_chain, status, first_seen_at, last_updated_at)"
+                  " VALUES (?, 'Road cut restoration', ?, '2026-07-28T17:00:00', ?,"
+                  " 'detailed', '', '')", (tid, est, f"{ORG}||Regional office South,CoC"))
+        for i, (firm, v, status, rank) in enumerate(bids):
+            c.execute("INSERT INTO tender_bids (tender_id, bid_number, bidder, value_num,"
+                      " status, rank) VALUES (?, ?, ?, ?, ?, ?)",
+                      (tid, f"{tid}-{i}", firm, v, status, rank))
+    c.commit()
+    c.row_factory = sqlite3.Row
+    return c
+
+
+def test_a_tied_losing_group_is_told_apart_from_a_tie_for_lowest(tmp_path):
+    """2026_CoC_689091_1: four firms tied at 4.99% below and lost to one at
+    14.99% below. That is the shape cover bidding leaves, and it is a different
+    claim from a tie for L1, which hands the choice of winner to the
+    department."""
+    c = _db(tmp_path, [
+        ("T1", 210983, [("A", 200454.64, "Accepted", "L2"), ("B", 200454.64, "Accepted", "L2"),
+                        ("C", 179356.38, "Accepted", "L1")]),
+        ("T2", 105491, [("A", 100227.32, "Accepted", "L1"), ("B", 100227.32, "Accepted", "L1")]),
+        ("T3", 100000, [("A", 95000, "Accepted", "L1"), ("D", 97000, "Accepted", "L2")]),
+    ])
+    d = pc.build(c, [ORG])
+    s = d["stats"][0]
+    assert (s["contested"], s["ident"], s["cover"], s["l1tie"], s["allsame"]) == (3, 2, 1, 1, 1)
+    assert [(g["firms"], g["n"]) for g in d["groups"]] == [(["A", "B"], 2)], \
+        "the same set tying in two tenders is a recurring group"
+    assert {(p["a"], p["b"], p["n"]) for p in d["pairs"]} == {("A", "B", 2)}
+
+
+def test_identical_quotes_land_on_the_threshold_bins(tmp_path):
+    """-4.99% must fall in the bin labelled 5, or the threshold pile-up the
+    chart exists to show is smeared across two bars."""
+    c = _db(tmp_path, [("T1", 210983, [("A", 200454.64, "Accepted", "L1"),
+                                       ("B", 200454.64, "Accepted", "L1")])])
+    d = pc.build(c, [ORG])
+    row = d["hist"]["rows"][0]
+    i5 = int(round((5 - pc.HIST_LO) / pc.HIST_STEP))
+    assert row["all"][i5] == 2 and row["ident"][i5] == 2
+
+
+def test_a_unit_error_does_not_become_crores_of_rejected_savings(tmp_path):
+    """One Corporation bid is recorded as its own tender number. Unfiltered it
+    turned ₹2.9 crore of rejected-cheaper-bid difference into ₹205 crore."""
+    c = _db(tmp_path, [
+        ("T1", 463000, [("GRS", 377519.06, "Rejected-Technical", "L1"),
+                        ("CAP", 393777.86, "Accepted-Finance", "L1")]),
+        ("T2", 1149000, [("X", 1199808.9, "Rejected-Technical", "L1"),
+                         ("Y", 2024479807.0, "Accepted-Finance", "L1")]),
+    ])
+    s = pc.build(c, [ORG])["stats"][0]
+    assert s["with_rej"] == 2
+    assert s["lowrej"] == 1
+    assert s["lowrej_extra"] == round(393777.86 - 377519.06)
+
+
+def test_the_typed_percentage_is_read_from_the_finance_summary():
+    text = ("1.00J.P. CONSTRUCTION (GSTN-33AARFJ5420C1ZN) BID ID - 463213.57 -14.99 "
+            "393777.86Three Lakh Ninety Three Thousand\n"
+            "6.00GRS CONSTRUCTION (GSTN-NA) BID ID -1722358 463213.57 -18.50 377519.06Three")
+    got = pc._quoted_pcts([text], [393777.86, 377519.06, 1.0])
+    assert got[393777.86] == (463213.57, "-14.99")
+    assert got[377519.06] == (463213.57, "-18.50")
+    assert 1.0 not in got

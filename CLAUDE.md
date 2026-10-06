@@ -49,6 +49,12 @@ work.
 **Denominators are stated.** `/db` said "across 482,872 tenders" when the
 archive holds 725,019; the first figure was tenders *with bid records*.
 
+**A red flag needs a baseline before it goes on the page.** "Technical
+rejection recorded after the price bids were opened" looked damning on the
+article's tenders and is true of 99% of all Corporation tenders: it is the
+portal's workflow. Every collusion signal on `/db` is shown against the other
+large departments in the same period.
+
 **Win rates exclude sole-bidder tenders** on both sides. A firm that never faced
 a competitor is ranked first every time, and an unfiltered rate puts it top of a
 table about winning.

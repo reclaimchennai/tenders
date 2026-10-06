@@ -557,6 +557,7 @@ def body_stats(matrix: list[dict], keys: list[str]) -> list[dict]:
 
 def build(conn) -> dict:
     """Everything the organisation half of /db needs, in one pass."""
+    from .procurement_collusion import build as collusion
     orgs = top_orgs(conn)
     _bodies = bodies(conn)
     # Every department the page can select, plus the parent of every local
@@ -580,4 +581,5 @@ def build(conn) -> dict:
         "stage_order": STAGE_ORDER,
         "bodies": _bodies,
         "body_stats": body_stats(_matrix, [b["key"] for b in _bodies]),
+        "collusion": collusion(conn, orgs),
     }
