@@ -1045,3 +1045,20 @@ def test_the_retry_pass_is_bounded_so_it_can_finish(monkeypatch):
     import inspect
     from tenders.extract_text import run_extract
     assert "limit" in inspect.signature(run_extract).parameters
+
+
+def test_the_backlog_guard_does_not_recount_while_headroom_lasts(monkeypatch):
+    """The count costs ~90 s cold and the stage sweep asks after every tender.
+    Far below the ceiling one reading is reused; near it, every call counts."""
+    from tenders import site_guard
+    calls = []
+    monkeypatch.setattr(site_guard, "_backlog_seen", {})
+    monkeypatch.setattr(site_guard, "extraction_backlog", lambda p: calls.append(p) or 58)
+    for _ in range(100):
+        assert site_guard.extraction_keeping_up("far.db", max_backlog=50_000)
+    assert len(calls) == 1
+    monkeypatch.setattr(site_guard, "extraction_backlog", lambda p: calls.append(p) or 50_000)
+    site_guard._backlog_seen.clear()
+    for _ in range(3):
+        site_guard.extraction_keeping_up("near.db", max_backlog=50_000)
+    assert len(calls) == 4

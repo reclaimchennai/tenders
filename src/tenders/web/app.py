@@ -481,6 +481,42 @@ _CORRIGENDUM_DOC_HINTS = {
 }
 
 
+def _corr_history(conn, tender_id: str) -> dict | None:
+    """The full corrigendum history (corrigenda.py), with how far each one
+    moved the bid deadline. The detail page's own list shows at most the
+    latest of each type, so this is the only place thirteen extensions show
+    up as thirteen."""
+    from datetime import datetime as _dt
+
+    from ..corrigenda import history
+    rows = history(conn, tender_id)
+    if not rows:
+        return None
+
+    def when(raw):
+        try:
+            return _dt.strptime(raw, "%d-%b-%Y %I:%M %p")
+        except (TypeError, ValueError):
+            return None
+    END, OPEN = "Bid Submission End Date", "Bid Opening Date"
+    entries = sorted((r for r in rows if r["num"] > 0),
+                     key=lambda r: r["published_at"] or "")
+    first = next((r for r in rows if r["num"] == 0), None)
+    moved = [r for r in entries if END in r["changes"]]
+    out = {"entries": entries, "original_end": first["dates"].get(END) if first else None,
+           "moves": len(moved), "days": None}
+    if first and entries:
+        a = when(first["dates"].get(END))
+        b = when(next((r["dates"][END] for r in reversed(entries) if r["dates"].get(END)), None))
+        if a and b:
+            out["days"] = (b - a).days
+            out["latest_end"] = b
+    for r in entries:
+        r["end"], r["open"] = r["dates"].get(END), r["dates"].get(OPEN)
+        r["end_moved"] = END in r["changes"]
+    return out
+
+
 def _link_corrigenda(corrigenda: list[dict], docs: list[dict]) -> None:
     """Attach ``doc_id`` to each corrigendum whose document we can identify.
 
@@ -584,6 +620,7 @@ def tender_detail(request: Request, tender_id: str):
     limited_kind = limited_tender(tender.get("tender_type"))
     corrigenda = _corrigenda(tender)
     _link_corrigenda(corrigenda, docs)
+    corr_history = _corr_history(conn, tender_id)
     return templates.TemplateResponse(
         request, "tender.html",
         {"t": tender, "docs": docs, "flag_hours": flag_hours,
@@ -593,7 +630,8 @@ def tender_detail(request: Request, tender_id: str):
          # document has since been removed, and the block then states the
          # method without linking evidence it can no longer show.
          "estimate_doc": _estimate_doc(tender, docs),
-         "corrigenda": corrigenda, "award": award_panel(tender, docs),
+         "corrigenda": corrigenda, "corr_history": corr_history,
+         "award": award_panel(tender, docs),
          "bids": _bids(conn, tender_id), "stages": _stages(tender),
          # Computed here and not in the template: it reads raw_json, which this
          # handler has already parsed, and no list page may ever import it.

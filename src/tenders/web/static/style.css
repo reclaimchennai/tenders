@@ -1915,3 +1915,12 @@ html.theme-anim,html.theme-anim *{transition:background-color .4s ease,color .4s
 html.tn-embed[data-theme="light"]{--bg:#ffffff}
 html.tn-embed body{background:var(--bg)}
 html.tn-embed .bl{padding-top:8px}
+.corrig-sum{margin:10px 0 8px;color:var(--muted)}
+.corrig-sum b{color:var(--text)}
+table.corrig-hist{width:100%;border-collapse:collapse;font-size:13px}
+table.corrig-hist th,table.corrig-hist td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+table.corrig-hist td.num{font-variant-numeric:tabular-nums;color:var(--muted)}
+.corrig-note{margin:10px 0 0;color:var(--faint);font-size:13px}
+table.corrig-hist{min-width:760px}
+table.corrig-hist td:nth-child(2),table.corrig-hist td:nth-child(3),table.corrig-hist td:nth-child(4){white-space:nowrap}
+table.corrig-hist td:first-child{min-width:200px}

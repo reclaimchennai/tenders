@@ -274,12 +274,37 @@ def fetch_and_store_detail(conn, client: HttpClient, cfg, tender_id: str, url: s
     _apply_documents(conn, tender_id, parsed["documents"])
     conn.commit()
 
+    # The full corrigendum history, which the detail page itself does not
+    # list. Its links are session-bound, so they are followed now, on this
+    # client, and at most daily while the tender's dates can still move.
+    n_corr = None
+    try:
+        from .corrigenda import due as corr_due, ensure as corr_ensure
+        from .corrigenda import fetch_and_store as corr_fetch, history_links
+        if history_links(html):
+            corr_ensure(conn)
+            closing = conn.execute("SELECT closing_date FROM tenders WHERE tender_id=?",
+                                   (tender_id,)).fetchone()
+            if corr_due(conn, tender_id, closing[0] if closing else None):
+                def _keep(h, kind):
+                    ts = now_iso().replace(":", "").replace("-", "")
+                    d = cfg.html_dir / tender_id
+                    d.mkdir(parents=True, exist_ok=True)
+                    with gzip.open(d / f"{ts}.corrigenda-{kind}.html.gz", "wt", encoding="utf-8") as f:
+                        f.write(h)
+                n_corr = corr_fetch(conn, client, tender_id, html, now=now_iso(), archive=_keep)
+                conn.commit()
+    except Exception as exc:  # noqa: BLE001 - never fail a detail capture over its history
+        log.warning("corrigendum history for %s failed: %s", tender_id, exc)
+        conn.rollback()
+
     n_live = sum(1 for d in parsed["documents"] if d.get("download_url"))
     result = {
         "tender_id": tender_id,
         "ok": True,
         "documents": len(parsed["documents"]),
         "live_documents": n_live,
+        "corrigenda": n_corr,
     }
 
     if download and n_live:

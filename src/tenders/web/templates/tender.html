@@ -298,8 +298,9 @@
   {# A corrigendum is the portal announcing that a live tender changed — a moved
      deadline, a re-issued BOQ — which is exactly the kind of mid-flight edit
      worth being able to see at a glance. #}
-  {% if corrigenda %}
-  <h2>Amendments <span class="count">{{ corrigenda|length }} corrigend{{ 'um' if corrigenda|length == 1 else 'a' }} issued by the department</span></h2>
+  {% if corrigenda or corr_history %}
+  {% set n_corr = corr_history.entries|length if corr_history else corrigenda|length %}
+  <h2>Amendments <span class="count">{{ n_corr }} corrigend{{ 'um' if n_corr == 1 else 'a' }} issued by the department</span></h2>
   <ol class="corrig">
     {% for c in corrigenda %}
     {# A link only when the document it amends was actually identified. The
@@ -315,6 +316,34 @@
     </li>
     {% endfor %}
   </ol>
+  {# The full history, from the portal's "Published Corrigendum Details".
+     The list above is what the detail page shows: at most the latest
+     corrigendum of each type. #}
+  {% if corr_history %}
+  {% if corrigenda %}<p class="corrig-note">The portal's tender page lists only the cards above. Its full
+    history, below, has every corrigendum, oldest first.</p>{% endif %}
+  <p class="corrig-sum">The portal's full corrigendum history records
+    <b>{{ corr_history.entries|length }}</b> corrigend{{ 'um' if corr_history.entries|length == 1 else 'a' }}{% if corr_history.moves %};
+    <b>{{ corr_history.moves }}</b>
+    of them moved the bid deadline{% if corr_history.days is not none %},
+    from <b>{{ corr_history.original_end }}</b> to <b>{{ corr_history.latest_end.strftime('%d-%b-%Y %I:%M %p') }}</b>
+    ({{ corr_history.days }} days later){% endif %}{% endif %}.</p>
+  <div class="table-scroll">
+  <table class="corrig-hist">
+    <thead><tr><th>Title</th><th>Published</th><th>Bid deadline set</th><th>Opening set</th><th>Document <span class="th-sub">(KB)</span></th></tr></thead>
+    <tbody>
+    {% for c in corr_history.entries %}
+      <tr>
+        <td>{{ c.title or '' }}{% if c.description and c.description != c.title %}<div class="th-sub">{{ c.description }}</div>{% endif %}</td>
+        <td>{{ c.published_raw or '' }}</td>
+        <td>{% if c.end_moved %}<b>{{ c.end }}</b>{% else %}{{ c.end or '' }}{% endif %}</td>
+        <td>{{ c.open or '' }}</td>
+        <td>{{ c.document or '' }}{% if c.doc_size_kb %} <span class="th-sub">({{ c.doc_size_kb }})</span>{% endif %}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
   {% endif %}
 
   <h2>Documents</h2>

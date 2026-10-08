@@ -440,6 +440,61 @@ _RESWEEP_SQL = f"""
 """
 
 
+# A tender whose bids were opened after we last read its summary. The summary
+# fills in at opening (bids, ranks, the committee), so this is the read that
+# matters most, and the never-probed queue alone could not reach it: a tender
+# probed once was never probed again by the always-running service, which did
+# not use the resweep. On 2026-10-08 7,792 tenders opened in the previous 60
+# days had no read since opening, among them 2026_MTC_668581_1, probed on
+# 21 September before thirteen deadline extensions moved its opening to
+# 7 October. Times are IST on the portal and UTC here, hence the offsets.
+_OPENED_SQL = """
+    SELECT tender_id, sp_token FROM tenders INDEXED BY idx_tenders_stage_inflight
+    WHERE sp_token IS NOT NULL AND awarded_at IS NULL AND cancelled_at IS NULL
+      AND opening_date IS NOT NULL
+      AND datetime(opening_date) < datetime('now', '+5 hours', '+30 minutes')
+      AND stage_probed_at IS NOT NULL
+      AND datetime(stage_probed_at) < datetime(opening_date, '-5 hours', '-30 minutes')
+    ORDER BY opening_date DESC
+    LIMIT ?
+"""
+
+# Both queries name their index (db.py): without statistics the planner picks
+# idx_tenders_awarded and then visits half a million table rows at random.
+
+# Still being evaluated: evaluation and award move fastest in the weeks after
+# opening, so those are re-read every few days; older ones fall back to
+# RESTALE_DAYS.
+RECENT_OPENING_DAYS = 90
+RECENT_RESTALE_DAYS = 3
+_INFLIGHT_SQL = f"""
+    SELECT tender_id, sp_token FROM tenders INDEXED BY idx_tenders_stage_inflight
+    WHERE sp_token IS NOT NULL AND awarded_at IS NULL AND cancelled_at IS NULL
+      AND stage_probed_at IS NOT NULL AND opening_date IS NOT NULL
+      AND datetime(opening_date) < datetime('now', '+5 hours', '+30 minutes')
+      AND (
+        (opening_date >= date('now', '-{RECENT_OPENING_DAYS} days')
+         AND datetime(stage_probed_at) < datetime('now', '-{RECENT_RESTALE_DAYS} days'))
+        OR datetime(stage_probed_at) < datetime('now', '-{RESTALE_DAYS} days'))
+    ORDER BY opening_date DESC
+    LIMIT ?
+"""
+
+
+def stage_queue(conn, limit: int) -> list[tuple[str, str]]:
+    """What the sweep reads next, most informative first: tenders opened since
+    their last read, then never-read ones, then in-flight re-reads."""
+    out, seen = [], set()
+    for sql in (_OPENED_SQL, _QUEUE_SQL, _INFLIGHT_SQL):
+        if len(out) >= limit:
+            break
+        for r in conn.execute(sql, (limit - len(out),)).fetchall():
+            if r["tender_id"] not in seen:
+                seen.add(r["tender_id"])
+                out.append((r["tender_id"], r["sp_token"]))
+    return out
+
+
 def _download_stage_documents(conn, cfg, client, tender_id: str,
                               summary: dict, progress) -> int:
     """Capture the papers the summary links to, in the caller's session.
@@ -891,9 +946,11 @@ def run_stage_sweep_parallel(db_path=None, *, limit: int = 5000, workers: int = 
 
     reader = open_writer(db_path)
     try:
-        rows = reader.execute(_RESWEEP_SQL if resweep else _QUEUE_SQL,
-                              (limit,)).fetchall()
-        todo = [(r["tender_id"], r["sp_token"]) for r in rows]
+        if resweep:
+            rows = reader.execute(_RESWEEP_SQL, (limit,)).fetchall()
+            todo = [(r["tender_id"], r["sp_token"]) for r in rows]
+        else:
+            todo = stage_queue(reader, limit)
     finally:
         reader.close()
     if not todo:

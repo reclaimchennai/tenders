@@ -142,6 +142,34 @@ def extraction_backlog(db_path) -> int:
         conn.close()
 
 
+# The count above takes ~90 s once its pages are out of memory (a random read
+# of every captured document's text row), and the stage sweep asked it after
+# every tender: on 2026-10-08 the guard, not the sweep, held the disk at 99%.
+# A reading stays good for as long as the fastest producer could not have used
+# up the headroom it showed: at 40 documents a second, 58 against a ceiling of
+# 50,000 is good for the full ten minutes, and near the ceiling every call
+# measures again.
+_PRODUCER_DOCS_PER_S = 40
+_BACKLOG_MAX_AGE_S = 600
+_backlog_seen: dict = {}
+
+
+def _backlog_cached(db_path, max_backlog: int) -> int:
+    import time
+    key = str(db_path)
+    hit = _backlog_seen.get(key)
+    now = time.monotonic()
+    if hit:
+        value, at = hit
+        allowed = min(_BACKLOG_MAX_AGE_S,
+                      max(0, max_backlog - value) / _PRODUCER_DOCS_PER_S)
+        if now - at < allowed:
+            return value
+    value = extraction_backlog(db_path)
+    _backlog_seen[key] = (value, now)
+    return value
+
+
 def extraction_keeping_up(db_path, *, max_backlog: int = MAX_EXTRACTION_BACKLOG,
                           progress=None) -> bool:
     """False when there is more unextracted work than the archive should add to.
@@ -152,7 +180,7 @@ def extraction_keeping_up(db_path, *, max_backlog: int = MAX_EXTRACTION_BACKLOG,
     it, or they would stall behind a queue they are not filling.
     """
     _p = progress or (lambda m: log.info("%s", m))
-    backlog = extraction_backlog(db_path)
+    backlog = _backlog_cached(db_path, max_backlog)
     if backlog <= max_backlog:
         return True
     _p(f"  extraction backlog is {backlog:,} (ceiling {max_backlog:,});"

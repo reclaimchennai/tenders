@@ -853,6 +853,18 @@ def init_db(db_path: Path, *, backup: bool = True) -> None:
             -- never-scheduled tender (the overwhelming majority) has NULL here.
             CREATE INDEX IF NOT EXISTS idx_tenders_next_capture
                 ON tenders(next_capture_at) WHERE next_capture_at IS NOT NULL;
+            -- The stage sweep's queues (stage_summary.stage_queue). Without
+            -- these each chunk scanned and sorted the whole tenders table;
+            -- once the pages fell out of memory one pick took over an hour and
+            -- 133 GB of reads, and held the disk at 98% (2026-10-08). Both
+            -- are covering, so a pick reads the index and nothing else.
+            CREATE INDEX IF NOT EXISTS idx_tenders_stage_unprobed
+                ON tenders(closing_date, awarded_at, tender_id, sp_token)
+                WHERE stage_probed_at IS NULL AND sp_token IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS idx_tenders_stage_inflight
+                ON tenders(opening_date, stage_probed_at, tender_id, sp_token)
+                WHERE sp_token IS NOT NULL AND awarded_at IS NULL
+                  AND cancelled_at IS NULL AND stage_probed_at IS NOT NULL;
         """)
         conn.executescript(_SEARCH_INDEXES)
         conn.commit()
