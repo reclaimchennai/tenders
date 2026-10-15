@@ -16,7 +16,7 @@ from .config import load_config
 from .db import connect, init_db
 from .doc_lifecycle import note_link_appeared, note_missing, record_event
 from .http_client import HttpClient
-from .parse_detail import FIELD_MAP, cancellation, parse_detail
+from .parse_detail import FIELD_MAP, cancellation, cancellation_revoked, parse_detail
 from .redflags import check_and_flag, check_limited_and_flag
 from .util import now_iso, parse_date, parse_money
 
@@ -81,14 +81,20 @@ def _apply_fields(conn, tender_id: str, parsed: dict, html_path: str) -> None:
 
     sets = ", ".join(f"{k} = :{k}" for k in cols if k != "tender_id")
     # A cancellation corrigendum is the only cancellation signal an ordinary
-    # detail page carries. It is recorded sticky (COALESCE, never cleared): the
-    # portal can and does drop corrigendum rows, and an archive that quietly
-    # un-cancels a tender because a table changed is worse than useless.
+    # detail page carries. It is recorded sticky (COALESCE): the portal can and
+    # does drop corrigendum rows, and an archive that quietly un-cancels a
+    # tender because a table changed is worse than useless. Only a published
+    # revocation clears it.
     cancel = cancellation(corrigenda)
     cols["cancelled_at"] = now_iso() if cancel else None
     cols["cancellation_note"] = (cancel or {}).get("title") if cancel else None
-    sets += (", cancelled_at = COALESCE(cancelled_at, :cancelled_at)"
-             ", cancellation_note = COALESCE(cancellation_note, :cancellation_note)")
+    if cancellation_revoked(corrigenda):
+        # The one thing that clears it: the portal's own revocation notice,
+        # not a row going missing.
+        sets += ", cancelled_at = NULL, cancellation_note = NULL"
+    else:
+        sets += (", cancelled_at = COALESCE(cancelled_at, :cancelled_at)"
+                 ", cancellation_note = COALESCE(cancellation_note, :cancellation_note)")
 
     # Ensure the row exists (it normally does from discovery/CSV).
     conn.execute(

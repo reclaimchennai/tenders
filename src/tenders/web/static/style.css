@@ -1924,3 +1924,5 @@ table.corrig-hist td.num{font-variant-numeric:tabular-nums;color:var(--muted)}
 table.corrig-hist{min-width:760px}
 table.corrig-hist td:nth-child(2),table.corrig-hist td:nth-child(3),table.corrig-hist td:nth-child(4){white-space:nowrap}
 table.corrig-hist td:first-child{min-width:200px}
+.reopen-list{margin:6px 0 0;padding-left:18px}
+.reopen-list li{margin:3px 0}

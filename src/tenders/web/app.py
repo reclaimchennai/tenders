@@ -514,6 +514,29 @@ def _corr_history(conn, tender_id: str) -> dict | None:
     for r in entries:
         r["end"], r["open"] = r["dates"].get(END), r["dates"].get(OPEN)
         r["end_moved"] = END in r["changes"]
+
+    # What happened after a deadline had passed, in the order the portal
+    # published it. Closed tenders do get reopened: 2026_MTC_671364_1 closed on
+    # 13 Oct, was cancelled on 14 Oct, the cancellation was revoked on 15 Oct
+    # and the deadline moved to 3 Nov the same day.
+    events = []
+    end = when(first["dates"].get(END)) if first else None
+    for r in entries:
+        pub = when(r["published_raw"])
+        kind = str(r["kind"]).lower()
+        if "revoc" in kind:
+            events.append({"what": "revoked", "at": r["published_raw"], "c": r})
+        elif "cancel" in kind:
+            events.append({"what": "cancelled", "at": r["published_raw"], "c": r})
+        new_end = when(r["dates"].get(END))
+        if new_end:
+            if pub and end and pub > end and new_end > pub:
+                events.append({"what": "reopened", "at": r["published_raw"], "c": r,
+                               "closed": end.strftime("%d-%b-%Y %I:%M %p"),
+                               "until": r["dates"].get(END)})
+            end = new_end
+    out["events"] = events
+    out["reopened"] = any(e["what"] == "reopened" for e in events)
     return out
 
 

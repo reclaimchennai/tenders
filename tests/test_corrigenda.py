@@ -60,3 +60,28 @@ def test_history_links_are_found_and_made_absolute():
             'href="/nicgep/app?component=%24DirectLink_10&amp;page=FrontEndTenderDetails&amp;sp=X">')
     assert history_links(html) == [
         "https://tntenders.gov.in/nicgep/app?component=%24DirectLink_10&page=FrontEndTenderDetails&sp=X"]
+
+
+def test_cancellation_pages_are_read_by_header_not_position():
+    """Cancellation and revocation pages add a "Corrigendum Reason" column;
+    read by position, the reason landed in the published date."""
+    recs = parse_history((FIX / "corrigendum_history_revocation.html").read_text())
+    assert len(recs) == 1
+    r = recs[0]
+    assert r["title"] == "Revocation Corrigendum"
+    assert r["reason"] == "Due to admistrative reasons/issues"
+    assert r["published_raw"] == "15-Oct-2026 10:35 AM"
+    assert r["document"] == "Letter.pdf" and r["doc_size_kb"] == 154.73
+
+
+def test_a_revocation_is_not_a_cancellation():
+    from tenders.parse_detail import cancellation, cancellation_revoked
+    cancel = {"title": "Cancellation of Tender", "type": "Cancellation of Tender"}
+    revoke = {"title": "Revocation Corrigendum", "type": "Admin Cancel Revocation Corrigendum"}
+    date = {"title": "Date Extension_1", "type": "Date"}
+    assert cancellation([cancel, date]) == cancel
+    assert not cancellation_revoked([cancel, date])
+    # The portal's own order for 2026_MTC_671364_1: revocation listed first.
+    assert cancellation([revoke, cancel, date]) is None
+    assert cancellation_revoked([revoke, cancel, date])
+    assert cancellation([revoke]) is None

@@ -21,6 +21,20 @@
      no way to stamp both on the same tender. Cancellation wins, matching
      dashboard.tender_state's precedence and award_panel's own refusal to build
      a panel for a cancelled tender. #}
+  {# Reopened after closing, or a cancellation revoked: computed from the
+     portal's full corrigendum history, in publication order. #}
+  {% if corr_history and corr_history.events and (corr_history.reopened or corr_history.events|selectattr('what','equalto','revoked')|list) %}
+  <aside class="notice warn reopen" role="note">
+    <b>{% if corr_history.reopened %}Reopened after its deadline had passed.{% else %}Cancellation revoked.{% endif %}</b>
+    <ul class="reopen-list">
+    {% for e in corr_history.events %}
+      <li>{% if e.what == 'reopened' %}Bids closed {{ e.closed }}; on {{ e.at }} the department moved the deadline to <b>{{ e.until }}</b>{% if e.c.description %} (“{{ e.c.description }}”){% endif %}.
+      {% elif e.what == 'cancelled' %}Cancelled on {{ e.at }}{% if e.c.description %} (“{{ e.c.description }}”{% if e.c.reason %}; {{ e.c.reason }}{% endif %}){% endif %}.
+      {% else %}Cancellation revoked on {{ e.at }}{% if e.c.description %} (“{{ e.c.description }}”){% endif %}.{% endif %}</li>
+    {% endfor %}
+    </ul>
+  </aside>
+  {% endif %}
   {% if t.cancelled_at %}
   <aside class="seal" role="note">
     <p class="seal-stamp">{{ icon('cross') }} CANCELLED</p>
@@ -334,7 +348,7 @@
     <tbody>
     {% for c in corr_history.entries %}
       <tr>
-        <td>{{ c.title or '' }}{% if c.description and c.description != c.title %}<div class="th-sub">{{ c.description }}</div>{% endif %}</td>
+        <td>{{ c.title or '' }}{% if c.description and c.description != c.title %}<div class="th-sub">{{ c.description }}</div>{% endif %}{% if c.reason %}<div class="th-sub">Reason: {{ c.reason }}</div>{% endif %}</td>
         <td>{{ c.published_raw or '' }}</td>
         <td>{% if c.end_moved %}<b>{{ c.end }}</b>{% else %}{{ c.end or '' }}{% endif %}</td>
         <td>{{ c.open or '' }}</td>

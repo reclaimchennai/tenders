@@ -280,11 +280,21 @@ def record_row(conn, row: dict) -> tuple[str, dict]:
          "next_cap": next_cap, "ts": ts},
     )
     stored = conn.execute(
-        "SELECT published_date, closing_date, status, last_updated_at, detail_url"
+        "SELECT published_date, closing_date, status, last_updated_at, detail_url,"
+        " json_extract(raw_json, '$.\"Bid Submission End Date\"') AS page_close_raw"
         " FROM tenders WHERE tender_id = ?", (row["tender_id"],)).fetchone()
     check_and_flag(conn, row["tender_id"], stored["published_date"],
                    stored["closing_date"])
-    return outcome, dict(stored)
+    out = dict(stored)
+    # The listing's deadline against the one on the last tender page we read.
+    # They part when a corrigendum moves the deadline, including when a closed
+    # or cancelled tender is reopened (2026_MTC_671364_1: closed 13 Oct,
+    # cancelled, revoked, reopened to 3 Nov). It stays true until the page is
+    # re-read, so a re-read that fails or is capped is retried next sweep.
+    page_close = parse_date(out.pop("page_close_raw"))
+    out["page_stale"] = bool(close and page_close and close != page_close
+                             and out.get("status") == "detailed")
+    return outcome, out
 
 
 def _is_urgent(stored: dict, opts: dict) -> float | None:
@@ -431,6 +441,58 @@ def _capture_urgent(conn, client: HttpClient, cfg, urgent: list, opts: dict,
     return {"captured": captured, "docs_captured": docs}
 
 
+def stale_pages(conn, *, days: int = 60, limit: int = 0) -> list[tuple[str, str]]:
+    """Tenders whose stored deadline no longer matches the tender page we hold.
+
+    Whatever moved the deadline (the corrigendum listing, the active listing,
+    a reopening after closure), the page on our site still shows the old one
+    until it is re-read. Bounded to tenders closing within ``days`` of today
+    or later, the only ones whose dates can still move; this reads the
+    closing-date index, not the whole table.
+    """
+    rows = conn.execute(
+        "SELECT tender_id, detail_url, closing_date,"
+        " json_extract(raw_json, '$.\"Bid Submission End Date\"')"
+        " FROM tenders WHERE closing_date >= date('now', ?)"
+        " AND status = 'detailed' AND detail_url IS NOT NULL"
+        # A page that still disagrees right after a re-read is a standing
+        # mismatch, not news; without this floor it would be re-read on every
+        # sweep and spend the budget.
+        " AND (last_updated_at IS NULL OR last_updated_at < datetime('now', '-12 hours'))",
+        (f"-{days} days",)).fetchall()
+    out = []
+    for tid, url, closing, page_raw in rows:
+        page = parse_date(page_raw) if page_raw else None
+        if page and closing and page != closing:
+            out.append((closing, tid, url))
+    # Soonest deadline first: those are the pages most likely to mislead today.
+    out.sort()
+    out = [(tid, url) for _, tid, url in out]
+    return out[:limit] if limit else out
+
+
+def refresh_stale_pages(conn, client: HttpClient, cfg, *, limit: int = 0,
+                        progress=None) -> dict:
+    """Re-read the tender pages stale_pages() names. Bounded by that list."""
+    from .pipeline import fetch_and_store_detail
+    _p = progress or (lambda m: log.info(m))
+    todo = stale_pages(conn, limit=limit)
+    done = failed = 0
+    for tid, url in todo:
+        try:
+            res = fetch_and_store_detail(conn, client, cfg, tid, url, download=True)
+            done += 1 if res.get("ok") else 0
+        except RequestCapExceeded:
+            _p("  stale pages: request cap hit")
+            break
+        except Exception as exc:  # noqa: BLE001 - one tender never stops the pass
+            failed += 1
+            log.warning("stale page refresh failed for %s: %s", tid, exc)
+    if todo:
+        _p(f"  stale pages: {len(todo)} queued, {done} re-read, {failed} failed")
+    return {"queued": len(todo), "refreshed": done, "failed": failed}
+
+
 def poll_corrigendums(conn, client: HttpClient, cfg, *, max_pages: int | None = None,
                       capture: bool = True, progress=None) -> dict:
     """Sweep "Latest Active Corrigendums" and refresh the tenders it names.
@@ -442,8 +504,9 @@ def poll_corrigendums(conn, client: HttpClient, cfg, *, max_pages: int | None = 
     not the corrigendum's, so a fresh amendment to an older tender appears deep
     in the list and page 1 says nothing about it. The whole list is small
     (a few hundred rows) and changes slowly, so the sweep is full but
-    infrequent, and the work it triggers is a detail re-fetch only for tenders
-    we have no corrigendum on record for.
+    infrequent, and the work it triggers is a detail re-fetch for tenders we
+    have no corrigendum on record for, and for any whose listed deadline no
+    longer matches the tender page we hold (an extension, or a reopening).
     """
     _p = progress or (lambda m: log.info(m))
     opts = settings(cfg)
@@ -480,9 +543,13 @@ def poll_corrigendums(conn, client: HttpClient, cfg, *, max_pages: int | None = 
                 (row["tender_id"],)).fetchone()
             undetailed = stored.get("status") != "detailed"
             age = _hours_between(stored.get("last_updated_at"), now_iso())
-            if undetailed or ((not known or not known["corrigendum_count"])
-                              and (age is None or age >= 24)):
-                stale.append((0 if undetailed else 1, row["tender_id"], stored))
+            if undetailed or stored.get("page_stale") or (
+                    (not known or not known["corrigendum_count"])
+                    and (age is None or age >= 24)):
+                # A moved deadline goes with the never-detailed: the page we
+                # hold is now wrong about when the tender closes.
+                prio = 0 if undetailed or stored.get("page_stale") else 1
+                stale.append((prio, row["tender_id"], stored))
         conn.commit()
         if max_pages and pages >= max_pages:
             break
@@ -513,6 +580,17 @@ def poll_corrigendums(conn, client: HttpClient, cfg, *, max_pages: int | None = 
                 continue
             summary["refreshed"] += 1 if res.get("ok") else 0
             summary["docs_captured"] += (res.get("downloaded") or {}).get("captured", 0)
+    if capture:
+        # Then any other page whose deadline has moved since we read it,
+        # however the move was learned. Same per-sweep budget.
+        limit = int(opts["corrigendum_max_captures"])
+        left = max(0, limit - summary["refreshed"]) if limit else 0
+        if left or not limit:
+            try:
+                summary["stale_pages"] = refresh_stale_pages(
+                    conn, client, cfg, limit=left, progress=_p)
+            except RequestCapExceeded:
+                pass
     summary["requests"] = client.request_count - start_requests
     _p(f"  corrigendums: {rows_seen} rows / {pages} pages, {new_total} new tenders, "
        f"{summary['refreshed']} refreshed")

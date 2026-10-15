@@ -33,10 +33,11 @@ log = logging.getLogger("corrigenda")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tender_corrigenda (
     tender_id   TEXT NOT NULL,
-    kind        INTEGER NOT NULL,   -- which history link (one per corrigendum type)
+    kind        NOT NULL,           -- the corrigendum type whose history page this came from
     num         INTEGER NOT NULL,   -- the portal's "Corrigendum:N"; 0 = before any
     title       TEXT,
     description TEXT,
+    reason      TEXT,
     published_raw TEXT,
     published_at  TEXT,
     document    TEXT,
@@ -125,21 +126,35 @@ def parse_history(html: str) -> list[dict]:
             if nxt:
                 rec["dates"].update(_dates(nxt))
         out.append(rec)
-    # Document-type corrigenda (technical bid addenda, replies to queries)
-    # come as one table of rows instead of one block each, and set no dates.
+    # Document-type corrigenda (technical bid addenda, replies to queries,
+    # cancellations, revocations) come as one table of rows instead of one
+    # block each, and set no dates. Columns are read by their headers: the
+    # cancellation and revocation pages add a "Corrigendum Reason" column.
     doc_table = soup.find("table", id="corrDoctable")
     if doc_table:
+        cols = None
         for tr in doc_table.find_all("tr"):
             tds = tr.find_all("td")
-            if len(tds) < 6 or not _text(tds[0]).isdigit():
+            cells = [_text(td) for td in tds]
+            if cols is None:
+                if any(c.startswith("Corrigendum Title") for c in cells):
+                    cols = {c.split("(")[0].strip().lower(): i for i, c in enumerate(cells)}
                 continue
+            if not cells or not cells[0].isdigit():
+                continue
+
+            def cell(name, cells=cells):
+                i = next((i for k, i in cols.items() if k.startswith(name)), None)
+                return (cells[i] or None) if i is not None and i < len(cells) else None
             try:
-                size = float(_text(tds[5]))
+                size = float(cell("doc size") or "")
             except ValueError:
                 size = None
-            out.append({"num": int(_text(tds[0])), "title": _text(tds[1]) or None,
-                        "description": _text(tds[2]) or None, "published_raw": _text(tds[3]) or None,
-                        "document": _text(tds[4]) or None, "doc_size_kb": size, "dates": {}})
+            out.append({"num": int(cells[0]), "title": cell("corrigendum title"),
+                        "description": cell("corrigendum description"),
+                        "reason": cell("corrigendum reason"),
+                        "published_raw": cell("published date"),
+                        "document": cell("document name"), "doc_size_kb": size, "dates": {}})
     return out
 
 
@@ -148,13 +163,15 @@ def store(conn, tender_id: str, kind: int, records: list[dict], *, now: str) -> 
     for r in records:
         conn.execute(
             "INSERT INTO tender_corrigenda (tender_id, kind, num, title, description,"
-            " published_raw, published_at, document, doc_size_kb, dates_json, seen_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?)"
+            " reason, published_raw, published_at, document, doc_size_kb, dates_json, seen_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
             " ON CONFLICT (tender_id, kind, num) DO UPDATE SET title=excluded.title,"
-            " description=excluded.description, published_raw=excluded.published_raw,"
+            " description=excluded.description, reason=excluded.reason,"
+            " published_raw=excluded.published_raw,"
             " published_at=excluded.published_at, document=excluded.document,"
             " doc_size_kb=excluded.doc_size_kb, dates_json=excluded.dates_json",
-            (tender_id, kind, r["num"], r["title"], r["description"], r["published_raw"],
+            (tender_id, kind, r["num"], r["title"], r["description"], r.get("reason"),
+             r["published_raw"],
              _iso(r["published_raw"]), r["document"], r["doc_size_kb"],
              json.dumps(r["dates"]), now))
         n += 1
@@ -163,6 +180,9 @@ def store(conn, tender_id: str, kind: int, records: list[dict], *, now: str) -> 
 
 def ensure(conn) -> None:
     conn.executescript(SCHEMA)
+    have = {r[1] for r in conn.execute("PRAGMA table_info(tender_corrigenda)")}
+    if "reason" not in have:
+        conn.execute("ALTER TABLE tender_corrigenda ADD COLUMN reason TEXT")
 
 
 # Re-read a live tender's history at most this often: one extra request per
@@ -191,7 +211,19 @@ def fetch_and_store(conn, client, tender_id: str, detail_html: str, *, now: str,
     they hold. Returns the number of corrigendum records stored."""
     ensure(conn)
     total = 0
-    for kind, url in enumerate(history_links(detail_html)):
+    links = history_links(detail_html)
+    # Each View link sits on a row of the detail page's corrigendum list, in
+    # the same order, so the row's type names the page. Position does not:
+    # 2026_MTC_671364_1's date history moved from first link to third when a
+    # cancellation and its revocation were listed above it.
+    from .parse_detail import parse_detail
+    types = [c.get("type") for c in parse_detail(detail_html).get("corrigenda") or []]
+    kinds = types if len(types) == len(links) and all(types) else list(range(len(links)))
+    if kinds is types:
+        # Rows stored under positional kinds before this are superseded.
+        conn.execute("DELETE FROM tender_corrigenda WHERE tender_id=? AND typeof(kind)='integer'",
+                     (tender_id,))
+    for kind, url in zip(kinds, links):
         try:
             r = client.get(url)
         except Exception as exc:  # noqa: BLE001 - a missing history never fails a detail fetch
@@ -200,7 +232,7 @@ def fetch_and_store(conn, client, tender_id: str, detail_html: str, *, now: str,
         if r.status_code != 200 or "Published Corrigendum Details" not in r.text:
             continue
         if archive:
-            archive(r.text, kind)
+            archive(r.text, links.index(url))
         total += store(conn, tender_id, kind, parse_history(r.text), now=now)
     conn.execute("INSERT INTO tender_corrigenda_fetch VALUES (?,?,?) ON CONFLICT (tender_id)"
                  " DO UPDATE SET fetched_at=excluded.fetched_at, count=excluded.count",
@@ -216,6 +248,15 @@ def history(conn, tender_id: str) -> list[dict]:
             (tender_id,)).fetchall()
     except Exception:  # noqa: BLE001 - table not created yet
         return []
+    # The same corrigendum can sit under two kinds (positional rows from
+    # before kinds were named); it is one corrigendum.
+    seen, uniq = set(), []
+    for r in rows:
+        key = (r["num"], r["title"], r["published_raw"], r["document"])
+        if key not in seen:
+            seen.add(key)
+            uniq.append(r)
+    rows = uniq
     out, prev_by_kind = [], {}
     for r in rows:
         d = dict(r)

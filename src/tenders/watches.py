@@ -425,6 +425,10 @@ def detect_changes(conn, alert: dict, *, now: datetime | None = None,
 
     if detailed_before and state.get("cancelled_at") and not alert.get("base_cancelled_at"):
         events.append("Cancelled by the department")
+    # Cleared only by the portal's own revocation notice (pipeline.py), so
+    # this is a statement about the portal, not about a row going missing.
+    if alert.get("base_cancelled_at") and not state.get("cancelled_at"):
+        events.append("Cancellation revoked; the tender is live again")
 
     # No detailed_before guard here, and deliberately so: awards never come from
     # the detail page (it is silent about who won), so "had we read the detail
@@ -454,7 +458,13 @@ def detect_changes(conn, alert: dict, *, now: datetime | None = None,
     base_close = alert.get("base_closing_date")
     if base_close and state.get("closing_date") and state["closing_date"] != base_close:
         moved = "extended" if state["closing_date"] > base_close else "brought forward"
-        events.append(f"Closing date {moved}")
+        # Closed tenders do get reopened (2026_MTC_671364_1: closed 13 Oct,
+        # cancelled, revoked, reopened to 3 Nov). now and deadlines are IST.
+        at = now.replace(tzinfo=None).isoformat()
+        if moved == "extended" and base_close < at < state["closing_date"]:
+            events.append("Reopened after its deadline had passed; bids are open again")
+        else:
+            events.append(f"Closing date {moved}")
 
     republished = conn.execute(
         "SELECT count(*) FROM document_events WHERE tender_id=? AND event='version_captured'"

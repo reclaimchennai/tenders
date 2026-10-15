@@ -163,10 +163,32 @@ def cancellation(corrigenda: list[dict]) -> dict | None:
     or withdrawal are not evidence — an archive that flags a tender cancelled on
     a typo in someone's corrigendum title is worse than one that misses it.
     """
+    cancels, revokes = _cancel_split(corrigenda)
+    # A cancellation can be revoked: the portal types that notice "Admin
+    # Cancel Revocation Corrigendum", and 2026_MTC_671364_1 was cancelled,
+    # revoked and given a new deadline within days. The type list is not
+    # reliably in date order, so the count decides: cancelled only while
+    # cancellations outnumber revocations. (Matching "cancel" alone once read
+    # the revocation itself as a cancellation.)
+    return cancels[0] if len(cancels) > len(revokes) else None
+
+
+def _cancel_split(corrigenda: list[dict]) -> tuple[list[dict], list[dict]]:
+    cancels, revokes = [], []
     for c in corrigenda:
-        if "cancel" in (c.get("type") or "").lower():
-            return c
-    return None
+        t = (c.get("type") or "").lower()
+        if "revoc" in t:
+            revokes.append(c)
+        elif "cancel" in t:
+            cancels.append(c)
+    return cancels, revokes
+
+
+def cancellation_revoked(corrigenda: list[dict]) -> bool:
+    """True when the portal has published a revocation for every cancellation:
+    the explicit evidence that a tender recorded as cancelled is live again."""
+    cancels, revokes = _cancel_split(corrigenda)
+    return bool(revokes) and len(revokes) >= len(cancels)
 
 
 def _parse_doc_table(table, section: str, base_url: str) -> list[dict]:
