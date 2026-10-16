@@ -258,6 +258,12 @@ def _any_of(column: str, values: list[str]) -> str:
 # about most. Shifting "now" into IST is the same correction dashboard.py makes
 # in Python.
 _IST_NOW = "datetime('now','+5 hours','+30 minutes')"
+# The same instant in the stored format. Every closing_date and published_date
+# is written as YYYY-MM-DDTHH:MM:SS (util.parse_date; all 736,303 checked on
+# 2026-10-16), so comparing the column itself orders exactly as datetime()
+# does, and unlike datetime(column) it can use the date indexes: "live" went
+# from a 1.1 s walk of every unawarded tender, twice per page, to a range seek.
+_IST_NOW_STORED = "strftime('%Y-%m-%dT%H:%M:%S','now','+5 hours','+30 minutes')"
 
 # These MUST mirror dashboard.tender_state's precedence, because that function
 # paints the pill on the very card this filter selects. If they drift, the
@@ -269,22 +275,27 @@ _IST_NOW = "datetime('now','+5 hours','+30 minutes')"
 #   awarded outranks every date-derived state — the award is a signed document,
 #   the dates are only a schedule.
 _NOT_SETTLED = "t.cancelled_at IS NULL AND t.awarded_at IS NULL"
+# For the date-bounded states. Without table statistics the planner takes
+# "awarded_at IS NULL" (half a million rows) over the closing-date range
+# (5,385 live tenders): 1.5 s against 0.01 s. The `+` keeps those two columns
+# out of index selection; they are still checked on every row.
+_NOT_SETTLED_ROWWISE = "+t.cancelled_at IS NULL AND +t.awarded_at IS NULL"
 STATUS_FILTERS: dict[str, str] = {
     "cancelled": "t.cancelled_at IS NOT NULL",
     "awarded": "t.cancelled_at IS NULL AND t.awarded_at IS NOT NULL",
     # "Live" here means live to a bidder: open now and accepting bids. It
     # deliberately covers tender_state's "Closing today" too, which is a
     # sub-case of live wearing an amber pill, not a separate state.
-    "live": (f"{_NOT_SETTLED} AND t.closing_date IS NOT NULL"
-             f" AND datetime(t.closing_date) > {_IST_NOW}"
+    "live": (f"{_NOT_SETTLED_ROWWISE} AND t.closing_date IS NOT NULL"
+             f" AND t.closing_date > {_IST_NOW_STORED}"
              f" AND (t.published_date IS NULL"
-             f"      OR datetime(t.published_date) <= {_IST_NOW})"),
-    "upcoming": (f"{_NOT_SETTLED} AND t.closing_date IS NOT NULL"
-                 f" AND datetime(t.closing_date) > {_IST_NOW}"
+             f"      OR t.published_date <= {_IST_NOW_STORED})"),
+    "upcoming": (f"{_NOT_SETTLED_ROWWISE} AND t.closing_date IS NOT NULL"
+                 f" AND t.closing_date > {_IST_NOW_STORED}"
                  f" AND t.published_date IS NOT NULL"
-                 f" AND datetime(t.published_date) > {_IST_NOW}"),
+                 f" AND t.published_date > {_IST_NOW_STORED}"),
     "closed": (f"{_NOT_SETTLED} AND t.closing_date IS NOT NULL"
-               f" AND datetime(t.closing_date) <= {_IST_NOW}"),
+               f" AND t.closing_date <= {_IST_NOW_STORED}"),
     # Not a defect in the archive: the portal's status lists publish no dates at
     # all, and tens of thousands of recovered tenders legitimately have none.
     "undated": f"{_NOT_SETTLED} AND t.closing_date IS NULL",
@@ -312,6 +323,20 @@ SORTS: dict[str, str] = {
     "name_desc": "t.title IS NULL, t.title COLLATE NOCASE DESC, t.tender_id DESC",
 }
 DEFAULT_SORT = "closing_desc"
+# Orders with an index of their own (db.py), used when a filter is broad.
+_ORDER_INDEX = {
+    SORTS["closing_desc"]: "idx_tenders_closing_order",
+    SORTS["published_desc"]: "idx_tenders_published_order",
+}
+
+
+def _broad_filter_rows(conn) -> int:
+    """1% of the archive, at least 5,000: past this, walking the ordering
+    index finds 25 matches sooner than sorting every match."""
+    from .cache import cached
+    n = cached(("tender_rows",), 3600.0,
+               lambda: conn.execute("SELECT max(rowid) FROM tenders").fetchone()[0] or 0)
+    return max(5000, n // 100)
 
 
 def _no_index(expr: str) -> str:
@@ -430,7 +455,12 @@ def search_tenders_advanced(conn, match: str | None,
     if date_to:
         where.append("substr(t.published_date, 1, 10) <= ?")
         params.append(date_to)
-    for column, wanted in (("t.tender_category", category),
+    # Category has three values and its smallest (Services) is 27,673
+    # tenders, so its index is never the best way in: alone, the filter is
+    # broad and the ordering index serves it; with "live" or an organisation,
+    # theirs is narrower. The `+` keeps it from winning by default (live +
+    # Works sorted 604,907 rows, 3.7 s).
+    for column, wanted in (("+t.tender_category", category),
                            ("t.tender_type", tender_type),
                            ("t.product_category", product_category)):
         values = _many(wanted)
@@ -509,15 +539,18 @@ def search_tenders_advanced(conn, match: str | None,
     # they get it even where relevance would otherwise win. The `+` trick still
     # applies whenever anything is filtered, for the same reason.
     explicit = sort if sort in SORTS else None
+    order_expr = None
     if explicit:
-        expr = SORTS[explicit]
-        order = "ORDER BY " + (_no_index(expr) if where else expr)
+        order_expr = SORTS[explicit]
+        order = "ORDER BY " + (_no_index(order_expr) if where else order_expr)
     elif match and sort != "closing_desc":
         order = "ORDER BY rank"
     elif where:
-        order = "ORDER BY " + _no_index(SORTS[DEFAULT_SORT])
+        order_expr = SORTS[DEFAULT_SORT]
+        order = "ORDER BY " + _no_index(order_expr)
     else:
-        order = "ORDER BY " + SORTS[DEFAULT_SORT]
+        order_expr = SORTS[DEFAULT_SORT]
+        order = "ORDER BY " + order_expr
 
     # A bare keyword search — no other filter — is the common case, and it is the
     # one FTS5 can rank and paginate entirely by itself. See _TENDER_HITS: doing
@@ -544,6 +577,20 @@ def search_tenders_advanced(conn, match: str | None,
     total = conn.execute(
         f"SELECT count(*) FROM tenders t {joins} WHERE {clause}", params
     ).fetchone()[0]
+    # The `+` above is right for a narrow filter and wrong for a broad one:
+    # sorting the filtered set costs what the filter kept, and "Works" keeps
+    # 604,900 of 736,303 tenders (1.6 s a page, measured 2026-10-16). With the
+    # count in hand the choice is cheap: a filter keeping at least 1% of the
+    # archive lets the ordering index find a page in a short walk, so it uses
+    # it. Same rows, same order; only the plan changes.
+    from_t = "tenders t"
+    if where and order_expr and not match and total >= _broad_filter_rows(conn):
+        order = "ORDER BY " + order_expr
+        # Left to itself the planner still takes the filter's index and sorts
+        # every match; for the two orders that have an index, name it.
+        idx = _ORDER_INDEX.get(order_expr)
+        if idx and not joins:
+            from_t = f"tenders AS t INDEXED BY {idx}"
     rows = conn.execute(
         f"""
         SELECT t.tender_id, t.title, t.short_name, t.organisation_chain, t.location,
@@ -551,7 +598,7 @@ def search_tenders_advanced(conn, match: str | None,
                t.status, t.source, t.cancelled_at, t.awarded_at,
                t.awarded_to, t.award_value_num, t.work_description,
                t.product_category, t.tender_category, {select_snip}
-        FROM tenders t {joins}
+        FROM {from_t} {joins}
         WHERE {clause}
         {order}
         LIMIT ? OFFSET ?

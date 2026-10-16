@@ -52,6 +52,7 @@ from .dashboard import (
     tender_state,
 )
 from .cache import DASHBOARD_TTL, OPTIONS_TTL, STATS_TTL, cached
+from .cache import persist as _cache_persist
 from .dates import closing_line, critical_dates, fmt_date, fmt_datetime, relative_close
 from .docview import INLINE_MEDIA, build_preview, preview_kind
 from .sharecard import is_fresh, og_meta, og_path, og_token, render_og
@@ -173,6 +174,8 @@ templates.env.globals["push_enabled"] = _push_identity is not None
 # own reader — see ThreadLocalReader for what sharing one costs in correctness.
 _reader = ThreadLocalReader(cfg.db_path)
 PAGE_SIZE = int(cfg.web["page_size"])
+# The slow whole-corpus values survive a restart (cache.persist explains).
+_cache_persist(cfg.db_path.parent / "web_cache", "stats", "options")
 
 
 def _stats() -> dict:
@@ -307,6 +310,21 @@ def _options() -> dict:
     return cached("options", OPTIONS_TTL, build)
 
 
+@app.on_event("startup")
+def _warm_slow_caches() -> None:
+    """Fill the search page's slow values off the request path as the server
+    starts, so the first visitor after a restart is not the one who waits."""
+    import threading
+
+    def warm():
+        for f in (_options, _stats):
+            try:
+                f()
+            except Exception:  # noqa: BLE001 - warming is best effort
+                log.warning("cache warm-up failed for %s", f.__name__, exc_info=True)
+    threading.Thread(target=warm, name="cache-warm", daemon=True).start()
+
+
 @app.get("/browse", response_class=HTMLResponse)
 def browse(request: Request, q: str = "", scope: str = "all",
            org: list[str] = Query(default=[]),
@@ -372,17 +390,21 @@ def browse(request: Request, q: str = "", scope: str = "all",
             request, "_tender_cards.html", {"tenders": tenders})
 
     pag_t = _pagination(total_t, page, PAGE_SIZE)
-    docs = None
-    pag_d = None
-    if scope in ("all", "docs") and match:
-        docs, total_d = search_documents(conn, match, PAGE_SIZE, offset,
-                                         parse_terms(q))
-        pag_d = _pagination(total_d, page, PAGE_SIZE)
     # doseq: the list-valued filters expand to repeated params, which is what
     # every link on the page (pager, infinite scroll, share) has to round-trip.
     qs = urlencode([("q", q), ("scope", scope), *filt.items(),
                     *[("criteria", c) for c in criteria],
                     *([("sort", sort)] if sort else [])], doseq=True)
+    docs = None
+    pag_d = None
+    docs_src = None
+    if scope == "docs" and match:
+        docs, total_d = search_documents(conn, match, PAGE_SIZE, offset,
+                                         parse_terms(q))
+        pag_d = _pagination(total_d, page, PAGE_SIZE)
+    elif scope == "all" and match:
+        # Fetched after the page: see _doc_results.html.
+        docs_src = f"/browse/docs?{qs}&page={page}"
     ctx = {"q": q, "scope": scope, "match": match,
            "criteria_defs": CRITERIA, "criteria": set(criteria),
            "advanced_open": advanced_open,
@@ -390,6 +412,7 @@ def browse(request: Request, q: str = "", scope: str = "all",
            # steal focus back to the question.
            "searched": bool(q or advanced_open),
            "tenders": tenders, "docs": docs, "pag_t": pag_t, "pag_d": pag_d,
+           "docs_src": docs_src,
            "qs": qs, "page_size": PAGE_SIZE, "total_t": total_t,
            # The effective sort, so the button can name the order on screen
            # rather than showing a default the results are not actually in.
@@ -400,6 +423,22 @@ def browse(request: Request, q: str = "", scope: str = "all",
     ctx.update(_options())
     ctx.update(filt)
     return templates.TemplateResponse(request, "browse.html", ctx)
+
+
+@app.get("/browse/docs", response_class=HTMLResponse)
+def browse_docs(request: Request, q: str = "", page: int = Query(1, ge=1)):
+    """The "Inside documents" section of a keyword search, on its own."""
+    match = None if identifier_filter(q) else build_match(q)
+    params = [(k, v) for k, v in request.query_params.multi_items() if k != "page"]
+    qs = urlencode([(k, v) for k, v in params if k != "scope"] + [("scope", "all")])
+    docs, pag_d = [], None
+    if match:
+        docs, total_d = search_documents(_reader(), match, PAGE_SIZE,
+                                         (page - 1) * PAGE_SIZE, parse_terms(q))
+        pag_d = _pagination(total_d, page, PAGE_SIZE)
+    return templates.TemplateResponse(
+        request, "_doc_results.html",
+        {"docs": docs, "pag_d": pag_d, "qs": qs, "scope": "all"})
 
 
 @app.get("/search")
@@ -846,7 +885,9 @@ def service_worker():
     """Serve the service worker from root so its scope covers the whole site."""
     sw = (HERE / "static" / "sw.js").read_text()
     return PlainTextResponse(sw, media_type="application/javascript",
-                             headers={"Service-Worker-Allowed": "/"})
+                             headers={"Service-Worker-Allowed": "/",
+                                      # Every visit checks for a new worker.
+                                      "Cache-Control": "no-cache"})
 
 
 @app.get("/credits", response_class=HTMLResponse)

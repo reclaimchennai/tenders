@@ -474,7 +474,14 @@ def detect_changes(conn, alert: dict, *, now: datetime | None = None,
         noun = "document" if republished == 1 else "documents"
         events.append(f"{republished} {noun} re-published with different content")
 
-    return events, _baseline_from(state)
+    baseline = _baseline_from(state)
+    # Stages only accumulate. A summary that reads empty once (the portal
+    # failing, or a sweep that has not reached it) must not erase what the
+    # baseline knew, or the stage is announced again when the page recovers.
+    known = {x for x in (alert.get("base_stages") or "").split(",") if x}
+    baseline["base_stages"] = ",".join(sorted(
+        known | {x for x in (baseline.get("base_stages") or "").split(",") if x}))
+    return events, baseline
 
 
 # Only the two that mean a decision has been taken. "Bid opening" and
@@ -799,13 +806,18 @@ def run_watches(db_path: Path | None = None, *, cfg=None, dry_run: bool = False,
                     conn.execute(
                         "UPDATE tender_alerts SET baseline_at=?, base_status=?,"
                         " base_corrigendum_count=?, base_cancelled_at=?, base_awarded_at=?,"
-                        " base_award_value=?, base_closing_date=?, base_doc_versions=?"
+                        " base_award_value=?, base_closing_date=?, base_doc_versions=?,"
+                        " base_stages=?"
                         " WHERE id=?",
                         (now_utc.isoformat(), baseline["base_status"],
                          baseline["base_corrigendum_count"], baseline["base_cancelled_at"],
                          baseline["base_awarded_at"], baseline["base_award_value"],
                          baseline["base_closing_date"], baseline["base_doc_versions"],
-                         alert["id"]))
+                         baseline["base_stages"], alert["id"]))
+                    # Never the same update twice, whatever a baseline bug
+                    # does: base_stages was left out of the UPDATE above, and
+                    # one award was pushed every five minutes until noticed.
+                    events, alert["_sent_keys"] = _unsent(conn, alert["id"], events, baseline)
                     if events:
                         alert["_state"] = _snapshot(conn, alert["tender_id"]) or alert
                         changed.append((alert, events))
@@ -898,6 +910,46 @@ def _commit_sent(conn, info: dict, now_utc: datetime) -> None:
         conn.execute(
             "UPDATE tender_alerts SET last_notified_at=?,"
             " notified_count=notified_count+1 WHERE id=?", (stamp, alert["id"]))
+        conn.executemany(
+            "INSERT OR IGNORE INTO tender_alert_sent (alert_id, event_key, sent_at)"
+            " VALUES (?,?,?)", [(alert["id"], k, stamp) for k in alert.get("_sent_keys", ())])
+
+
+# Every bookmark update ever delivered, by what it said and the state it was
+# about. Created here rather than in db.SCHEMA: a table there triggers a
+# pre-migration snapshot of the whole 20 GB database.
+_SENT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS tender_alert_sent (
+    alert_id  INTEGER NOT NULL,
+    event_key TEXT NOT NULL,
+    sent_at   TEXT NOT NULL,
+    PRIMARY KEY (alert_id, event_key)
+) WITHOUT ROWID
+"""
+
+
+def _event_key(event: str, baseline: dict) -> str:
+    """One update: its words plus the tender state it describes. A second,
+    genuine extension or corrigendum moves that state and gets a new key; a
+    stuck baseline reproduces the same key and is dropped."""
+    import hashlib
+    state = json.dumps(baseline, sort_keys=True, default=str)
+    return hashlib.sha1(f"{event}\x00{state}".encode()).hexdigest()
+
+
+def _unsent(conn, alert_id: int, events: list[str], baseline: dict
+            ) -> tuple[list[str], list[str]]:
+    if not events:
+        return events, []
+    conn.execute(_SENT_SCHEMA)
+    keep, keys = [], []
+    for e in events:
+        k = _event_key(e, baseline)
+        if conn.execute("SELECT 1 FROM tender_alert_sent WHERE alert_id=? AND event_key=?",
+                        (alert_id, k)).fetchone() is None:
+            keep.append(e)
+            keys.append(k)
+    return keep, keys
 
 
 def _apply_result(conn, sub: dict, result, now_utc: datetime, stats: dict) -> None:

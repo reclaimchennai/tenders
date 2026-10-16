@@ -1,0 +1,33 @@
+{# The "Inside documents" section. Rendered in the page when the search is
+   documents-only, and fetched after the page (/browse/docs) when it sits under
+   the tender results: ranking 1.88 million documents was most of a keyword
+   search's time, and the reader should not wait on it to see tenders. #}
+{% from "_pagination.html" import pager %}
+{% from "_macros.html" import org_chips %}
+<section {% if scope == 'docs' %}id="results"{% endif %}>
+  <div class="sechead"><h2>Inside documents</h2>
+    {% if pag_d %}<span class="count">{{ "{:,}".format(pag_d.total) }} found</span>{% endif %}</div>
+  {% if docs %}
+    <ul class="results">
+    {% for d in docs %}
+      <li class="card">
+        <a class="card-title" href="/tender/{{ d.tender_id }}">{{ d.filename }}</a>
+        {% if d.status == 'captured' %}<a class="dl" href="/doc/{{ d.document_id }}" style="margin-left:10px">download</a>{% endif %}
+        <div class="card-meta"><span>{{ d.title }}</span></div>
+        {{ org_chips(d.organisation_chain) }}
+        {# snip_kind says what the excerpt is. Only 'text' is the passage that
+           matched; the other two are labelled so a reader is never shown the
+           opening of a document as if it were the hit. #}
+        {% if d.snip_kind == 'filename' %}
+          <div class="snip"><span class="snip-why">matched in the filename</span></div>
+        {% elif d.snip %}
+          <div class="snip">
+            {% if d.snip_kind == 'opening' %}<span class="snip-why">opening of document</span>{% endif %}
+            {{ d.snip|safe }}</div>
+        {% endif %}
+      </li>
+    {% endfor %}
+    </ul>
+    {{ pager(pag_d, "/browse?" ~ qs) }}
+  {% else %}<p class="empty">No matches inside documents (only captured documents are full-text searchable).</p>{% endif %}
+</section>

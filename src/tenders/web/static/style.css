@@ -1926,3 +1926,19 @@ table.corrig-hist td:nth-child(2),table.corrig-hist td:nth-child(3),table.corrig
 table.corrig-hist td:first-child{min-width:200px}
 .reopen-list{margin:6px 0 0;padding-left:18px}
 .reopen-list li{margin:3px 0}
+/* Amendments, folded to the latest: the Advanced-search disclosure. */
+.corrig-fold{margin:10px 0 4px}
+.corrig-fold>summary{list-style:none;cursor:pointer;display:flex;align-items:center;
+  justify-content:space-between;gap:10px;padding:12px 15px;border:1px solid var(--line);
+  border-radius:var(--radius-sm);background:var(--panel);transition:border-color .15s,background .15s}
+.corrig-fold>summary:hover{border-color:var(--accent);background:var(--accent-soft)}
+.corrig-fold>summary::-webkit-details-marker{display:none}
+.corrig-fold>summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.corrig-fold[open] .adv-caret{transform:rotate(180deg)}
+.corrig-latest{display:flex;flex-wrap:wrap;align-items:center;gap:6px 9px;min-width:0}
+.corrig-latest-k{font-size:11px;font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:var(--faint)}
+.corrig-latest-t{font-size:14px;color:var(--text);min-width:0;word-break:break-word}
+.corrig-latest-m{font-size:13px;color:var(--muted)}
+.corrig-latest-m b{color:var(--text)}
+.corrig-all{padding:4px 2px 0}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;clip:rect(0 0 0 0);white-space:nowrap;border:0}

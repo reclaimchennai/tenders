@@ -858,6 +858,14 @@ def init_db(db_path: Path, *, backup: bool = True) -> None:
             -- once the pages fell out of memory one pick took over an hour and
             -- 133 GB of reads, and held the disk at 98% (2026-10-08). Both
             -- are covering, so a pick reads the index and nothing else.
+            -- /browse's default orders (web/search.py SORTS), which push
+            -- undated rows last with "x IS NULL". That expression kept the
+            -- plain date indexes out of the ORDER BY, so the bare search page
+            -- sorted all ~736,000 tenders to show 25 (1.7 s, 2026-10-16).
+            CREATE INDEX IF NOT EXISTS idx_tenders_closing_order
+                ON tenders(closing_date IS NULL, closing_date DESC, tender_id DESC);
+            CREATE INDEX IF NOT EXISTS idx_tenders_published_order
+                ON tenders(published_date IS NULL, published_date DESC, tender_id DESC);
             CREATE INDEX IF NOT EXISTS idx_tenders_stage_unprobed
                 ON tenders(closing_date, awarded_at, tender_id, sp_token)
                 WHERE stage_probed_at IS NULL AND sp_token IS NOT NULL;

@@ -2,7 +2,10 @@
 // Network pass-through: caches nothing, so deploys go live immediately.
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
-self.addEventListener('fetch', () => { /* pass through to network */ });
+/* No fetch handler, on purpose. An empty one still makes the browser start
+   this worker before every page load and every request, a cold start in front
+   of the page when a phone wakes from a notification. Installability no longer
+   needs one, and this worker caches nothing anyway. */
 
 /* A push whose payload cannot be read still has to raise a notification.
    Every browser that implements Web Push enforces "userVisibleOnly": a push
@@ -55,23 +58,33 @@ self.addEventListener('push', function (event) {
 });
 
 self.addEventListener('notificationclick', function (event) {
-  var url = (event.notification.data && event.notification.data.url) || '/bookmarks';
+  var path = (event.notification.data && event.notification.data.url) || '/bookmarks';
+  var target = new URL(path, self.location.origin).href;
   event.notification.close();
-  /* Focus an existing tab on the same origin and steer it, rather than opening
-     a duplicate. On Android the app is usually already running behind the
-     notification shade, and openWindow there would leave two copies of the PWA. */
+  /* Reuse a window of this site if there is one, rather than opening a second
+     copy of the app, but never at the cost of not arriving. The old version
+     called navigate() on whatever window it found; on a window this worker
+     does not control that rejects, nothing else happened, and the reader was
+     left on the page the app last showed, usually the home page. Now: focus
+     first (while the tap still counts as a user action), then navigate, and
+     if anything fails or the window cannot be steered, open the page fresh. */
+  function open() { return self.clients.openWindow(target); }
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true })
       .then(function (list) {
-        for (var i = 0; i < list.length; i++) {
-          var client = list[i];
-          if (new URL(client.url).origin === self.location.origin && 'focus' in client) {
-            if ('navigate' in client) { return client.navigate(url).then(function (c) { return c.focus(); }); }
-            return client.focus();
-          }
-        }
-        return self.clients.openWindow(url);
+        var mine = list.filter(function (c) {
+          return new URL(c.url).origin === self.location.origin;
+        });
+        var exact = mine.find(function (c) { return c.url === target; });
+        if (exact && 'focus' in exact) return exact.focus();
+        var c = mine.find(function (c) { return 'navigate' in c && 'focus' in c; });
+        if (!c) return open();
+        return c.focus()
+          .then(function (f) { return (f || c).navigate(target); })
+          .then(function (n) { return n || open(); })
+          .catch(open);
       })
+      .catch(open)
   );
 });
 

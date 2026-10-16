@@ -1,3 +1,20 @@
+/* "Inside documents" arrives after the tender results (see
+   _doc_results.html): fetch it and put it in place. On failure the section
+   says so and offers the documents-only search, rather than spinning. */
+(function () {
+  var box = document.querySelector('[data-docs-src]');
+  if (!box) return;
+  fetch(box.getAttribute('data-docs-src'), { headers: { 'Accept': 'text/html' } })
+    .then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); })
+    .then(function (html) { box.outerHTML = html; })
+    .catch(function () {
+      var p = box.querySelector('.empty');
+      var href = '/browse?' + box.getAttribute('data-docs-src').split('?')[1].replace(/(^|&)scope=all/, '$1scope=docs');
+      if (p) p.innerHTML = 'Could not load document matches. <a href="' + href + '">Search inside documents only</a>.';
+      box.removeAttribute('aria-busy');
+    });
+})();
+
 /* Infinite scroll + scroll/state persistence for the search results.
    - Loads more tender cards as the sentinel nears the viewport.
    - Caches the loaded HTML + scroll position in sessionStorage keyed by the

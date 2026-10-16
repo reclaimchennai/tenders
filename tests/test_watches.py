@@ -666,3 +666,36 @@ def test_a_stage_never_un_happens(tmp_path):
     events, _ = detect_changes(c, alert)
     assert events == [], events
     c.close()
+
+
+def test_a_published_award_is_pushed_once_not_every_pass(conn, cfg):
+    """The bug a user saw: base_stages was computed but never saved, so one
+    award on a bookmarked tender was pushed every five minutes."""
+    sub = subscribe(conn)
+    add_tender(conn, "AWD", published=(NOW - timedelta(days=20)).isoformat())
+    W.add_alert(conn, sub, "AWD")
+    conn.execute("UPDATE tenders SET stage_summary_json=? WHERE tender_id='AWD'",
+                 (_stages_json("technical_evaluation", "financial_evaluation", "aoc"),))
+    conn.commit()
+    assert run(cfg)["pushes"] == 1
+    assert run(cfg)["pushes"] == 0
+    assert run(cfg)["pushes"] == 0
+    row = conn.execute("SELECT base_stages FROM tender_alerts WHERE tender_id='AWD'").fetchone()
+    assert "aoc" in row["base_stages"]
+
+
+def test_the_same_update_is_never_delivered_twice(conn, cfg):
+    """Belt and braces: even if a baseline stops moving, the ledger of sent
+    updates drops a repeat; a genuinely different update still goes out."""
+    sub = subscribe(conn)
+    add_tender(conn, "LED", published=(NOW - timedelta(days=5)).isoformat())
+    alert = W.add_alert(conn, sub, "LED")
+    aid = alert["id"] if isinstance(alert, dict) else alert
+    base = {"base_status": "detailed", "base_closing_date": "2026-11-03T17:00:00"}
+    events, keys = W._unsent(conn, aid, ["Closing date extended"], base)
+    assert events == ["Closing date extended"]
+    W._commit_sent(conn, {"alerts": [{"id": aid, "_sent_keys": keys}]},
+                   datetime(2026, 10, 16))
+    assert W._unsent(conn, aid, ["Closing date extended"], base)[0] == []
+    later = dict(base, base_closing_date="2026-11-20T17:00:00")
+    assert W._unsent(conn, aid, ["Closing date extended"], later)[0] == ["Closing date extended"]

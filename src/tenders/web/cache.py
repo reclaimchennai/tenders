@@ -32,8 +32,10 @@ publishing one.
 from __future__ import annotations
 
 import logging
+import pickle
 import threading
 import time
+from pathlib import Path
 from typing import Any, Callable
 
 log = logging.getLogger("web.cache")
@@ -42,6 +44,51 @@ _registry_lock = threading.Lock()
 _locks: dict[Any, threading.Lock] = {}
 _store: dict[Any, tuple[float, Any]] = {}
 _refreshing: set[Any] = set()
+
+# Keys whose last value is kept on disk, so a restarted web process serves it
+# at once and refreshes in the background instead of making its first visitor
+# wait. Measured 2026-10-16: the first /browse after a restart took 59 s,
+# options 35 s and stats 31 s cold. The web service restarts on every deploy,
+# watchdog intervention and OOM kill, so "first visitor" is not rare.
+_persist_dir: Path | None = None
+_persist_keys: set[Any] = set()
+
+
+def persist(directory: Path, *keys: Any) -> None:
+    """Keep ``keys`` across restarts in ``directory``."""
+    global _persist_dir
+    _persist_dir = Path(directory)
+    _persist_keys.update(keys)
+
+
+def _disk_path(key: Any) -> Path | None:
+    if _persist_dir is None or key not in _persist_keys:
+        return None
+    return _persist_dir / f"{key}.pickle"
+
+
+def _save(key: Any, value: Any) -> None:
+    path = _disk_path(key)
+    if path is None:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_bytes(pickle.dumps(value))
+        tmp.replace(path)
+    except Exception:  # noqa: BLE001 - a cache file is never worth a failed request
+        log.warning("could not save cache key %r", key, exc_info=True)
+
+
+def _load(key: Any):
+    path = _disk_path(key)
+    if path is None or not path.exists():
+        return None
+    try:
+        return pickle.loads(path.read_bytes())
+    except Exception:  # noqa: BLE001
+        log.warning("could not read cache key %r", key, exc_info=True)
+        return None
 
 
 def _lock_for(key: Any) -> threading.Lock:
@@ -70,6 +117,7 @@ def _refresh_in_background(key: Any, ttl: float, compute: Callable[[], Any]) -> 
             value = compute()
             with _lock_for(key):
                 _store[key] = (time.monotonic() + ttl, value)
+            _save(key, value)
         except Exception:  # noqa: BLE001 - must not crash a daemon thread
             log.warning("background cache refresh failed for %r", key, exc_info=True)
         finally:
@@ -104,8 +152,16 @@ def cached(key: Any, ttl: float, compute: Callable[[], Any]) -> Any:
                 return hit[1]
             _refresh_in_background(key, ttl, compute)
             return hit[1]
+        saved = _load(key)
+        if saved is not None:
+            # Served as already expired: the value is from before the restart,
+            # so it is refreshed straight away, off the request path.
+            _store[key] = (now, saved)
+            _refresh_in_background(key, ttl, compute)
+            return saved
         value = compute()
         _store[key] = (now + ttl, value)
+        _save(key, value)
         return value
 
 
@@ -119,6 +175,9 @@ def clear() -> None:
 # Option lists and corpus-wide counts move only when the scraper commits a batch,
 # and a stale dropdown entry costs nothing; a stale *search result* would, which
 # is why nothing on that path is memoised.
-OPTIONS_TTL = 300.0
-STATS_TTL = 60.0
+# Each refresh is a full recount: ~31 s for the stats and ~35 s for the
+# options once their pages are out of memory, so a 60 s TTL kept a thread
+# recounting the archive about half of every minute.
+OPTIONS_TTL = 3600.0
+STATS_TTL = 600.0
 DASHBOARD_TTL = 30.0

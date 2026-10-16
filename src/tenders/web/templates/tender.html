@@ -314,50 +314,75 @@
      worth being able to see at a glance. #}
   {% if corrigenda or corr_history %}
   {% set n_corr = corr_history.entries|length if corr_history else corrigenda|length %}
+  {% set latest = corr_history.entries[-1] if corr_history and corr_history.entries else none %}
   <h2>Amendments <span class="count">{{ n_corr }} corrigend{{ 'um' if n_corr == 1 else 'a' }} issued by the department</span></h2>
-  <ol class="corrig">
-    {% for c in corrigenda %}
-    {# A link only when the document it amends was actually identified. The
-       portal does not record which document a corrigendum produced, so most
-       amendments have nothing to point at and stay plain cards — sending a
-       reader to the wrong document is worse than not moving at all. #}
-    <li{{ ' class=corrig-linked'|safe if c.doc_id }}>
-      {% if c.doc_id %}<a class="corrig-jump" href="#doc-{{ c.doc_id }}">{% endif %}
-      <span class="corrig-n">{{ loop.index }}</span>
-      {% if c.type %}<span class="corrig-type{{ ' corrig-cancel' if c.type == 'Cancellation of Tender' }}">{{ c.type }}</span>{% endif %}
-      {% if c.title and c.title != c.type %}<span class="corrig-title">{{ c.title }}</span>{% endif %}
-      {% if c.doc_id %}<span class="corrig-go" aria-hidden="true">{{ icon('arrow') }}</span></a>{% endif %}
-    </li>
-    {% endfor %}
-  </ol>
-  {# The full history, from the portal's "Published Corrigendum Details".
-     The list above is what the detail page shows: at most the latest
-     corrigendum of each type. #}
-  {% if corr_history %}
-  {% if corrigenda %}<p class="corrig-note">The portal's tender page lists only the cards above. Its full
-    history, below, has every corrigendum, oldest first.</p>{% endif %}
-  <p class="corrig-sum">The portal's full corrigendum history records
-    <b>{{ corr_history.entries|length }}</b> corrigend{{ 'um' if corr_history.entries|length == 1 else 'a' }}{% if corr_history.moves %};
-    <b>{{ corr_history.moves }}</b>
-    of them moved the bid deadline{% if corr_history.days is not none %},
-    from <b>{{ corr_history.original_end }}</b> to <b>{{ corr_history.latest_end.strftime('%d-%b-%Y %I:%M %p') }}</b>
-    ({{ corr_history.days }} days later){% endif %}{% endif %}.</p>
-  <div class="table-scroll">
-  <table class="corrig-hist">
-    <thead><tr><th>Title</th><th>Published</th><th>Bid deadline set</th><th>Opening set</th><th>Document <span class="th-sub">(KB)</span></th></tr></thead>
-    <tbody>
-    {% for c in corr_history.entries %}
-      <tr>
-        <td>{{ c.title or '' }}{% if c.description and c.description != c.title %}<div class="th-sub">{{ c.description }}</div>{% endif %}{% if c.reason %}<div class="th-sub">Reason: {{ c.reason }}</div>{% endif %}</td>
-        <td>{{ c.published_raw or '' }}</td>
-        <td>{% if c.end_moved %}<b>{{ c.end }}</b>{% else %}{{ c.end or '' }}{% endif %}</td>
-        <td>{{ c.open or '' }}</td>
-        <td>{{ c.document or '' }}{% if c.doc_size_kb %} <span class="th-sub">({{ c.doc_size_kb }})</span>{% endif %}</td></tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  </div>
-  {% endif %}
+  {# Folded to the latest amendment, the same disclosure as Advanced search:
+     a tender with nineteen corrigenda put two screens of table between the
+     dates and the documents. The chevron opens everything; tapping again
+     folds it back. #}
+  <details class="corrig-fold">
+    <summary>
+      <span class="corrig-latest">
+        <span class="corrig-latest-k">Latest</span>
+        {% if latest %}
+          {% set ltype = latest.kind if latest.kind is string else none %}
+          {% if ltype %}<span class="corrig-type{{ ' corrig-cancel' if 'cancel' in ltype|lower and 'revoc' not in ltype|lower }}">{{ ltype }}</span>{% endif %}
+          <span class="corrig-latest-t">{{ latest.title or latest.description or 'Corrigendum' }}</span>
+          <span class="corrig-latest-m">{{ latest.published_raw or '' }}{% if latest.end_moved %} · deadline now <b>{{ latest.end }}</b>{% endif %}</span>
+        {% else %}
+          {% set c = corrigenda[0] %}
+          {% if c.type %}<span class="corrig-type{{ ' corrig-cancel' if c.type == 'Cancellation of Tender' }}">{{ c.type }}</span>{% endif %}
+          <span class="corrig-latest-t">{{ c.title or c.type }}</span>
+        {% endif %}
+      </span>
+      <span class="adv-caret" aria-hidden="true">{{ icon('chevron') }}</span>
+      <span class="sr-only">Show all amendments</span>
+    </summary>
+    <div class="corrig-all">
+    {# The full history, from the portal's "Published Corrigendum Details",
+       newest first. The detail page itself lists at most the latest of each
+       type; those cards follow, since they link to the documents. #}
+    {% if corr_history %}
+      <p class="corrig-sum">The portal's full corrigendum history records
+        <b>{{ corr_history.entries|length }}</b> corrigend{{ 'um' if corr_history.entries|length == 1 else 'a' }}{% if corr_history.moves %};
+        <b>{{ corr_history.moves }}</b>
+        of them moved the bid deadline{% if corr_history.days is not none %},
+        from <b>{{ corr_history.original_end }}</b> to <b>{{ corr_history.latest_end.strftime('%d-%b-%Y %I:%M %p') }}</b>
+        ({{ corr_history.days }} days later){% endif %}{% endif %}. Newest first.</p>
+      <div class="table-scroll">
+      <table class="corrig-hist">
+        <thead><tr><th>Title</th><th>Published</th><th>Bid deadline set</th><th>Opening set</th><th>Document <span class="th-sub">(KB)</span></th></tr></thead>
+        <tbody>
+        {% for c in corr_history.entries|reverse %}
+          <tr>
+            <td>{{ c.title or '' }}{% if c.description and c.description != c.title %}<div class="th-sub">{{ c.description }}</div>{% endif %}{% if c.reason %}<div class="th-sub">Reason: {{ c.reason }}</div>{% endif %}</td>
+            <td>{{ c.published_raw or '' }}</td>
+            <td>{% if c.end_moved %}<b>{{ c.end }}</b>{% else %}{{ c.end or '' }}{% endif %}</td>
+            <td>{{ c.open or '' }}</td>
+            <td>{{ c.document or '' }}{% if c.doc_size_kb %} <span class="th-sub">({{ c.doc_size_kb }})</span>{% endif %}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      </div>
+    {% endif %}
+    {% if corrigenda %}
+      {% if corr_history %}<p class="corrig-note">As listed on the portal's tender page:</p>{% endif %}
+      <ol class="corrig">
+        {% for c in corrigenda %}
+        {# A link only when the document it amends was actually identified.
+           Sending a reader to the wrong document is worse than not moving. #}
+        <li{{ ' class=corrig-linked'|safe if c.doc_id }}>
+          {% if c.doc_id %}<a class="corrig-jump" href="#doc-{{ c.doc_id }}">{% endif %}
+          <span class="corrig-n">{{ loop.index }}</span>
+          {% if c.type %}<span class="corrig-type{{ ' corrig-cancel' if c.type == 'Cancellation of Tender' }}">{{ c.type }}</span>{% endif %}
+          {% if c.title and c.title != c.type %}<span class="corrig-title">{{ c.title }}</span>{% endif %}
+          {% if c.doc_id %}<span class="corrig-go" aria-hidden="true">{{ icon('arrow') }}</span></a>{% endif %}
+        </li>
+        {% endfor %}
+      </ol>
+    {% endif %}
+    </div>
+  </details>
   {% endif %}
 
   <h2>Documents</h2>
