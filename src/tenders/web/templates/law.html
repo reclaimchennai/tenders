@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block title %}Tenders Act and Rules — TN Tenders Mirror{% endblock %}
+{% block description %}The Tamil Nadu Transparency in Tenders Act, 1998 and Rules, 2000, section by section, with the checks this archive runs against them.{% endblock %}
+{% block content %}
+<nav class="crumbs"><a href="/">Dashboard</a> / <span>Act and Rules</span></nav>
+
+<section class="hero">
+  <h1>Tenders Act and Rules</h1>
+  <p class="lead">The Tamil Nadu Transparency in Tenders Act, 1998, the Rules, 2000 and the
+    PPP Procurement Rules, 2012, as amended up to 9 July 2024. Every check this archive runs
+    on a tender cites a section here.</p>
+  <p class="law-src">Text read from the Finance Department's consolidated edition, the
+    <a href="{{ law.source }}" rel="noopener" target="_blank">"TN Tenders Act" PDF on tntenders.gov.in</a>,
+    by optical character recognition. Square brackets mark text inserted or substituted by
+    amendment, as in the original; the amendment notes printed under each page are kept with
+    the section. Check the PDF before relying on a word.</p>
+</section>
+
+<section>
+  <div class="sechead"><h2>Checks run on every tender</h2></div>
+  <div class="table-scroll">
+  <table class="law-checks">
+    <thead><tr><th>Provision</th><th>What the archive checks</th><th>How common it is</th></tr></thead>
+    <tbody>
+    {% for c in checks %}
+      <tr><td><a href="{{ c.href }}">{{ c.cite }}</a></td><td>{{ c.what }}</td>
+        <td>{% if c.base %}{{ "{:,}".format(c.base[0]) }} of {{ "{:,}".format(c.base[1]) }}
+          ({{ "%.0f"|format(100 * c.base[0] / c.base[1]) }}%){% else %}not yet measured{% endif %}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <p class="law-note">Counted over detailed tenders published since {{ since }}, when the
+    current Rule 20 limits took effect. A rule most tenders do not meet is a finding about
+    practice, so each tender's page states the share beside its own finding.</p>
+</section>
+
+<section>
+  <label class="law-find"><span class="sr-only">Find in the Act and Rules</span>
+    <input type="search" id="law-q" placeholder="Find a word, e.g. negotiate, earnest, fifteen days" autocomplete="off"></label>
+</section>
+
+{% for d in docs %}
+<section class="law-doc" id="{{ d.doc }}">
+  <div class="sechead"><h2>{{ d.title }}</h2><span class="count">{{ d.sections|length }} sections</span></div>
+  <details class="law-toc"><summary>Contents</summary>
+    <ol>{% for s in d.sections %}<li><a href="#{{ s.id }}">{{ s.num }}. {{ s.title }}</a></li>{% endfor %}</ol>
+  </details>
+  {% for s in d.sections %}
+  <article class="law-sec" id="{{ s.id }}">
+    <h3><a href="#{{ s.id }}">{{ 'Section' if d.doc == 'act1998' else 'Rule' }} {{ s.num }}.</a> {{ s.title }}</h3>
+    <div class="law-text">{{ s.text }}</div>
+    <p class="law-meta">Page {{ s.page }} of the PDF{% if s.footnotes %} ·
+      <details class="law-fn"><summary>Amendment notes</summary>{% for f in s.footnotes %}<p>{{ f }}</p>{% endfor %}</details>{% endif %}</p>
+  </article>
+  {% endfor %}
+</section>
+{% endfor %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+/* Find: hide sections that do not contain every word typed. */
+(function () {
+  var q = document.getElementById('law-q');
+  if (!q) return;
+  var secs = [].slice.call(document.querySelectorAll('.law-sec'));
+  q.addEventListener('input', function () {
+    var words = q.value.toLowerCase().split(/\s+/).filter(Boolean);
+    secs.forEach(function (s) {
+      var t = s.textContent.toLowerCase();
+      s.hidden = words.length > 0 && !words.every(function (w) { return t.indexOf(w) >= 0; });
+    });
+  });
+  /* Open the section a citation link points at, even when hidden by a search. */
+  if (location.hash) { var el = document.getElementById(location.hash.slice(1)); if (el) el.hidden = false; }
+})();
+</script>
+{% endblock %}

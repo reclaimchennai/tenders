@@ -520,6 +520,20 @@ _CORRIGENDUM_DOC_HINTS = {
 }
 
 
+def _statutory(conn, tender: dict, bids: list[dict], corr_history: dict | None) -> list[dict]:
+    """Findings against the Act and Rules (statutory.py), each with links to
+    the provisions on /law and how common the same finding is."""
+    from .. import law, statutory
+    out = []
+    for f in statutory.checks(tender, tender.get("raw") or {}, bids=bids,
+                              corr_history=corr_history):
+        f["links"] = [(label, law.url(doc, num)) for doc, num, label in f["cites"]]
+        f["base"] = statutory.baseline(conn, f["id"], tender.get("organisation_chain"))
+        f["org_short"] = (tender.get("organisation_chain") or "").split("||")[0]
+        out.append(f)
+    return out
+
+
 def _corr_history(conn, tender_id: str) -> dict | None:
     """The full corrigendum history (corrigenda.py), with how far each one
     moved the bid deadline. The detail page's own list shows at most the
@@ -683,6 +697,10 @@ def tender_detail(request: Request, tender_id: str):
     corrigenda = _corrigenda(tender)
     _link_corrigenda(corrigenda, docs)
     corr_history = _corr_history(conn, tender_id)
+    bids = _bids(conn, tender_id)
+    statutory_findings = _statutory(conn, tender, bids, corr_history)
+    from ..series import series_for
+    series_id = series_for(conn, tender_id)
     return templates.TemplateResponse(
         request, "tender.html",
         {"t": tender, "docs": docs, "flag_hours": flag_hours,
@@ -694,7 +712,8 @@ def tender_detail(request: Request, tender_id: str):
          "estimate_doc": _estimate_doc(tender, docs),
          "corrigenda": corrigenda, "corr_history": corr_history,
          "award": award_panel(tender, docs),
-         "bids": _bids(conn, tender_id), "stages": _stages(tender),
+         "bids": bids, "stages": _stages(tender),
+         "statutory": statutory_findings, "series_id": series_id,
          # Computed here and not in the template: it reads raw_json, which this
          # handler has already parsed, and no list page may ever import it.
          "crit_dates": critical_dates(tender),
@@ -888,6 +907,35 @@ def service_worker():
                              headers={"Service-Worker-Allowed": "/",
                                       # Every visit checks for a new worker.
                                       "Cache-Control": "no-cache"})
+
+
+@app.get("/api/series")
+def api_series():
+    """Recurring purchases for the /db selector (series.py)."""
+    from ..series import options
+    return JSONResponse(cached("series-options", 3600.0, lambda: options(_reader(), 2000)))
+
+
+@app.get("/api/series/{series_id}")
+def api_series_one(series_id: str):
+    from ..series import payload
+    d = cached(("series", series_id), 600.0, lambda: payload(_reader(), series_id))
+    if d is None:
+        raise HTTPException(404, "No such series")
+    return JSONResponse(d)
+
+
+@app.get("/law", response_class=HTMLResponse)
+def law_page(request: Request):
+    """The Act and Rules, section by section, and the checks run against them."""
+    from .. import law, statutory
+    conn = _reader()
+    checks = [dict(c, href=law.url(c["doc"], c["num"]),
+                   base=(statutory.baseline(conn, c["id"], None) or {}).get("all"))
+              for c in statutory.CATALOGUE]
+    return templates.TemplateResponse(request, "law.html", {
+        "law": law.load(), "docs": law.by_doc(), "checks": checks,
+        "since": "20 January 2023"})
 
 
 @app.get("/credits", response_class=HTMLResponse)

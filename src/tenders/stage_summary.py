@@ -728,7 +728,14 @@ def parse_comparative_chart(path) -> list[dict]:
                 sheet = ws
                 break
         if sheet is None:
-            return []
+            # The 2025 and 2026 chart formats have no summary sheet. Rank
+            # from the item-wise sheet instead: each bidder's total across
+            # items, for bidders who quoted every item. Without this a tender
+            # mid-evaluation showed its bidders with no rank or value
+            # (2026_DBCW_698548_1, three bidders "Admitted-Finance").
+            from .series import bidder_totals, parse_itemwise
+            wb.close()
+            return [r for r in bidder_totals(parse_itemwise(path)) if r.get("bid_number")]
         out: list[dict] = []
         header_seen = False
         for row in sheet.iter_rows(values_only=True):

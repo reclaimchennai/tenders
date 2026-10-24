@@ -1942,3 +1942,70 @@ table.corrig-hist td:first-child{min-width:200px}
 .corrig-latest-m b{color:var(--text)}
 .corrig-all{padding:4px 2px 0}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+/* /law */
+.law-src,.law-note{color:var(--muted);font-size:14px}
+.law-find input{width:100%;max-width:560px}
+.law-toc{margin:6px 0 14px}
+.law-toc summary{cursor:pointer;color:var(--accent);font-size:14px}
+.law-toc ol{columns:2 280px;font-size:13.5px;padding-left:20px}
+.law-sec{padding:14px 0;border-top:1px solid var(--line-soft);scroll-margin-top:80px}
+.law-sec:target{background:var(--accent-soft);border-radius:var(--radius-sm);padding:14px}
+.law-sec h3{font-size:16px;margin:0 0 8px}
+.law-sec h3 a{color:var(--accent);text-decoration:none}
+.law-text{white-space:pre-line;font-size:14.5px;line-height:1.65;max-width:72ch;overflow-wrap:anywhere}
+.law-meta{font-size:12.5px;color:var(--faint);margin:8px 0 0}
+.law-fn{display:inline}
+.law-fn summary{display:inline;cursor:pointer;color:var(--accent)}
+.law-fn p{font-size:12.5px;color:var(--muted);max-width:72ch}
+table.law-checks{width:100%;border-collapse:collapse;font-size:14px}
+table.law-checks th,table.law-checks td{text-align:left;padding:8px;border-bottom:1px solid var(--line);vertical-align:top}
+table.law-checks td:first-child{white-space:nowrap}
+/* Checks against the Act and Rules, on a tender page */
+.statute{margin:18px 0 6px}
+.statute h2{margin-bottom:8px}
+.statute-item{padding:12px 15px;margin:8px 0;border:1px solid var(--line);border-left:3px solid var(--line);
+  border-radius:var(--radius-sm);background:var(--panel)}
+.statute-flag{border-left-color:var(--lost)}
+.statute-note{border-left-color:var(--warn)}
+.statute-title{font-weight:650;margin:0 0 4px;display:flex;gap:8px;align-items:flex-start}
+.statute-flag .statute-title{color:var(--lost)}
+.statute-item p{margin:4px 0;font-size:14px;line-height:1.6;overflow-wrap:anywhere}
+.statute-meta{font-size:12.5px!important;color:var(--muted)}
+/* Recurring purchases (series.js) */
+.series-box{min-width:0}
+.series-pick{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.series-pick label{flex:1 1 260px;min-width:0}
+.series-pick input,.series-pick select{width:100%;min-width:0}
+.series-title{margin:14px 0 2px;font-size:17px}
+.series-org{margin:0;color:var(--muted);font-size:13.5px}
+.series-note{margin:6px 0;font-size:14px;color:var(--muted);max-width:80ch}
+.series-ext-toggle{display:inline-flex;gap:8px;align-items:center;font-size:13.5px;color:var(--muted);margin:4px 0 8px}
+.series-ext-toggle input{width:auto}
+.series-figure{margin:6px 0 12px;min-width:0}
+.series-chart{min-width:0;overflow-x:auto}
+.series-svg{display:block;max-width:100%;height:auto}
+.series-legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:12.5px;color:var(--muted);margin-top:6px}
+.sl-item{display:inline-flex;align-items:center;gap:6px}
+table.series-table{width:100%;min-width:760px;border-collapse:collapse;font-size:13.5px}
+table.series-table th,table.series-table td{text-align:left;padding:8px;border-bottom:1px solid var(--line);vertical-align:top}
+table.series-table-ext{min-width:520px}
+.st-year{white-space:nowrap;font-weight:650}
+.st-sub{color:var(--faint);font-size:12.5px}
+.st-item{margin-bottom:4px}
+.st-fin{font-size:12.5px;color:var(--text)}
+.st-up{color:var(--lost);white-space:nowrap}
+.st-down{color:var(--ok);white-space:nowrap}
+.st-notes ul{margin:0;padding-left:16px}
+.st-notes li{margin:2px 0;max-width:60ch}
+tr.st-this td{background:var(--accent-soft)}
+.series-ext{margin-top:12px}
+.series-ext summary{cursor:pointer;color:var(--accent);font-size:14px}
+.st-cards{display:grid;gap:10px}
+.st-card{border:1px solid var(--line);border-radius:var(--radius-sm);padding:12px;background:var(--panel);min-width:0;font-size:14px;overflow-wrap:anywhere}
+.st-card.st-this{background:var(--accent-soft);border-color:var(--accent)}
+.st-card header{margin-bottom:8px}
+.st-changes{margin:6px 0;display:flex;flex-wrap:wrap;gap:4px 12px;font-size:13px}
+.st-card .st-notes{margin-top:8px}
+.st-card .st-notes b{font-size:13px}
+.series-ext-toggle[hidden]{display:none}
+.series-box.oc-wide{grid-column:1 / -1}

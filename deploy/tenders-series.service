@@ -1,0 +1,18 @@
+[Unit]
+Description=TN Tenders mirror — recurring purchases (series, item rates) and Act/Rules baselines
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/projects/tender
+# Bounded: rebuilds the series (seconds), re-fetches at most 25 released
+# comparative charts through the stage sweep, reads item rates for series
+# members, then recounts how common each statutory finding is (~2 min).
+ExecStart=%h/projects/tender/.venv/bin/python -c "from tenders.config import setup_logging; import logging; setup_logging(logging.INFO); from tenders.series import run; run(); from tenders.config import load_config; from tenders.db import connect; from tenders.statutory import compute_baselines; from tenders.util import now_iso; c=connect(load_config().db_path); print(compute_baselines(c, now=now_iso()))"
+TimeoutStartSec=45min
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=1500M
+
+[Install]
+WantedBy=default.target

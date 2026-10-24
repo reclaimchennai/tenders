@@ -267,6 +267,12 @@
 </section>
 
 {# ---------------------------------------------------------------- #}
+{% with selector=True, series_id=None, highlight=None,
+        heading="The same purchase, year after year",
+        sub="Departments buy the same things every year. Pick one to see what each year's lowest bid was, item by item, what the department finally paid where its purchase order is on record, and what changed in the tender between years. Click a point or a tender to open it." %}
+{% include "_series_box.html" %}
+{% endwith %}
+
 <section class="db-block oc-tile oc-wide oc-news" id="in-the-news">
   <h2>In the news: "Contractor cartels pre-fix tenders in city corporation"</h2>
   <p class="oc-byline">Omjasvin M.D., <cite>The Times of India</cite>, Chennai,
@@ -323,5 +329,6 @@
 <script src="/static/vendor/mp4-muxer.js?v={{ js_v }}" defer></script>
 <script type="module" src="/static/capture.js?v={{ js_v }}"></script>
 <script src="/static/orgcharts.js?v={{ js_v }}" defer></script>
+<script src="/static/series.js?v={{ js_v }}" defer></script>
 
 {% endblock %}

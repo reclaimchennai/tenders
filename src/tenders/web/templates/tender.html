@@ -116,6 +116,30 @@
   </div>
   {% endif %}
 
+  {# Checks against the Act and Rules (statutory.py). A finding states the
+     record against the rule, names the rule's own exception, and says how
+     common the same finding is: most of these rules are not met by most
+     tenders, and a reader must see that beside the one in front of them. #}
+  {% if statutory %}
+  <section class="statute" aria-labelledby="statute-h">
+    <h2 id="statute-h">Checks against the Act and Rules</h2>
+    {% for f in statutory %}
+    <div class="statute-item statute-{{ f.kind }}">
+      <p class="statute-title">{{ icon('alert') if f.kind == 'flag' else icon('info') }} {{ f.title }}</p>
+      <p>{{ f.detail }}</p>
+      <p class="statute-meta">
+        {% for label, href in f.links %}<a href="{{ href }}">{{ label }}</a>{{ ' · ' if not loop.last }}{% endfor %}
+        {% if f.base and f.base.all and f.base.all[1] %}
+          · Same finding on {{ "%.0f"|format(100 * f.base.all[0] / f.base.all[1]) }}% of comparable tenders since January 2023
+          ({{ "{:,}".format(f.base.all[0]) }} of {{ "{:,}".format(f.base.all[1]) }}){% if f.base.org and f.base.org[1] >= 20 %};
+          {{ "%.0f"|format(100 * f.base.org[0] / f.base.org[1]) }}% of {{ f.org_short }}'s{% endif %}.
+        {% endif %}
+      </p>
+    </div>
+    {% endfor %}
+  </section>
+  {% endif %}
+
   {# A value this archive derived, shown with its working. 30% of detailed
      tenders carry no value on the portal — whole departments publish "NA" as
      policy — so a reader looking at those pages could not tell a Rs 48 lakh
@@ -385,6 +409,15 @@
   </details>
   {% endif %}
 
+  {# Bought every year: this tender's place in its series (series.py). #}
+  {% if series_id %}
+  {% with selector=False, highlight=t.tender_id,
+          heading="The same purchase, other years",
+          sub="This department puts up the same purchase every year. This tender's year is shaded. Notes say what changed in the tender from the year before, and why where a document says." %}
+  {% include "_series_box.html" %}
+  {% endwith %}
+  {% endif %}
+
   <h2>Documents</h2>
   {% if docs %}
   {# Size moved out of its own column and into the name cell, in brackets after
@@ -573,4 +606,8 @@
 {% block scripts %}
 <script src="/static/bookmarks.js?v={{ css_v }}" defer></script>
 <script src="/static/docview.js?v={{ css_v }}" defer></script>
+{% if series_id %}
+<script type="module" src="/static/capture.js?v={{ js_v }}"></script>
+<script src="/static/series.js?v={{ js_v }}" defer></script>
+{% endif %}
 {% endblock %}

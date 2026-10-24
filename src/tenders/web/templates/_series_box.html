@@ -1,0 +1,26 @@
+{# A recurring purchase: price by year, chart and table with notes (series.js).
+   selector: the /db explorer with a searchable list; otherwise one series,
+   with this tender's year marked. #}
+<section class="db-block oc-wide series-box" id="price-history"
+         data-selector="{{ '1' if selector else '0' }}"
+         {% if series_id %}data-series-id="{{ series_id }}"{% endif %}
+         {% if highlight %}data-highlight="{{ highlight }}"{% endif %}>
+  <div class="sechead"><h2>{{ heading }}</h2><span class="count series-count"></span></div>
+  <p class="db-sub">{{ sub }}</p>
+  {% if selector %}
+  <div class="series-pick">
+    <label><span class="sr-only">Find a purchase</span>
+      <input class="series-find" type="search" placeholder="Find a purchase: bicycle, bleaching powder, transformer oil…" autocomplete="off"></label>
+    <label><span class="sr-only">Recurring purchase</span><select class="series-select"></select></label>
+  </div>
+  {% endif %}
+  <h3 class="series-title"></h3>
+  <p class="series-org"></p>
+  <p class="series-note"></p>
+  <label class="series-ext-toggle" hidden><input type="checkbox" checked> Show reported figures from outside the portal</label>
+  <figure class="series-figure">
+    <div class="series-chart"><p class="empty"><span class="spinner"></span> Loading…</p></div>
+    <figcaption class="series-legend"></figcaption>
+  </figure>
+  <div class="series-table-host"></div>
+</section>

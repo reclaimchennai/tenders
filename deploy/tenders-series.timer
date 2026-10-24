@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily rebuild of recurring purchases and Act/Rules baselines
+
+[Timer]
+# Its own slot: clear of tax-ids (05:35), dbmaint (04:39) and the 4-hourly
+# value estimate (:55).
+OnCalendar=*-*-* 06:20:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

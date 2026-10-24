@@ -12,6 +12,9 @@ Writing or changing a `/db/blog/<n>` investigation, or publishing one to the
 Ghost blog: follow `docs/BLOG.md` (structure, voice, figure kinds, the fact
 rules learned on post 1, verification, Ghost).
 
+Recurring purchases (price over the years), the Tenders Act and Rules text, or
+the statutory checks on tender pages: follow `docs/RECURRING.md`.
+
 ## Hard rules
 
 **Never `overflow: hidden` on anything containing data.** It clips numbers
