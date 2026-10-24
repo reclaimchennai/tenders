@@ -29,6 +29,7 @@ import collections
 import hashlib
 import json
 import logging
+import math
 import re
 from pathlib import Path
 
@@ -99,7 +100,7 @@ def _num(v) -> float | None:
 _BID_ID_TAIL = re.compile(r"\s*\(?\s*(?:BID\s*ID\s*)?-\s*\d+\s*\)?\s*$", re.I)
 
 
-def parse_itemwise(path, amounts: dict | None = None) -> list[dict]:
+def parse_itemwise(path, amounts: dict | None = None, estimate: float | None = None) -> list[dict]:
     """Every bidder's rate for every item, from the chart's
     "ItemwiseComparativeStatement" sheet.
 
@@ -117,7 +118,7 @@ def parse_itemwise(path, amounts: dict | None = None) -> list[dict]:
         known.update(_summary_amounts(wb))
         if ws is None:
             boq = _parse_boq_sheets(wb)
-            _unit_rates(boq, known)
+            _unit_rates(boq, known, estimate)
             return boq
         header = None
         out, cur = [], None
@@ -134,6 +135,9 @@ def parse_itemwise(path, amounts: dict | None = None) -> list[dict]:
             if not bidder:
                 continue
             if get("Description of Work / Item(s)"):
+                if _TOTAL_ROW.match(get("Description of Work / Item(s)")):
+                    cur = None
+                    continue
                 cur = {"item_code": get("Item Code") or get("Sl.No"),
                        "item": get("Description of Work / Item(s)"),
                        "qty": _num(get("No.of Qty")), "unit": get("Units") or None}
@@ -147,7 +151,7 @@ def parse_itemwise(path, amounts: dict | None = None) -> list[dict]:
                             tax=_num(get("Tax/Duties (INR)")),
                             rate_with_tax=_num(get("Rate With Tax")),
                             rank=(get("Bid Rank") or None)))
-        _unit_rates(out, known)
+        _unit_rates(out, known, estimate)
         return out
     finally:
         wb.close()
@@ -188,6 +192,8 @@ def _parse_boq_sheets(wb) -> list[dict]:
             if qty is None:
                 continue   # a heading row ("1.00 BICYCLES")
             desc = r[col["Description of Work / Item(s)"]] if col["Description of Work / Item(s)"] < len(r) else ""
+            if _TOTAL_ROW.match(desc):
+                continue
             code = (r[col["Item Code"]] if "Item Code" in col and col["Item Code"] < len(r) else "") or r[0]
             quotes = []
             for i, name, bid, kind in bidders:
@@ -235,40 +241,130 @@ def _summary_amounts(wb) -> dict:
     return out
 
 
-def _unit_rates(rows: list[dict], amounts: dict) -> bool:
+# "TOTAL QUANTITY", "Grand Total": a sum row, not an item.
+_TOTAL_ROW = re.compile(r"\s*(grand\s+|sub[\s-]*)?total\b", re.I)
+
+
+def _mixed_columns(rows: list[dict]) -> None:
+    """Some charts print the rate under "Rate Without Tax" and the line amount
+    under "Rate With Tax": 2023_EB_402766_1 shows Rs 487.34 beside
+    Rs 19,49,360 for 4,000 stay sets. A with-tax figure that is the without-tax
+    one times the quantity (plus up to 35% tax) is an amount; it is divided
+    back, and the tax recomputed."""
+    for r in rows:
+        wo, w, q = r["rate_wo_tax"], r["rate_with_tax"], r["qty"] or 1
+        if wo and w and q > 1 and 0.95 <= w / (wo * q) <= 1.35:
+            r["rate_with_tax"] = round(w / q, 4)
+            r["tax"] = round(r["rate_with_tax"] - wo, 4)
+            r["from_amount"] = True
+
+
+def _unit_rates(rows: list[dict], amounts: dict, estimate: float | None = None) -> bool:
     """Some charts print the line amount (rate x quantity) under "Rate":
     2025_EB_634898_1 shows Rs 1,42,380 under "Rate Without Tax" for 900 cross
     arms, Rs 158.20 each. The column heading cannot tell, and neither can the
     sheet's "Total in Figures", which is a plain column sum in some charts
     and so matched either reading (a first version divided correct rates of
-    Rs 341 down to Rs 0.09). The bid amount can: from the chart's BOQ Summary
+    Rs 341 down to Rs 0.09).
+
+    With several items the bid amount can tell: from the chart's BOQ Summary
     or the portal's summary page. If each bidder's values sum to its bid
     amount they are amounts and are divided by quantity; if value x quantity
-    does, they are rates; otherwise nothing is changed. Returns whether it
+    does, they are rates.
+
+    With one item it cannot: the portal's "bid amount" for a one-item BOQ is
+    sometimes the line total (Rs 1,68,008 for those 900 arms) and sometimes
+    the unit rate (Rs 552.24 for 2,000 arms in 2024_EB_512986_1), so it
+    matches the value either way. The same holds for a several-item tender
+    in which each bidder quoted one item. There the tender's estimate decides
+    (its published value, or 100 x EMD; see _reading). Returns whether it
     converted."""
-    if not amounts or all((r["qty"] or 1) == 1 for r in rows):
+    _mixed_columns(rows)
+    if all((r["qty"] or 1) == 1 for r in rows):
         return False
-    plain = collections.defaultdict(float)
-    scaled = collections.defaultdict(float)
+    per_bid = collections.defaultdict(list)
+    for r in rows:
+        if r["rate_with_tax"] is not None:
+            per_bid[r.get("bid_number") or r["bidder"]].append(r)
+    # Only a bidder who quoted two or more items can tell a sum of rates
+    # from a sum of amounts; with one row the two readings coincide.
+    several = {b: rs for b, rs in per_bid.items() if len(rs) > 1 and b in (amounts or {})}
+    if several:
+        near = lambda a, b: abs(a - b) <= max(1.0, 0.002 * b)  # noqa: E731
+        plain = {b: sum(r["rate_with_tax"] for r in rs) for b, rs in several.items()}
+        scaled = {b: sum(r["rate_with_tax"] * (r["qty"] or 1) for r in rs) for b, rs in several.items()}
+        if all(near(plain[b], amounts[b]) for b in several) and not all(near(scaled[b], amounts[b]) for b in several):
+            _divide(rows)
+            return True
+        return False
+    if _reading(rows, estimate, ("printed", "amount")) is None:
+        return False
+    _divide(rows)
+    return True
+
+
+def _l1_total(rows: list[dict], reading: str) -> float:
+    """Sum over items of the lowest quote x quantity, each value read as
+    printed, as a line amount (divided by quantity), or as a value already
+    divided once too often (multiplied back)."""
+    low = {}
     for r in rows:
         v = r["rate_with_tax"]
-        if v is None or not r.get("bid_number"):
+        if not v:
             continue
-        plain[r["bid_number"]] += v
-        scaled[r["bid_number"]] += v * (r["qty"] or 1)
-    near = lambda a, b: abs(a - b) <= max(1.0, 0.002 * b)  # noqa: E731
-    seen = [b for b in plain if b in amounts]
-    if not seen:
-        return False
-    if all(near(plain[b], amounts[b]) for b in seen) and not all(near(scaled[b], amounts[b]) for b in seen):
-        for r in rows:
-            q = r["qty"] or 1
-            for k in ("rate_wo_tax", "tax", "rate_with_tax"):
-                if r[k] is not None:
-                    r[k] = round(r[k] / q, 4)
-            r["from_amount"] = True
-        return True
-    return False
+        q = r["qty"] or 1
+        unit = {"printed": v, "amount": v / q, "divided": v * q}[reading]
+        if r["item_code"] not in low or unit < low[r["item_code"]][0]:
+            low[r["item_code"]] = (unit, q)
+    return sum(u * q for u, q in low.values())
+
+
+def _reading(rows: list[dict], estimate: float | None, readings: tuple) -> str | None:
+    """Of the readings (see _l1_total), the one whose L1 total is nearest the estimate, if it
+    is not the first and lands within 4x of it while the first does not.
+    100 x EMD is a bound, not the value, and a reading far from the estimate
+    either way proves nothing. When the first is absurd (over 1,000x: Rs 23.8
+    lakh a stay set, a Rs 1,190 crore tender on a Rs 3,000 EMD), within 10x
+    will do."""
+    if not estimate or not any(r["rate_with_tax"] for r in rows):
+        return None
+    totals = {k: _l1_total(rows, k) for k in readings}
+    if min(totals.values()) <= 0:
+        return None
+    off = {k: abs(math.log(totals[k] / estimate)) for k in readings}
+    best = min(off, key=off.get)
+    first = off[readings[0]]
+    reach = math.log(10) if first > math.log(1000) else math.log(4)
+    if best == readings[0] or off[best] > reach or first <= math.log(4):
+        return None
+    return best
+
+
+def _divide(rows: list[dict]) -> None:
+    for r in rows:
+        q = r["qty"] or 1
+        for k in ("rate_wo_tax", "tax", "rate_with_tax"):
+            if r[k] is not None:
+                r[k] = round(r[k] / q, 4)
+        r["from_amount"] = True
+
+
+def _estimate(conn, tender_id: str) -> float | None:
+    """The tender's published value, or 100 x EMD (Rule 14(1)). A published
+    value under Rs 25,000 is a placeholder, not an estimate: "400" for 20
+    guide rollers quoted at Rs 360 to Rs 1,100 each (2019_TNCSF_126331_1)."""
+    from .util import parse_money
+    row = conn.execute("SELECT tender_value_num, emd_raw FROM tenders WHERE tender_id=?",
+                       (tender_id,)).fetchone()
+    if not row:
+        return None
+    if row[0] and row[0] >= 25000:
+        return row[0]
+    try:
+        emd = parse_money(str(row[1])) if row[1] else None
+    except Exception:  # noqa: BLE001
+        emd = None
+    return emd * 100 if emd and emd * 100 >= 25000 else None
 
 
 def bidder_totals(rows: list[dict]) -> list[dict]:
@@ -314,7 +410,7 @@ def read_item_rates(conn, tender_id: str, *, now: str) -> int:
         ensure(conn)
     for doc_id, path in chart_documents(conn, tender_id):
         try:
-            rows = parse_itemwise(path, _bid_amounts(conn, tender_id))
+            rows = parse_itemwise(path, _bid_amounts(conn, tender_id), _estimate(conn, tender_id))
         except Exception as exc:  # noqa: BLE001 - one bad workbook, not the run
             log.warning("item rates for %s (doc %s): %s", tender_id, doc_id, exc)
             continue
@@ -582,8 +678,13 @@ def payload(conn, series_id: str) -> dict | None:
             it["bids"].sort(key=lambda b: (b["rate_with_tax"] is None, b["rate_with_tax"] or 0))
             l1 = it["bids"][0] if it["bids"] else None
             it["l1"] = l1
-            it["tax_pct"] = (round(100 * l1["tax"] / l1["rate_wo_tax"], 1)
-                             if l1 and l1["tax"] and l1["rate_wo_tax"] else None)
+            pct = (100 * l1["tax"] / l1["rate_wo_tax"]
+                   if l1 and l1["tax"] and l1["rate_wo_tax"] else None)
+            # GST tops out at 28%. A larger "tax" means the chart's Without
+            # Tax column held something else (Rs 74.52 beside Rs 488.52 for a
+            # stay set, 2025_EB_517724_1); the with-tax bid still matches the
+            # bid amount, so it stands and the split is not stated.
+            it["tax_pct"] = round(pct, 1) if pct is not None and 0 <= pct <= 40 else None
         bidders = conn.execute(
             "SELECT bidder, status, value_num, rank FROM tender_bids WHERE tender_id=?",
             (tid,)).fetchall()
@@ -628,7 +729,11 @@ def _has(conn, table: str) -> bool:
 
 
 def _desc_key(item: str | None) -> str:
-    return re.sub(r"[^a-z0-9]", "", (item or "").lower())[:80] or "item"
+    """Letters and digits only, without a leading "Supply of": "Supply of LT
+    Single Phase Angle Cross Arm" is the same item as "LT Single Phase Angle
+    Cross Arm" the year before."""
+    text = re.sub(r"^\s*(supply|purchase|procurement)\s+(of\s+)?", "", (item or "").lower())
+    return re.sub(r"[^a-z0-9]", "", text)[:80] or "item"
 
 
 CHART_ITEMS = 4
@@ -765,7 +870,7 @@ def fetch_chart_rates(conn, cfg, client, tender_id: str, *, now: str) -> int | N
     with tempfile.NamedTemporaryFile(suffix=".xlsx") as f:
         f.write(content)
         f.flush()
-        rows = parse_itemwise(f.name, _bid_amounts(conn, tender_id))
+        rows = parse_itemwise(f.name, _bid_amounts(conn, tender_id), _estimate(conn, tender_id))
     def write():
         conn.execute("DELETE FROM tender_item_rates WHERE tender_id=?", (tender_id,))
         conn.executemany(

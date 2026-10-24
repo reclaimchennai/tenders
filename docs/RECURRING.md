@@ -34,12 +34,26 @@ are ignored (`series._same`).
 **Item rates** come from the BOQ Comparative Chart workbook, in three formats:
 the item-wise sheet (2024 on); BoQ sheets with Rate Without Tax / Rate With Tax
 pairs; and older BoQ sheets with Rate / Amount pairs (tax not stated). Some
-charts print the *line amount* under "Rate" (Rs 1,42,380 for 900 cross arms);
-when every bidder's "Total in Figures" equals the plain sum of its values while
-a quantity is not 1, the values are divided by the quantity
-(`series._unit_rates`). Items in detected series are matched by description,
+charts print the *line amount* under "Rate" (Rs 1,42,380 for 900 cross arms),
+and nothing in the chart says which (`series._unit_rates`):
+
+- A bidder who quoted two or more items decides it: values summing to its bid
+  amount are amounts and are divided by quantity.
+- Otherwise (one item, or one item per bidder) the bid amount cannot: the
+  portal's figure for a one-item BOQ is sometimes the total and sometimes the
+  unit rate. The tender's estimate decides (published value, or 100 x EMD;
+  values under Rs 25,000 are placeholders): the reading whose L1 total lands
+  within 4x of it, when the printed reading does not. No estimate, no change.
+- A with-tax figure equal to the without-tax one times the quantity is an
+  amount beside a rate, and is divided back. "TOTAL" rows are not items. A tax
+  share over 40% is not shown (the Without Tax column held something else).
+
+Left as read: sugar-mill series with neither an estimate nor bid amounts
+(pipe fittings, tool bits, wire mesh), where some years are line amounts.
+
+Items in detected series are matched by description,
 never by the portal's item code, which named a single-phase cross arm one year
-and a three-phase one the next.
+and a three-phase one the next; a leading "Supply of" is ignored.
 
 Most charts were released from disk by retention (the portal keeps them for
 years). `series.run` fetches them again chart-only (three requests, no file
