@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 import logging
+import sqlite3
 
 import json
 from pathlib import Path
@@ -701,6 +702,10 @@ def tender_detail(request: Request, tender_id: str):
     statutory_findings = _statutory(conn, tender, bids, corr_history)
     from ..series import series_for
     series_id = series_for(conn, tender_id)
+    portal = _portal(conn, tender)
+    award = award_panel(tender, docs)
+    if portal["aoc"] and award:
+        award["portal_url"] = portal["aoc"]
     return templates.TemplateResponse(
         request, "tender.html",
         {"t": tender, "docs": docs, "flag_hours": flag_hours,
@@ -711,7 +716,7 @@ def tender_detail(request: Request, tender_id: str):
          # method without linking evidence it can no longer show.
          "estimate_doc": _estimate_doc(tender, docs),
          "corrigenda": corrigenda, "corr_history": corr_history,
-         "award": award_panel(tender, docs),
+         "award": award, "portal": portal, "cmrl": _cmrl_site(conn, tender_id),
          "bids": bids, "stages": _stages(tender),
          "statutory": statutory_findings, "series_id": series_id,
          # Computed here and not in the template: it reads raw_json, which this
@@ -719,6 +724,56 @@ def tender_detail(request: Request, tender_id: str):
          "crit_dates": critical_dates(tender),
          "og": og_meta(tender, flag_hours, len(docs))},
     )
+
+
+CPPP = "https://eprocure.gov.in"
+
+
+def _portal(conn, tender: dict) -> dict:
+    """Which portal published the tender, and its links there. Chennai Metro
+    Rail's tenders come from the central portal (cppp.py), whose links are
+    kept in cppp_tenders, never in tenders.detail_url: that column queues
+    tntenders jobs."""
+    if tender.get("source") == "cppp":
+        row = None
+        try:
+            row = conn.execute("SELECT detail_url, sp_token FROM cppp_tenders WHERE tender_id=?",
+                               (tender["tender_id"],)).fetchone()
+        except sqlite3.OperationalError:
+            pass
+        from urllib.parse import quote
+        sp = row["sp_token"] if row else None
+        return {"name": "eprocure.gov.in", "url": row["detail_url"] if row else None,
+                "aoc": (f"{CPPP}/eprocure/app?component=%24DirectLink_1&page=ResultOfTenders"
+                        f"&service=direct&sp={quote(sp, safe='')}") if sp else None}
+    return {"name": "tntenders.gov.in", "url": tender.get("detail_url"), "aoc": None}
+
+
+def _cmrl_site(conn, tender_id: str) -> dict | None:
+    """What chennaimetrorail.org published for this tender (cmrl.py)."""
+    try:
+        nits = [dict(r) for r in conn.execute(
+            "SELECT * FROM cmrl_nit WHERE tender_id=? ORDER BY published_date DESC", (tender_id,))]
+        awards = [dict(r) for r in conn.execute(
+            "SELECT * FROM cmrl_awards WHERE tender_id=? ORDER BY awarded_date", (tender_id,))]
+    except sqlite3.OperationalError:
+        return None
+    for n in nits:
+        n["docs"] = [dict(d) for d in conn.execute(
+            "SELECT * FROM cmrl_nit_docs WHERE post_id=? ORDER BY seq", (n["post_id"],))]
+    return {"nits": nits, "awards": awards} if nits or awards else None
+
+
+@app.get("/cmrl/doc/{post_id}/{seq}")
+def cmrl_doc(post_id: int, seq: int):
+    """The archive's copy of a PDF from chennaimetrorail.org."""
+    row = _reader().execute(
+        "SELECT stored_path FROM cmrl_nit_docs WHERE post_id=? AND seq=?", (post_id, seq)).fetchone()
+    if not row or not row["stored_path"] or not Path(row["stored_path"]).is_file():
+        raise HTTPException(404, "Not held")
+    path = Path(row["stored_path"])
+    return FileResponse(path, filename=path.name,
+                        media_type="application/pdf" if path.suffix.lower() == ".pdf" else None)
 
 
 def _doc_row(document_id: int):

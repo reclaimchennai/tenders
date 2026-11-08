@@ -39,6 +39,13 @@ class Config:
         return self.raw["site"]["host"]
 
     @property
+    def app_path(self) -> str:
+        """The GePNIC application's path on the host: "/nicgep/app" on
+        tntenders.gov.in, "/eprocure/app" on the central portal (cppp.py)."""
+        base = self.base_url
+        return base[len(self.host):] if base.startswith(self.host) else "/nicgep/app"
+
+    @property
     def active_page(self) -> str:
         return self.raw["site"]["active_page"]
 

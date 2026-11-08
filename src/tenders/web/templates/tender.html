@@ -155,7 +155,7 @@
     <p class="derived-title">{{ icon('info') }} Estimated contract value —
        {{ t.value_estimated_num|inr }} <span class="derived-exact">(₹{{ t.value_estimated_num|inr_exact }})</span></p>
     <p><b>The portal published no value for this tender.</b> This figure was not
-       stated by the department on tntenders.gov.in — it was read by this archive
+       stated by the department on {{ portal.name }} — it was read by this archive
        from the tender notice the department itself uploaded, by matching the
        EMD of {{ t.emd_raw }} to the value printed beside it in the notice table.</p>
     {% if estimate_doc %}
@@ -327,7 +327,7 @@
       award document and are held here permanently. The file itself stays with
       the portal, which publishes these for years —
       <a href="{{ award.portal_url }}" rel="nofollow noopener" target="_blank">open it on
-      tntenders.gov.in</a>. You may need to complete the portal's captcha.
+      {{ portal.name }}</a>. You may need to complete the portal's captcha.
     </p>
     {% endif %}
   </div>
@@ -463,9 +463,9 @@
         </td>
         <td class="act-col">
           {% if released %}
-            {% if t.detail_url %}<a class="dl-icon dl-portal" href="{{ t.detail_url }}"
+            {% if portal.url %}<a class="dl-icon dl-portal" href="{{ portal.url }}"
                rel="nofollow noopener" target="_blank"
-               title="Held at tntenders.gov.in — this archive keeps its contents, not the file"
+               title="Held at {{ portal.name }} — this archive keeps its contents, not the file"
                aria-label="Open {{ d.filename }} on the portal">{{ icon('arrow') }}</a>
             {% else %}<span class="muted" title="This archive keeps this document's contents, not the file">portal</span>{% endif %}
           {% elif gone %}{{ missing_icon('download') }}
@@ -528,6 +528,43 @@
   </table>
   </div>
   {% else %}<p class="empty">No documents recorded.</p>{% endif %}
+
+  {# Chennai Metro Rail also posts its notices and awards on its own website
+     (cmrl.py), matched here by tender reference number. #}
+  {% if cmrl %}
+  <h2>On chennaimetrorail.org</h2>
+  {% for n in cmrl.nits %}
+  <p class="muted">{{ n.section }} · {{ n.department }}{% if n.published_date %} · posted {{ n.published_date }}{% endif %}{% if n.closing_at %} · last submission {{ n.closing_at|replace('T', ' ') }}{% endif %}{% if n.gone_at %} · <b>since taken down</b>{% endif %}</p>
+  {% if n.docs %}
+  <div class="table-scroll">
+  <table class="docs">
+    <thead><tr><th>Notice</th><th class="sec-col">Kind</th><th class="act-col">Copy</th><th class="act-col">Website</th></tr></thead>
+    <tbody>
+    {% for d in n.docs %}
+      <tr><td>{{ d.label }}{% if d.size %} <span class="muted">({{ (d.size / 1024)|round|int }} KB)</span>{% endif %}</td>
+        <td class="sec-col">{{ d.kind or '' }}</td>
+        <td class="act-col">{% if d.stored_path %}<a class="dl-icon" href="/cmrl/doc/{{ d.post_id }}/{{ d.seq }}" title="Download the archived copy" aria-label="Download the archived copy of {{ d.label }}">{{ icon('download') }}</a>{% else %}<span class="muted">not yet</span>{% endif %}</td>
+        <td class="act-col"><a class="dl-icon dl-portal" href="{{ d.url }}" rel="nofollow noopener" target="_blank" title="Open on chennaimetrorail.org" aria-label="Open {{ d.label }} on chennaimetrorail.org">{{ icon('arrow') }}</a></td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+  {% endfor %}
+  {% if cmrl.awards %}
+  <div class="table-scroll">
+  <table class="docs">
+    <thead><tr><th>Awarded to</th><th>Value, as the website states it</th><th>Date</th></tr></thead>
+    <tbody>
+    {% for a in cmrl.awards %}
+      <tr><td>{{ a.contractor or '' }}</td><td>{{ a.value_raw or '' }}</td><td>{{ a.date_raw or '' }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <p class="muted">From CMRL's awarded-tenders page{% if cmrl.awards[0].caption %}, under “{{ cmrl.awards[0].caption }}”{% endif %}.</p>
+  {% endif %}
+  {% endif %}
 
   {# ---- Who bid, and what happened to each ----
      The portal's own Tender Summary Reports page, mirrored. Nothing else in
@@ -597,8 +634,8 @@
     {% endfor %}
   </table>
 
-  {% if t.detail_url %}
-  <p class="muted"><a href="{{ t.detail_url }}" rel="nofollow noopener" target="_blank">View original on tntenders.gov.in {{ icon('arrow') }}</a></p>
+  {% if portal.url %}
+  <p class="muted"><a href="{{ portal.url }}" rel="nofollow noopener" target="_blank">View original on {{ portal.name }} {{ icon('arrow') }}</a></p>
   {% endif %}
 </article>
 {% endblock %}

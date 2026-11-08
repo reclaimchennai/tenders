@@ -92,9 +92,9 @@ _SIG_DATE = re.compile(rb"/M\s*\(D:(\d{14})")
 _SIG_NAME = re.compile(rb"/Name\s*\(([^)]{2,80})\)")
 
 
-def aoc_url(host: str, sp_token: str) -> str:
+def aoc_url(host: str, sp_token: str, app: str = "/nicgep/app") -> str:
     """The AOC document endpoint for a tender's ``sp`` token."""
-    return (f"{host}/nicgep/app?component=%24DirectLink_1&page=ResultOfTenders"
+    return (f"{host}{app}?component=%24DirectLink_1&page=ResultOfTenders"
             f"&service=direct&sp={quote(sp_token, safe='')}")
 
 
@@ -234,7 +234,7 @@ def probe_tender(conn, client: HttpClient, cfg, tender_id: str,
     Always stamps ``award_probed_at``, hit or miss — that is what makes a sweep
     resumable and stops a tender with no award being asked for one every run.
     """
-    url = aoc_url(cfg.host, sp_token)
+    url = aoc_url(cfg.host, sp_token, cfg.app_path)
     now = now_iso()
     resp = client.get(url)
     conn.execute(

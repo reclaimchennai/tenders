@@ -1,0 +1,19 @@
+[Unit]
+Description=TN Tenders mirror — Chennai Metro Rail (central portal tenders, documents, stages, awards; chennaimetrorail.org notices and awards)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/projects/tender
+# Bounded: the central portal pass stops starting tenders after 30 min (one
+# tender's drawings can be 150 MB, so that pass is the long one); the website
+# pass reads 33 pages and at most 400 MB of new PDFs. Documents stop at the
+# backfill disk floor (site_guard.BACKFILL_MIN_FREE_MB).
+ExecStart=%h/projects/tender/.venv/bin/python -c "from tenders.config import setup_logging; import logging; setup_logging(logging.INFO); from tenders import cppp, cmrl; print(cppp.run(budget_s=1800)); print(cmrl.run())"
+TimeoutStartSec=75min
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=1500M
+
+[Install]
+WantedBy=default.target

@@ -248,9 +248,9 @@ def _looks_like_document(name: str) -> bool:
     return bool(re.search(r"\.[A-Za-z0-9]{2,5}$", name))
 
 
-def status_url(host: str, sp_token: str) -> str:
+def status_url(host: str, sp_token: str, app: str = "/nicgep/app") -> str:
     """The Tender Status page for a tender, from the token we already store."""
-    return (f"{host}/nicgep/app?component=view&page=WebTenderStatusLists"
+    return (f"{host}{app}?component=view&page=WebTenderStatusLists"
             f"&service=direct&session=T&sp={urllib.parse.quote(sp_token, safe='')}")
 
 
@@ -284,7 +284,7 @@ def fetch_summary(client, cfg, sp_token: str) -> tuple[str | None, str | None]:
     summary yet — a tender that has not been opened has no stages to report,
     which is an answer, not a failure.
     """
-    status_html = client.get(status_url(cfg.host, sp_token)).text
+    status_html = client.get(status_url(cfg.host, sp_token, cfg.app_path)).text
     href = summary_link(status_html)
     if not href:
         return None, status_html

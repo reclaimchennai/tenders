@@ -211,7 +211,9 @@ def fetch_and_store(conn, client, tender_id: str, detail_html: str, *, now: str,
     they hold. Returns the number of corrigendum records stored."""
     ensure(conn)
     total = 0
-    links = history_links(detail_html)
+    # The client's own portal: CMRL's tenders come from eprocure.gov.in.
+    cfg = getattr(client, "cfg", None)
+    links = history_links(detail_html, base=cfg.host) if cfg else history_links(detail_html)
     # Each View link sits on a row of the detail page's corrigendum list, in
     # the same order, so the row's type names the page. Position does not:
     # 2026_MTC_671364_1's date history moved from first link to third when a

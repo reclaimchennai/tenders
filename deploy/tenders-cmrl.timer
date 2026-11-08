@@ -1,0 +1,10 @@
+[Unit]
+Description=Chennai Metro Rail capture, every six hours
+
+[Timer]
+# Its own slot, clear of the two-hourly :20/:25/:40/:50 jobs and :55.
+OnCalendar=*-*-* 01/6:05:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

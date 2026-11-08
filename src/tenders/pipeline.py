@@ -76,10 +76,12 @@ def _apply_fields(conn, tender_id: str, parsed: dict, html_path: str) -> None:
     cols["corrigendum_count"] = len(corrigenda)
     cols["detail_html_path"] = html_path
     cols["status"] = "detailed"
-    cols["source"] = "scraped"
     cols["last_updated_at"] = now_iso()
 
     sets = ", ".join(f"{k} = :{k}" for k in cols if k != "tender_id")
+    # A CSV row becomes scraped once its detail page is read. A central-portal
+    # row (cppp.py) stays what it is: the source says which portal it is from.
+    sets += ", source = CASE WHEN source = 'cppp' THEN 'cppp' ELSE 'scraped' END"
     # A cancellation corrigendum is the only cancellation signal an ordinary
     # detail page carries. It is recorded sticky (COALESCE): the portal can and
     # does drop corrigendum rows, and an archive that quietly un-cancels a

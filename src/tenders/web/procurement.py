@@ -227,6 +227,8 @@ ORG_FULL_NAMES = {
         "Tamil Nadu Police Housing Corporation (TNPHC)",
     "Tamilnadu Co-op Milk Producers Federation Ltd.":
         "Tamil Nadu Co-operative Milk Producers Federation (Aavin)",
+    # Not on tntenders.gov.in: its tenders come from the central portal (cppp.py).
+    "Chennai Metro Rail Limited": "Chennai Metro Rail Limited (CMRL)",
 }
 
 

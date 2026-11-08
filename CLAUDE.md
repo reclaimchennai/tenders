@@ -15,6 +15,11 @@ rules learned on post 1, verification, Ghost).
 Recurring purchases (price over the years), the Tenders Act and Rules text, or
 the statutory checks on tender pages: follow `docs/RECURRING.md`.
 
+Chennai Metro Rail, or anything that reads tenders from a second portal: follow
+`docs/CMRL.md`. Its tenders come from eprocure.gov.in and are fenced from every
+tntenders job by keeping `detail_url` and `sp_token` NULL; a new job that
+queues on `tenders` must keep them out.
+
 ## Hard rules
 
 **Never `overflow: hidden` on anything containing data.** It clips numbers
