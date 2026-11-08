@@ -33,8 +33,16 @@ URLs built for a portal use `cfg.app_path` (`/nicgep/app` or
 `/eprocure/app`), never a literal path. The web app reads the portal from
 `source` (`app._portal`).
 
-Old CMRL tenders (closed before this was set up) are on the portal's archive
-and status searches, which need a captcha per search; not yet wired.
+**Closed tenders** come from the Tender Status search (`cppp.history`): its
+Search Criteria II needs only an organisation, so one search (one captcha) per
+organisation lists every tender the portal still holds, paged in-session. Both
+of CMRL's portal organisations are walked ("Chennai Metro Rail Limited" and
+"... - ADB Tenders"), once a day. Rows are recorded through the same fenced
+`record`, not as listed, so each gets one detail read; stages and awards are
+re-read for two years after closing and once for anything older. The
+documents of long-closed tenders are mostly gone from the portal; the detail
+page still gives dates, value, EMD and the document list, and the stage and
+award pages their own files.
 
 ## chennaimetrorail.org (`cmrl.py`)
 

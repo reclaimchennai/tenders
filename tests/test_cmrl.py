@@ -106,3 +106,22 @@ def test_status_and_award_urls_follow_the_portal():
     assert cfg.app_path == "/eprocure/app" and load_config().app_path == "/nicgep/app"
     assert status_url(cfg.host, "S1", cfg.app_path).startswith("https://eprocure.gov.in/eprocure/app?")
     assert aoc_url("https://tntenders.gov.in", "S1").startswith("https://tntenders.gov.in/nicgep/app?")
+
+
+def test_status_search_rows_are_recorded_fenced_and_not_as_listed(tmp_path):
+    """History rows (closed tenders) go through the same fenced record, but
+    do not count as currently listed, so they get one detail read, not one
+    every 20 hours."""
+    from tenders import cppp
+    conn = _tenders_db(tmp_path)
+    url = ("https://eprocure.gov.in/eprocure/app?component=%24DirectLink&page=FrontEndViewTender"
+           "&service=direct&sp=SAbc%3D%3D")
+    cppp.record(conn, [{"tender_id": "2021_CMRL_654670_1", "title": "Radio system",
+                        "reference_number": "CMRL/PHASE II/SYS/ASA07/2021",
+                        "organisation_chain": "Chennai Metro Rail Limited", "stage": "AOC",
+                        "detail_url": url}], now="2026-11-08T10:00:00", listed=False)
+    t = conn.execute("SELECT source, detail_url, sp_token FROM tenders").fetchone()
+    assert tuple(t) == ("cppp", None, None)
+    c = conn.execute("SELECT listed_at, sp_token FROM cppp_tenders").fetchone()
+    assert c["listed_at"] is None and c["sp_token"]
+    assert cppp.history_due(conn, cppp.ORGANISATION)

@@ -48,6 +48,11 @@ HOST = "https://eprocure.gov.in"
 APP = HOST + "/eprocure/app"
 ORG_PAGE = APP + "?page=FrontEndTendersByOrganisation&service=page"
 ORGANISATION = "Chennai Metro Rail Limited"
+# The portal lists CMRL twice: its own tenders, and those under its Asian
+# Development Bank loan.
+ORGANISATIONS = (ORGANISATION, "Chennai Metro Rail Limited - ADB Tenders")
+STATUS_PAGE = APP + "?page=WebTenderStatusLists&service=page"
+HISTORY_EVERY_H = 24
 SOURCE = "cppp"
 
 SCHEMA = """
@@ -56,6 +61,7 @@ CREATE TABLE IF NOT EXISTS cppp_tenders (
     organisation   TEXT,
     detail_url     TEXT,          -- the portal's permalink (eprocure.gov.in)
     listed_at      TEXT,          -- last seen in the organisation's active list
+    stage          TEXT,          -- the stage the status search last gave
     first_seen_at  TEXT,
     sp_token       TEXT,          -- the portal's token, for status and award pages
     detailed_at    TEXT,          -- last detail capture
@@ -67,8 +73,9 @@ CREATE TABLE IF NOT EXISTS cppp_tenders (
 def ensure(conn) -> None:
     conn.executescript(SCHEMA)
     cols = {r[1] for r in conn.execute("PRAGMA table_info(cppp_tenders)")}
-    if "sp_token" not in cols:
-        conn.execute("ALTER TABLE cppp_tenders ADD COLUMN sp_token TEXT")
+    for col in ("sp_token", "stage"):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE cppp_tenders ADD COLUMN {col} TEXT")
 
 
 def config(cfg: Config | None = None) -> Config:
@@ -89,24 +96,103 @@ def client(cfg: Config) -> HttpClient:
 
 
 def listed(c: HttpClient) -> list[dict]:
-    """The organisation's currently listed tenders, every page of them."""
-    orgs = parse_org_tree(c.get(ORG_PAGE).text, HOST)
-    org = next((o for o in orgs if o["name"] == ORGANISATION), None)
-    if org is None:
+    """The organisations' currently listed tenders, every page of them."""
+    orgs = {o["name"]: o for o in parse_org_tree(c.get(ORG_PAGE).text, HOST)}
+    if ORGANISATION not in orgs:
         raise RuntimeError(f"{ORGANISATION!r} not in the central portal's organisation list")
-    rows, url, pages = [], org["drill_url"], 0
-    while url and pages < 20:
-        html = c.get(url).text
-        rows += parse_tender_list(html, HOST)
-        pages += 1
-        url = _next_page(html)
     seen, out = set(), []
-    for r in rows:
-        if r["tender_id"] not in seen:
-            seen.add(r["tender_id"])
-            out.append(r)
-    log.info("%s: %d listed (portal count %s)", ORGANISATION, len(out), org["count"])
+    for name in ORGANISATIONS:
+        org = orgs.get(name)
+        if org is None:      # an organisation with nothing open is not in the tree
+            continue
+        url, pages = org["drill_url"], 0
+        while url and pages < 20:
+            html = c.get(url).text
+            for r in parse_tender_list(html, HOST):
+                if r["tender_id"] not in seen:
+                    seen.add(r["tender_id"])
+                    out.append(dict(r, organisation=name))
+            pages += 1
+            url = _next_page(html)
+        log.info("%s: listed (portal count %s)", name, org["count"])
     return out
+
+
+def history(conn, c: HttpClient, organisation: str, *, attempts: int = 15,
+            max_pages: int = 300) -> dict:
+    """Every tender the portal still holds for ``organisation``, closed ones
+    included, from the Tender Status search.
+
+    The organisation tree shows only what is open. The status search reaches
+    back, and its Search Criteria II needs nothing but an organisation (on
+    tntenders the walk is by status and month because Criteria I has no
+    organisation field). One captcha per search; the results then page by a
+    session-bound loadNext link, so the walk runs start to finish in this
+    session. Rows carry id, title, reference, organisation chain and stage,
+    and a link that resolves to the tender's detail page."""
+    from bs4 import BeautifulSoup
+    import html as h
+    from .captcha import solve_image
+    from .enumerate_status import _LOAD_NEXT, _TOTAL, parse_status_rows
+    from .jsf import extract_form
+    page = None
+    for i in range(1, attempts + 1):
+        resp = c.get(STATUS_PAGE)
+        form = extract_form(resp.text, "frmSearchFilter")
+        if not form or not form.get("captcha_src"):
+            continue
+        sel = BeautifulSoup(resp.text, "lxml").find("select", {"name": "OrganName"})
+        value = next((o.get("value") for o in (sel.find_all("option") if sel else [])
+                      if o.get_text(strip=True) == organisation), None)
+        if value is None:
+            raise RuntimeError(f"{organisation!r} not in the status search's organisations")
+        # tracked=False, as in enumerate_status: this walk does not report back
+        # to the solver, so its solves must not count against the breaker that
+        # protects document downloads.
+        solution = solve_image(form["captcha_src"], tracked=False)
+        if not solution:
+            continue
+        fields = dict(form["fields"])
+        fields.update({"OrganName": value, "captchaText": solution, "Search": "Search",
+                       "submitmode": "S", "submitname": "Search"})
+        page = c.post(HOST + form["action"], data=fields).text
+        if 'id="tabList"' in page:
+            break
+        page = None
+    if page is None:
+        return {"organisation": organisation, "ok": False}
+    m = _TOTAL.search(BeautifulSoup(page, "lxml").get_text(" ", strip=True))
+    total = int(m.group(1)) if m else None
+    rows, pages = [], 0
+    while page and pages < max_pages:
+        rows += parse_status_rows(page, HOST)
+        pages += 1
+        nxt = _LOAD_NEXT.search(page)
+        page = c.get(HOST + h.unescape(nxt.group(1))).text if nxt else None
+    now = now_iso()
+    new = record(conn, [dict(r, organisation=organisation) for r in rows], now=now, listed=False)
+    for r in rows:
+        conn.execute("UPDATE cppp_tenders SET stage=? WHERE tender_id=?", (r.get("stage"), r["tender_id"]))
+    conn.execute("INSERT INTO crawl_state (listing, page, complete, updated_at) VALUES (?,?,?,?)"
+                 " ON CONFLICT(listing) DO UPDATE SET page=excluded.page,"
+                 " complete=excluded.complete, updated_at=excluded.updated_at",
+                 (f"cppp:history:{organisation}", pages, int(page is None), now))
+    conn.commit()
+    out = {"organisation": organisation, "ok": True, "total": total, "rows": len(rows),
+           "pages": pages, "new": len(new), "complete": page is None}
+    log.info("history: %s", out)
+    return out
+
+
+def history_due(conn, organisation: str) -> bool:
+    row = conn.execute("SELECT updated_at, complete FROM crawl_state WHERE listing=?",
+                       (f"cppp:history:{organisation}",)).fetchone()
+    return row is None or not row[1] or row[0] < now_iso_hours_ago(HISTORY_EVERY_H)
+
+
+def now_iso_hours_ago(h: float) -> str:
+    import datetime as dt
+    return (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=h)).isoformat(timespec="seconds")
 
 
 def _next_page(html: str) -> str | None:
@@ -116,8 +202,9 @@ def _next_page(html: str) -> str | None:
     return HOST + h.unescape(m.group(1)) if m else None
 
 
-def record(conn, rows: list[dict], *, now: str) -> list[str]:
-    """Insert or refresh the listing rows. Returns ids that are new."""
+def record(conn, rows: list[dict], *, now: str, listed: bool = True) -> list[str]:
+    """Insert or refresh listing or status-search rows. Returns ids that are
+    new. ``listed`` is whether they came from the open-tenders list."""
     ensure(conn)
     new = []
     for r in rows:
@@ -130,19 +217,23 @@ def record(conn, rows: list[dict], *, now: str) -> list[str]:
                 " source, status, first_seen_at, last_updated_at)"
                 " VALUES (?,?,?,?,?,?,?,?, 'discovered', ?, ?)",
                 (tid, r["title"], r["reference_number"], r["organisation_chain"],
-                 r["published_raw"], r["closing_raw"], r["opening_raw"], SOURCE, now, now))
+                 r.get("published_raw"), r.get("closing_raw"), r.get("opening_raw"),
+                 SOURCE, now, now))
             new.append(tid)
         elif have[0] != SOURCE:
             # A tntenders id never has the CMRL code, so this is not expected;
             # if it happens, the existing row is not this module's to change.
             log.warning("%s already stored with source %s; left alone", tid, have[0])
             continue
+        if not r.get("detail_url"):
+            continue
         conn.execute(
             "INSERT INTO cppp_tenders (tender_id, organisation, detail_url, sp_token, listed_at,"
             " first_seen_at) VALUES (?,?,?,?,?,?) ON CONFLICT(tender_id) DO UPDATE SET"
             " detail_url=excluded.detail_url, sp_token=excluded.sp_token,"
-            " listed_at=excluded.listed_at",
-            (tid, ORGANISATION, r["detail_url"], sp_token(r["detail_url"]), now, now))
+            " listed_at=coalesce(excluded.listed_at, cppp_tenders.listed_at)",
+            (tid, r.get("organisation") or ORGANISATION, r["detail_url"],
+             sp_token(r["detail_url"]), now if listed else None, now))
     conn.commit()
     return new
 
@@ -174,7 +265,8 @@ def _ist_days_ago(days: float) -> str:
 def stage_due(conn) -> list[tuple[str, str]]:
     """Closed, not cancelled, no award recorded yet: the stage summary fills
     in at opening and through evaluation. Every 2 days for 120 days after
-    closing, then fortnightly."""
+    closing, then fortnightly up to two years; older tenders (the history
+    walk's) are read once."""
     now = _ist_now().isoformat(timespec="seconds")
     return [tuple(r) for r in conn.execute(
         "SELECT t.tender_id, c.sp_token FROM cppp_tenders c JOIN tenders t USING (tender_id)"
@@ -182,19 +274,20 @@ def stage_due(conn) -> list[tuple[str, str]]:
         " AND t.closing_date IS NOT NULL AND t.closing_date < ?"
         " AND (t.stage_probed_at IS NULL"
         "      OR (t.closing_date >= ? AND t.stage_probed_at < ?)"
-        "      OR t.stage_probed_at < ?)"
+        "      OR (t.closing_date >= ? AND t.stage_probed_at < ?))"
         " ORDER BY t.stage_probed_at IS NOT NULL, t.stage_probed_at",
-        (now, _ist_days_ago(120), _hours_ago(48), _hours_ago(14 * 24)))]
+        (now, _ist_days_ago(120), _hours_ago(48), _ist_days_ago(730), _hours_ago(14 * 24)))]
 
 
 def award_due(conn) -> list[tuple[str, str]]:
-    """Closed, not cancelled, no award yet, not asked for one in 7 days."""
+    """Closed, not cancelled, no award yet: weekly up to two years after
+    closing, once for anything older."""
     return [tuple(r) for r in conn.execute(
         "SELECT t.tender_id, c.sp_token FROM cppp_tenders c JOIN tenders t USING (tender_id)"
         " WHERE c.sp_token IS NOT NULL AND t.cancelled_at IS NULL AND t.awarded_at IS NULL"
         " AND t.closing_date IS NOT NULL AND t.closing_date < ?"
-        " AND (t.award_probed_at IS NULL OR t.award_probed_at < ?)",
-        (_ist_now().isoformat(timespec="seconds"), _hours_ago(7 * 24)))]
+        " AND (t.award_probed_at IS NULL OR (t.closing_date >= ? AND t.award_probed_at < ?))",
+        (_ist_now().isoformat(timespec="seconds"), _ist_days_ago(730), _hours_ago(7 * 24)))]
 
 
 def _hours_ago(h: int) -> str:
@@ -293,6 +386,8 @@ def run(*, budget_s: float = 1800) -> dict:
     new = record(conn, rows, now=now_iso())
     started = time.monotonic()
     out = {"listed": len(rows), "new": len(new)}
+    # Closed tenders too: a status search a day per organisation.
+    out["history"] = [history(conn, c, org) for org in ORGANISATIONS if history_due(conn, org)]
     for name, queue, step in (("detail", due(conn), lambda t, u: capture(conn, c, cfg, t, u).get("ok")),
                               ("stages", stage_due(conn), lambda t, s: stages(conn, c, cfg, t, s) is not None),
                               ("award", award_due(conn), lambda t, s: award(conn, c, cfg, t, s) is not None)):
