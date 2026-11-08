@@ -64,6 +64,9 @@
   <meta name="twitter:image:alt" content="{{ og_alt }}">
   <meta name="theme-color" content="#0d0f14">
   {% block head_extra %}{% endblock %}
+  {# Privacy-respecting analytics: self-hosted Umami on raw, no cookies, no IPs stored,
+     honours GPC/DNT. Loader + rationale: raw:~/projects/umami/ARCHITECTURE.md #}
+  <script defer src="https://analysis.reclaimchennai.city/rc.js" data-website-id="733acf91-188e-475a-8644-262013cb2edc"></script>
 </head>
 <body>
 {% if not embed %}
@@ -153,7 +156,8 @@
     <p>Independent public-interest archive of Tamil Nadu government e-procurement
        tenders. The official portal deletes tender documents after closing; this
        mirror preserves them so the public can scrutinise procurement.</p>
-    <p class="muted">Data sourced from tntenders.gov.in (public records). Original
+    <p class="muted">Data sourced from tntenders.gov.in, and for Chennai Metro Rail
+       from eprocure.gov.in and chennaimetrorail.org (public records). Original
        documents are reproduced as published.</p>
     <p class="muted"><a href="/credits">Credits</a></p>
   </div>
