@@ -20,6 +20,9 @@ Chennai Metro Rail, or anything that reads tenders from a second portal: follow
 tntenders job by keeping `detail_url` and `sp_token` NULL; a new job that
 queues on `tenders` must keep them out.
 
+The tender map (`/db/map`, `geo.py`): follow `docs/MAP.md`. Every tender is
+placed only as finely as its own record supports, and the precision is shown.
+
 ## Hard rules
 
 **Never `overflow: hidden` on anything containing data.** It clips numbers

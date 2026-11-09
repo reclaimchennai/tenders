@@ -1,0 +1,143 @@
+"""Queries behind /db/map (tender_geo, written by geo.py).
+
+Every figure here is a count of tenders *placed* on the map, at the precision
+geo.py could justify, and says so: the page states how many tenders were in
+scope, how many were placed, and at which level.
+"""
+
+from __future__ import annotations
+
+import json
+
+PRECISIONS = ("street", "ward", "zone", "local_body", "pincode")
+
+
+def _filters(year_from: int | None, year_to: int | None, org: str | None,
+             cat: str | None) -> tuple[str, list]:
+    where, params = ["1=1"], []
+    if year_from:
+        where.append("g.year >= ?")
+        params.append(int(year_from))
+    if year_to:
+        where.append("g.year <= ?")
+        params.append(int(year_to))
+    if org:
+        where.append("g.org = ?")
+        params.append(org)
+    if cat:
+        where.append("g.category = ?")
+        params.append(cat)
+    return " AND ".join(where), params
+
+
+def meta(conn) -> dict:
+    try:
+        rows = conn.execute(
+            "SELECT year, precision, count(*) FROM tender_geo GROUP BY 1, 2").fetchall()
+    except Exception:  # noqa: BLE001 - not built yet
+        return {"built": False}
+    years: dict[int, dict] = {}
+    totals = {p: 0 for p in PRECISIONS}
+    for y, p, n in rows:
+        if y:
+            years.setdefault(y, {})[p] = n
+        totals[p] = totals.get(p, 0) + n
+    orgs = conn.execute("SELECT org, count(*) FROM tender_geo WHERE org IS NOT NULL"
+                        " GROUP BY 1 ORDER BY 2 DESC").fetchall()
+    cats = conn.execute("SELECT category, count(*) FROM tender_geo WHERE category IS NOT NULL"
+                        " GROUP BY 1 ORDER BY 2 DESC").fetchall()
+    when = conn.execute("SELECT max(computed_at) FROM tender_geo").fetchone()[0]
+    try:
+        run = conn.execute("SELECT counts FROM geo_run ORDER BY computed_at DESC LIMIT 1").fetchone()
+        scope = json.loads(run[0]).get("scope") if run else None
+    except Exception:  # noqa: BLE001
+        scope = None
+    return {"built": True, "years": {str(k): v for k, v in sorted(years.items())},
+            "totals": totals, "placed": sum(totals.values()),
+            "orgs": [[o, n] for o, n in orgs], "categories": [[c, n] for c, n in cats],
+            "computed_at": when, "scope": scope}
+
+
+def units(conn, year_from=None, year_to=None, org=None, cat=None) -> dict:
+    """Per outline: [tenders, stated value, tenders stating a value, of
+    which placed by street]. Wards carry street and ward placements;
+    corporations, municipal wards and panchayats carry body-level ones;
+    pincodes the pincode ones; GCC zones their own."""
+    where, params = _filters(year_from, year_to, org, cat)
+    out: dict[str, list] = {}
+    zones: dict[str, list] = {}
+    by_precision = {p: 0 for p in PRECISIONS}
+    for unit, pin, zone, precision, n, v, nv in conn.execute(
+            f"SELECT g.unit_id, g.pincode, g.zone, g.precision, count(*), sum(g.value),"
+            f" count(g.value) FROM tender_geo g WHERE {where}"
+            f" GROUP BY 1, 2, 3, 4", params):
+        by_precision[precision] = by_precision.get(precision, 0) + n
+        if precision == "zone":
+            key = zone or "?"
+            a = zones.setdefault(key, [0, 0.0, 0, 0])
+        elif precision == "pincode":
+            a = out.setdefault(f"pin_{pin}", [0, 0.0, 0, 0])
+        elif unit:
+            a = out.setdefault(unit, [0, 0.0, 0, 0])
+        else:
+            continue
+        a[0] += n
+        a[1] += v or 0
+        a[2] += nv
+        if precision == "street":
+            a[3] += n
+    for a in list(out.values()) + list(zones.values()):
+        a[1] = round(a[1])
+    return {"units": out, "zones": zones, "by_precision": by_precision,
+            "placed": sum(by_precision.values())}
+
+
+def roads(conn, year_from=None, year_to=None, org=None, cat=None) -> dict:
+    """The streets tenders were placed on, as GeoJSON lines with a count."""
+    where, params = _filters(year_from, year_to, org, cat)
+    feats = []
+    for rid, name, coords, n, v in conn.execute(
+            f"SELECT r.road_id, r.name, r.coords, count(*), sum(g.value)"
+            f" FROM tender_geo g JOIN tender_geo_roads x ON x.tender_id = g.tender_id"
+            f" JOIN geo_roads r ON r.road_id = x.road_id"
+            f" WHERE g.precision = 'street' AND {where} GROUP BY r.road_id", params):
+        c = json.loads(coords)
+        if len(c) < 2:
+            continue
+        feats.append({"type": "Feature", "id": rid,
+                      "properties": {"id": rid, "n": n, "name": name, "v": round(v or 0)},
+                      "geometry": {"type": "LineString", "coordinates": c}})
+    return {"type": "FeatureCollection", "features": feats}
+
+
+def tenders(conn, *, unit=None, road=None, zone=None, pin=None, year_from=None,
+            year_to=None, org=None, cat=None, offset=0, limit=50) -> dict:
+    """The tenders behind one outline, street, zone or pincode, newest first."""
+    where, params = _filters(year_from, year_to, org, cat)
+    if road is not None:
+        join = " JOIN tender_geo_roads x ON x.tender_id = g.tender_id AND x.road_id = ?"
+        params = [int(road)] + params
+    else:
+        join = ""
+        if unit:
+            where += " AND g.unit_id = ? AND g.precision IN ('street', 'ward', 'local_body')"
+            params.append(unit)
+        elif zone:
+            where += " AND g.precision = 'zone' AND g.zone = ?"
+            params.append(zone)
+        elif pin:
+            where += " AND g.precision = 'pincode' AND g.pincode = ?"
+            params.append(pin)
+        else:
+            return {"total": 0, "rows": []}
+    total = conn.execute(f"SELECT count(*) FROM tender_geo g{join} WHERE {where}",
+                         params).fetchone()[0]
+    rows = conn.execute(
+        f"SELECT g.tender_id, t.title, t.published_date, t.tender_value_num, g.org,"
+        f" g.precision, g.evidence, t.status, t.awarded_to"
+        f" FROM tender_geo g{join} JOIN tenders t ON t.tender_id = g.tender_id"
+        f" WHERE {where} ORDER BY t.published_date DESC LIMIT ? OFFSET ?",
+        params + [int(limit), int(offset)]).fetchall()
+    return {"total": total, "rows": [
+        {"id": r[0], "title": r[1], "date": (r[2] or "")[:10], "value": r[3], "org": r[4],
+         "precision": r[5], "evidence": r[6], "awarded_to": r[8]} for r in rows]}

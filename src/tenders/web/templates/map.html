@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}Tender Map — TN Tenders Mirror{% endblock %}
+{% block description %}Every tender in the archive placed on the map of the Chennai Metropolitan Area — by street, ward, local body or pincode, as far as its own record says — year by year, with links to each tender.{% endblock %}
+{% block content %}
+<nav class="crumbs"><a href="/">Dashboard</a> / <a href="/db">Procurement</a> / <span>Map</span></nav>
+
+<section class="hero">
+  <h1>Tenders on the map</h1>
+  <p class="lead">Tenders across the Chennai Metropolitan Area, placed by what their own record
+    says: a street named in the title, the ward or zone it gives, the local body that issued it,
+    or the work pincode the department entered. Each tender is drawn at the finest of those it
+    supports and no finer. Pick a ward or a street to see its tenders.</p>
+</section>
+
+<section class="tm" id="tender-map" data-geo-v="{{ geo_v }}">
+  <div class="tm-controls" role="group" aria-label="Map filters">
+    <label class="tm-field"><span>From</span><select id="tm-from"></select></label>
+    <label class="tm-field"><span>To</span><select id="tm-to"></select></label>
+    <label class="tm-field tm-grow"><span>Department</span><select id="tm-org"><option value="">All departments</option></select></label>
+    <label class="tm-field"><span>Category</span><select id="tm-cat"><option value="">All</option></select></label>
+    <label class="tm-field"><span>Colour by</span><select id="tm-metric">
+      <option value="n">Number of tenders</option>
+      <option value="v">Value stated on the portal</option></select></label>
+  </div>
+  <div class="tm-layers" role="group" aria-label="Layers">
+    <label><input type="checkbox" data-layer="streets" checked> Streets</label>
+    <label><input type="checkbox" data-layer="wards" checked> Corporation wards</label>
+    <label><input type="checkbox" data-layer="ulb" checked> Municipal wards</label>
+    <label><input type="checkbox" data-layer="panchayat" checked> Village panchayats</label>
+    <label><input type="checkbox" data-layer="pincode"> By pincode only</label>
+  </div>
+
+  <div class="tm-grid">
+    <div class="tm-mapcol">
+      <div class="tm-map" id="tm-map" aria-label="Map of the Chennai Metropolitan Area"></div>
+      <div class="tm-legend" id="tm-legend"></div>
+      <p class="tm-count" id="tm-count">Loading…</p>
+    </div>
+    <aside class="tm-panel" id="tm-panel" aria-live="polite">
+      <p class="muted">Loading…</p>
+    </aside>
+  </div>
+
+  <details class="tm-notes">
+    <summary>How tenders are placed, and what the map cannot say</summary>
+    <ul>
+      <li><b>Street:</b> a street or road named in the title, found on the road map <em>inside the
+        ward or zone the title also gives</em>. A street name with no ward around it is not placed:
+        "Gandhi Street" is in dozens of wards. Spellings are matched word by word ("Bharathiyar" and
+        "Bharathiar"); numbers must agree exactly.</li>
+      <li><b>Ward:</b> "Div-64", "Ward No 63", "dn-112", for the corporation that issued the tender.
+        A ward is trusted only when the zone printed beside it agrees (GCC zone VI is wards 64 to 78).
+        Wards are drawn on the 2022 delimitation for every year: ward numbers and zone ranges did not
+        change, the outlines moved, so a 2015 tender's ward is today's ward of that number.</li>
+      <li><b>Zone:</b> a GCC zone named with no usable ward. Listed under the zone, not drawn on a ward.</li>
+      <li><b>Local body:</b> the corporation, municipality or village panchayat as a whole. Tambaram
+        and Avadi <em>Municipality</em> tenders (before they became corporations) number wards on the
+        old scheme, so they are placed at the body, never on the corporation's wards.</li>
+      <li><b>Pincode:</b> the work pincode the department entered on the portal. Often the office's
+        pincode rather than the site's; off by default, and drawn only when nothing finer exists.</li>
+      <li>Value is the tender value <em>stated on the portal</em>, where one was stated; it is not the
+        contract value. A ward's count includes every tender placed in it at street or ward level.</li>
+    </ul>
+    <p>Outlines: Chennai Metropolitan Area (2022 expansion), Greater Chennai, Tambaram and Avadi
+      corporations and their wards, municipal wards and village panchayats, as assembled by the
+      Reclaim Chennai earth-observation project (sources: the-shapefile-project, TNGIS). Streets:
+      the Chennai street layer used by the police locator, and OpenStreetMap elsewhere in the CMA.
+      Pincodes: India Post outlines.</p>
+  </details>
+</section>
+{% endblock %}
+{% block scripts %}
+<script type="module" src="/static/tendermap.js?v={{ js_v }}"></script>
+{% endblock %}

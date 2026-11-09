@@ -1,0 +1,17 @@
+[Unit]
+Description=TN Tenders mirror — place tenders on the map of the Chennai Metropolitan Area (/db/map)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/projects/tender
+# Bounded: one scan of the tenders table and ~160k placements, about 6 min,
+# ~600 MB with both road layers in memory. Reads data/geo (scripts/geo_fetch.sh).
+ExecStart=%h/projects/tender/.venv/bin/python -c "from tenders.config import setup_logging; import logging; setup_logging(logging.INFO); from tenders import geo; print(geo.run())"
+TimeoutStartSec=40min
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=1500M
+
+[Install]
+WantedBy=default.target

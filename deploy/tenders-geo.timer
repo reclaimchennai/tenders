@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily placement of tenders on the CMA map
+
+[Timer]
+# After the series job (06:20), clear of the two-hourly :20/:25/:40/:50 jobs.
+OnCalendar=*-*-* 07:05:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

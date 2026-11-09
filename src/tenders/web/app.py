@@ -964,6 +964,53 @@ def service_worker():
                                       "Cache-Control": "no-cache"})
 
 
+@app.get("/db/map", response_class=HTMLResponse)
+def tender_map(request: Request):
+    """Tenders across the Chennai Metropolitan Area (geo.py, web/mapdata.py)."""
+    # The outline file is versioned by its own mtime: js_v follows the
+    # scripts only, and a rebuilt outline must not hide behind a cached copy.
+    try:
+        geo_v = int((HERE / "static" / "geo" / "cma_units.json").stat().st_mtime)
+    except OSError:
+        geo_v = 1
+    return templates.TemplateResponse(request, "map.html", {"geo_v": geo_v})
+
+
+def _map_args(year_from, year_to, org, cat):
+    return (year_from or None, year_to or None, org or None, cat or None)
+
+
+@app.get("/api/map/meta")
+def api_map_meta():
+    from .mapdata import meta
+    return JSONResponse(cached("map-meta", 600.0, lambda: meta(_reader())))
+
+
+@app.get("/api/map/units")
+def api_map_units(year_from: int = 0, year_to: int = 0, org: str = "", cat: str = ""):
+    from .mapdata import units
+    a = _map_args(year_from, year_to, org, cat)
+    return JSONResponse(cached(("map-units",) + a, 600.0, lambda: units(_reader(), *a)))
+
+
+@app.get("/api/map/roads")
+def api_map_roads(year_from: int = 0, year_to: int = 0, org: str = "", cat: str = ""):
+    from .mapdata import roads
+    a = _map_args(year_from, year_to, org, cat)
+    return JSONResponse(cached(("map-roads",) + a, 600.0, lambda: roads(_reader(), *a)))
+
+
+@app.get("/api/map/list")
+def api_map_list(unit: str = "", road: int | None = None, zone: str = "", pin: str = "",
+                 year_from: int = 0, year_to: int = 0, org: str = "", cat: str = "",
+                 offset: int = Query(0, ge=0)):
+    from .mapdata import tenders
+    a = _map_args(year_from, year_to, org, cat)
+    return JSONResponse(tenders(_reader(), unit=unit or None, road=road, zone=zone or None,
+                                pin=pin or None, year_from=a[0], year_to=a[1], org=a[2],
+                                cat=a[3], offset=offset))
+
+
 @app.get("/api/series")
 def api_series():
     """Recurring purchases for the /db selector (series.py)."""

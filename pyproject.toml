@@ -41,6 +41,8 @@ dependencies = [
     # file-level copyleft reaches nothing of ours; not GPL/AGPL. Brings py-vapid
     # (MPL-2.0) and http-ece (MIT) with it.
     "pywebpush>=2.0",
+    # Placing tenders on the map (geo.py): wards, roads, local bodies. BSD-3.
+    "shapely>=2.0",
 ]
 
 [project.optional-dependencies]
