@@ -77,11 +77,22 @@ def _store_batch(conn, rows, attempts: int = 6) -> bool:
     delay = 1.0
     for attempt in range(1, attempts + 1):
         try:
+            from tenders.index_fts import index_document
             now = now_iso()
-            conn.executemany(
-                "INSERT OR REPLACE INTO doc_text (document_id, text, method,"
-                " char_count, extracted_at) VALUES (?,?,?,?,?)",
-                [(d, t, m, len(t), now) for d, t, m in rows])
+            for d, t, m in rows:
+                # Searchable as well as stored: the documents this run exists
+                # for lost their index entry when their text was erased
+                # (2026-11-09), and the first population never had one.
+                prev = conn.execute(
+                    "SELECT x.text, doc.tender_id, doc.filename FROM documents doc"
+                    " LEFT JOIN doc_text x ON x.document_id = doc.id WHERE doc.id=?",
+                    (d,)).fetchone()
+                conn.execute(
+                    "INSERT OR REPLACE INTO doc_text (document_id, text, method,"
+                    " char_count, extracted_at) VALUES (?,?,?,?,?)",
+                    (d, t, m, len(t), now))
+                if prev:
+                    index_document(conn, d, prev[1], prev[2], t, old_text=prev[0] or None)
             conn.commit()
             return True
         except sqlite3.OperationalError:
@@ -182,7 +193,10 @@ def main() -> int:
                   WHERE d.discarded_at IS NOT NULL
                     AND d.drive_archive IS NOT NULL
                     AND d.stored_path IS NOT NULL
-                    AND x.document_id IS NULL
+                    AND (x.document_id IS NULL
+                         -- text erased by a failed re-read (fixed 2026-11-09)
+                         OR (x.char_count = 0
+                             AND x.method IN ('missing', 'error', 'timeout', 'deferred')))
                ORDER BY d.drive_archive, d.id"""
         if limit:
             sql += f" LIMIT {int(limit)}"

@@ -102,6 +102,12 @@ _ELIGIBLE = """
     SELECT d.id, d.stored_path, d.byte_size, d.section
       FROM documents d
       JOIN doc_text x ON x.document_id = d.id AND x.char_count > 0
+                     -- Text read from these bytes, not an earlier copy: the
+                     -- extractor re-queues on extracted_at < downloaded_at, and
+                     -- releasing in that gap let re-extraction find no file and
+                     -- erase the text (24,427 documents, found 2026-11-09).
+                     AND (d.downloaded_at IS NULL OR x.extracted_at >= d.downloaded_at)
+                     AND x.method NOT IN ('error', 'missing', 'timeout', 'deferred')
       JOIN tenders  t ON t.tender_id   = d.tender_id
       JOIN drive_archives a ON a.name = d.drive_archive
      WHERE d.status = 'captured'

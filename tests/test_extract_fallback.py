@@ -175,3 +175,37 @@ def test_a_failed_document_is_not_refetched_every_retry_pass():
     sql, params = ext._retry_clause(now)
     got = [r[0] for r in c.execute(f"SELECT id FROM t WHERE 0 {sql} ORDER BY id", params)]
     assert got == [2, 4, 5]
+
+
+def test_a_failed_read_never_erases_text_already_on_record(tmp_path, monkeypatch):
+    """Found 2026-11-09: 24,427 released documents whose text had been
+    replaced by an empty 'missing' row. A released document downloaded again
+    was re-queued, released again, and re-extraction then found no file. A
+    failed read now records the attempt and keeps the text."""
+    import copy
+    import sqlite3
+    from tenders.config import Config, load_config
+    from tenders.db import init_db
+    raw = copy.deepcopy(load_config().raw)
+    raw["paths"]["db"] = str(tmp_path / "data" / "tenders.db")
+    cfg = Config(raw=raw)
+    monkeypatch.setattr(ext, "load_config", lambda: cfg)
+    monkeypatch.setattr(ext.objstore, "configured", lambda: False)
+    db = cfg.db_path
+    init_db(db, backup=False)
+    conn = sqlite3.connect(db)
+    conn.execute("INSERT INTO tenders (tender_id, source, status, first_seen_at, last_updated_at)"
+                 " VALUES ('T1','scraped','detailed','x','x')")
+    conn.execute("INSERT INTO documents (id, tender_id, filename, section, source, stored_path,"
+                 " status, downloaded_at) VALUES (1,'T1','c.xlsx','Stage summary','scraped',"
+                 " 'data/docs/T1/c.xlsx','captured','2026-11-08T07:21:30+00:00')")
+    conn.execute("INSERT INTO doc_text (document_id, text, method, char_count, extracted_at)"
+                 " VALUES (1,'L1 Rs 4,900','xlsx',11,'2026-11-01T00:00:00+00:00')")
+    conn.commit()
+    conn.close()
+    ext.run_extract(db)
+    conn = sqlite3.connect(db)
+    text, method, n, when = conn.execute(
+        "SELECT text, method, char_count, extracted_at FROM doc_text").fetchone()
+    assert (text, method, n) == ("L1 Rs 4,900", "missing", 11)
+    assert when > "2026-11-08T07:21:30"

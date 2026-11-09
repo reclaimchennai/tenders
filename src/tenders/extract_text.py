@@ -732,6 +732,25 @@ def run_extract(db_path=None, *, limit: int = 0, retry: bool = False,
                     "SELECT text FROM doc_text WHERE document_id=? AND text<>''",
                     (doc_id,),
                 ).fetchone()
+                if prev and not text and method in RETRYABLE_METHODS:
+                    # A failed read never erases text already on record. Found
+                    # 2026-11-09: 24,427 released documents whose text had been
+                    # overwritten with an empty 'missing' or 'error' row. A
+                    # released stage document was downloaded again, retention
+                    # released it again on the strength of the old row before
+                    # re-extraction ran, and re-extraction then found no file
+                    # (a release removes the R2 copy too; Drive holds it) and
+                    # replaced the text with nothing. Only the attempt is
+                    # recorded, so the retry backoff paces the next one; the
+                    # text and the index stay as they were.
+                    conn.execute(
+                        "UPDATE doc_text SET method=?, extracted_at=? WHERE document_id=?",
+                        (method, now_iso(), doc_id))
+                    commit(conn)
+                    processed += 1
+                    bar.update(1)
+                    methods[method] = methods.get(method, 0) + 1
+                    continue
                 conn.execute(
                     "INSERT OR REPLACE INTO doc_text (document_id, text, method, "
                     "char_count, extracted_at) VALUES (?, ?, ?, ?, ?)",

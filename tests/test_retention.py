@@ -310,3 +310,27 @@ def test_an_archive_row_that_does_not_exist_blocks_release(tmp_path, store):
     conn.commit(); conn.close()
     assert retention.discard(_db(tmp_path), dry_run=False)["released"] == 0
     assert (tmp_path / "data" / "docs" / "T1" / "a.pdf").exists()
+
+
+def test_text_older_than_the_bytes_does_not_count_as_extracted(tmp_path, store):
+    """Found 2026-11-09: a stage document downloaded again was released on the
+    strength of the previous copy's text, before re-extraction ran; that then
+    found no file and erased the text. 24,427 documents."""
+    _seed(_db(tmp_path))
+    conn = sqlite3.connect(_db(tmp_path))
+    conn.execute("UPDATE doc_text SET extracted_at='2026-11-01T00:00:00+00:00'")
+    conn.execute("UPDATE documents SET downloaded_at='2026-11-08T07:21:30+00:00'")
+    conn.commit()
+    conn.close()
+    assert retention.discard(_db(tmp_path), dry_run=False)["released"] == 0
+    assert store == []
+
+
+@pytest.mark.parametrize("method", ["error", "missing", "timeout", "deferred"])
+def test_a_failed_extraction_row_does_not_count_as_extracted(tmp_path, store, method):
+    _seed(_db(tmp_path))
+    conn = sqlite3.connect(_db(tmp_path))
+    conn.execute("UPDATE doc_text SET method=?", (method,))
+    conn.commit()
+    conn.close()
+    assert retention.discard(_db(tmp_path), dry_run=False)["released"] == 0
