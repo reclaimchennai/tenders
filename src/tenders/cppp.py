@@ -401,9 +401,12 @@ def run(*, budget_s: float = 1800) -> dict:
                 log.warning("%s for %s: %s", name, tid, exc)
                 conn.rollback()
                 if name == "detail":
-                    conn.execute("UPDATE cppp_tenders SET detailed_at=?, detail_error=?"
-                                 " WHERE tender_id=?", (now_iso(), str(exc)[:200], tid))
-                    conn.commit()
+                    # Retried: a busy moment here ended the whole run (01:19, 9 Nov).
+                    from .series import _retry
+                    msg = str(exc)[:200]
+                    _retry(conn, lambda: conn.execute(
+                        "UPDATE cppp_tenders SET detailed_at=?, detail_error=? WHERE tender_id=?",
+                        (now_iso(), msg, tid)))
                 ok = False
             done += bool(ok)
             failed += not ok
