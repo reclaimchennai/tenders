@@ -57,7 +57,8 @@ class StreetList:
             lidx = self.loose.setdefault(body, {})
             wards = 0
             for w in data["wards"]:
-                m = re.match(r"WARD-0*(\d+)$", w["name"].strip(), re.I)
+                # "WARD-01", "WD-01", "WARD 1", "WARD 01"; not "WARD-OOB", "GOVT".
+                m = re.match(r"(?:WARD|WD)\s*(?:NO\.?)?\s*[-.]?\s*0*(\d+)$", w["name"].strip(), re.I)
                 if not m:
                     continue          # "WARD-OOB", "WAY SIDE": no ward
                 n = int(m.group(1))

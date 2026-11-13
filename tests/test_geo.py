@@ -261,3 +261,65 @@ def test_road_codes_give_the_ward():
     from tenders.geo_streetlist import code_wards
     assert code_wards("Anna Durai 1st Cross Street 009004R0265, Anna Road 009011R0844") == [4, 11]
     assert code_wards("Stuvertpet 1st Cross Street 013012R191") == [12]
+
+
+def test_a_tambaram_municipality_ward_is_trusted_from_2022_only():
+    L = _Layers()
+    L.ward_of[("tambaram", 32)] = "gcc_w064"            # any ward outline will do
+    t = {"organisation_chain": "MAWS||Tambaram Municipality", "title": "Drain in Ward No 32",
+         "published_date": "2024-03-01"}
+    assert geo.locate(L, t)["precision"] == "ward"
+    L.body_unit["tambaram"] = "gcc"
+    g = geo.locate(L, dict(t, published_date="2019-03-01"))
+    assert g["precision"] == "local_body"
+
+
+def test_every_council_s_way_of_writing_a_ward_is_read(tmp_path):
+    import json as _j
+    from tenders.geo_streetlist import StreetList
+    d = tmp_path / "tnurban"
+    d.mkdir()
+    for org, name, wards in (("24", "AVADI CITY MUNICIPAL CORPORATION", ["WARD-OOB", "WD-01"]),
+                             ("21", "MARAIMALAI NAGAR MUNICIPALITY", ["WARD 10", "GOVT"]),
+                             ("25", "TAMBARAM CITY MUNICIPAL CORPORATION", ["WARD-07", "WAY SIDE"])):
+        (d / f"{org}.json").write_text(_j.dumps({"org": org, "name": name, "wards": [
+            {"name": w, "streets": [{"name": "Gandhi Street"}]} for w in wards]}))
+    sl = StreetList(tmp_path, geo.road_key, geo.loose_key, geo.name_key, {"maraimalainagar"})
+    assert {b: c["wards"] for b, c in sl.councils.items()} == {"avadi": 1, "maraimalainagar": 1, "tambaram": 1}
+    assert sl.wards_of("avadi", geo.road_key("Gandhi Street"), "") == {1}
+
+
+def test_a_run_for_some_tenders_leaves_every_other_placement_alone(tmp_path, monkeypatch):
+    """2026-11-13: run(ids=...) for 1,241 tenders removed the other 159,650
+    placements, because the loop had reused the name `ids` for road ids."""
+    import sqlite3 as _sq
+    from types import SimpleNamespace
+
+    from tenders.db import init_db
+    db = tmp_path / "t.db"
+    init_db(db)
+    c = _sq.connect(db)
+    for tid in ("A", "B"):
+        c.execute("INSERT INTO tenders (tender_id, title, source, status, first_seen_at, last_updated_at,"
+                  " organisation_chain, published_date) VALUES (?, 'x', 'scraped', 'detailed', 'x', 'x',"
+                  " 'Corporation of Chennai||x', '2025-01-01')", (tid,))
+    geo.ensure(c)
+    c.execute("INSERT INTO tender_geo (tender_id, precision, computed_at) VALUES ('B', 'ward', '2000')")
+    c.commit()
+    c.close()
+
+    class FakeLayers:
+        roads, pincode, ulb_units = [], {}, {}
+
+        def unit_at(self, *a):
+            return None
+
+    monkeypatch.setattr("tenders.config.load_config", lambda: SimpleNamespace(db_path=db))
+    monkeypatch.setattr(geo, "Layers", FakeLayers)
+    monkeypatch.setattr(geo, "locate", lambda L, t, docs=None: {
+        "precision": "local_body", "body": "gcc", "unit_id": "gcc", "ward": None, "zone": None,
+        "pincode": None, "lat": None, "lng": None, "roads": [], "pois": [], "evidence": None,
+        "source": "title", "source_doc": None, "quote": None})
+    geo.run(ids=["A"], passages_budget_s=0)
+    c = _sq.connect(db)
+    assert {r[0] for r in c.execute("SELECT tender_id FROM tender_geo")} == {"A", "B"}

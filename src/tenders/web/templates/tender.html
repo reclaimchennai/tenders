@@ -418,7 +418,7 @@
                    'zone': 'the zone given in the title, with no usable ward',
                    'local_body': 'the local body that issued it, as a whole',
                    'pincode': 'the work pincode the department entered'}[place.precision] %}
-  {% if place.from_list and place.precision == 'ward' %}{% set plabel = "the ward the council's own street list (TN Urban e-Pay) gives for the street the title names" %}{% endif %}
+  {% if place.from_list and place.precision == 'ward' %}{% set plabel = "the council's own street records (TN Urban e-Pay)" %}{% endif %}
   {% set pname = {'building': 'building', 'street': 'ward', 'ward': 'ward', 'zone': 'zone',
                   'local_body': 'local body', 'pincode': 'pincode'}[place.precision] %}
   <section class="where" aria-labelledby="where-h">
@@ -430,7 +430,7 @@
         <p>Placed by {{ plabel }}{% if place.from_doc %}, in the tender's documents{% if place.doc %}
           (<a href="#doc-{{ place.doc.id }}">{{ place.doc.filename }}</a>){% endif %}{% endif %}{% if place.evidence and place.precision != 'building' %}: “{{ place.evidence|replace('||', ' › ') }}”{% endif %}.
           {% if place.from_doc and place.quote %}<span class="where-quote">The document says: “{{ place.quote }}”</span>{% endif %}
-          {% if place.multi_ward %}The title names more than one ward; the map draws it in the first.{% endif %}
+          {% if place.multi_ward %}The record names more than one ward; the map draws it in the first.{% endif %}
           {% if place.precision == 'pincode' %}That is often the department office's pincode rather than the site's,
           so this says where the tender was issued from at least as much as where the work is.{% endif %}
           {% if place.precision == 'street' %}Streets are drawn in blue; the street was found on the road map

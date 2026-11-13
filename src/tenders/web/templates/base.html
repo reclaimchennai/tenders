@@ -65,8 +65,11 @@
   <meta name="theme-color" content="#0d0f14">
   {% block head_extra %}{% endblock %}
   {# Privacy-respecting analytics: self-hosted Umami on raw, no cookies, no IPs stored,
-     honours GPC/DNT. Loader + rationale: raw:~/projects/umami/ARCHITECTURE.md #}
-  <script defer src="https://analysis.reclaimchennai.city/rc.js" data-website-id="733acf91-188e-475a-8644-262013cb2edc"></script>
+     honours GPC/DNT. Loader + rationale: raw:~/projects/umami/ARCHITECTURE.md
+     async, not defer: deferred scripts and the page's own module scripts run in
+     order, so on 2026-11-13, with raw not answering, every page's map, charts and
+     search waited for this request to time out. async blocks nothing. #}
+  <script async src="https://analysis.reclaimchennai.city/rc.js" data-website-id="733acf91-188e-475a-8644-262013cb2edc"></script>
 </head>
 <body>
 {% if not embed %}

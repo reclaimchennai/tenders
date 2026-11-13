@@ -902,6 +902,14 @@ def locate(layers: Layers, t: dict, docs=None) -> dict | None:
     title = " ".join(x for x in (t.get("title"), t.get("work_description")) if x)
     text = " ".join(x for x in (title, t.get("location")) if x)
     body, own_scheme = body_of(t.get("organisation_chain"))
+    pub_year = int(t["published_date"][:4]) if (t.get("published_date") or "")[:4].isdigit() else 0
+    if body in ("tambaram", "avadi") and not own_scheme and pub_year >= 2022:
+        # The portal kept "Tambaram Municipality" on tenders long after the
+        # corporation's 2022 wards: against the council's street list, such
+        # tenders from 2022 on agree with their title's ward 69% of the time
+        # (157 of 229, as the corporation-labelled ones do, 66%), and those
+        # from before 2022 never (0 of 58). From 2022 the numbers are today's.
+        own_scheme = True
     wards, zones = wards_in(text), zones_in(text)
     out = {"body": body, "ward": None, "zone": None, "unit_id": None, "roads": [], "pois": [],
            "evidence": None, "source": "title", "source_doc": None, "quote": None}
@@ -1148,12 +1156,22 @@ _COLS = ("tender_id, title, work_description, location, pincode, organisation_ch
          " published_date, tender_category, tender_value_num")
 
 
-def _candidates(conn, layers: Layers, *, since: str | None):
+def _candidates(conn, layers: Layers, *, since: str | None, ids: list[str] | None = None):
     """Tenders in scope: a pincode in the CMA, or issued by GCC, Tambaram or
     Avadi. One plain scan, filtered here: an OR across a LIKE and a pincode
     list sends SQLite's planner to the status index (see docs/RECURRING.md)."""
     sql = f"SELECT {_COLS} FROM tenders"
     params: tuple = ()
+    if ids:
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            for row in conn.execute(f"{sql} WHERE tender_id IN ({','.join('?' * len(chunk))})", chunk):
+                t = dict(zip([c.strip() for c in _COLS.split(",")], row))
+                pin = str(t["pincode"] or "").strip()
+                if pin in layers.pincode or body_of(t["organisation_chain"])[0] \
+                        or ulb_of(layers, t["organisation_chain"]):
+                    yield t
+        return
     if since:
         sql += " WHERE last_updated_at >= ?"
         params = (since,)
@@ -1239,9 +1257,11 @@ def _docs_of(reader, tender_id: str) -> list:
     return out
 
 
-def run(*, since: str | None = None, batch: int = 500, passages_budget_s: float = 600) -> dict:
-    """Place every tender in scope (or those updated since ``since``).
-    New documents' work statements are read first, within a budget."""
+def run(*, since: str | None = None, batch: int = 500, passages_budget_s: float = 600,
+        ids: list[str] | None = None) -> dict:
+    """Place every tender in scope (or those updated since ``since``, or just
+    ``ids`` after a fix). New documents' work statements are read first,
+    within a budget."""
     import collections
     from .config import load_config
     from .db import connect
@@ -1280,7 +1300,7 @@ def run(*, since: str | None = None, batch: int = 500, passages_budget_s: float 
         for x in (rows, links, new_roads, plinks, new_pois):
             x.clear()
 
-    for t in _candidates(reader, layers, since=since):
+    for t in _candidates(reader, layers, since=since, ids=ids):
         counts["scope"] += 1
         try:
             g = locate(layers, t, docs=_docs_of(reader, t["tender_id"]))
@@ -1295,7 +1315,7 @@ def run(*, since: str | None = None, batch: int = 500, passages_budget_s: float 
         counts[g["precision"]] += 1
         if g["source"] == "document":
             counts["from_document"] += 1
-        ids = [layers.roads[i]["id"] for i in g["roads"]]
+        road_ids = [layers.roads[i]["id"] for i in g["roads"]]
         for i in g["roads"]:
             rid = layers.roads[i]["id"]
             links.append((t["tender_id"], rid))
@@ -1314,7 +1334,7 @@ def run(*, since: str | None = None, batch: int = 500, passages_budget_s: float 
         org = (t["organisation_chain"] or "").split("||")[0].strip() or None
         year = int(t["published_date"][:4]) if (t["published_date"] or "")[:4].isdigit() else None
         rows.append((t["tender_id"], g["precision"], g["body"], g["unit_id"], g["ward"], g["zone"],
-                     g["pincode"], g["lat"], g["lng"], json.dumps(ids) if ids else None,
+                     g["pincode"], g["lat"], g["lng"], json.dumps(road_ids) if road_ids else None,
                      (g["evidence"] or "")[:300] or None, year, org, t["tender_category"],
                      t["tender_value_num"], VERSION, now, g["source"], g["source_doc"],
                      (g["quote"] or None)))
@@ -1324,7 +1344,10 @@ def run(*, since: str | None = None, batch: int = 500, passages_budget_s: float 
                 log.info("geo: %s", dict(counts))
     flush()
     out = dict(counts)
-    if not since:
+    # Only a full run removes what it did not reach. (On 2026-11-13 a run for
+    # 1,241 ids took this branch because a loop variable had reused the name
+    # `ids`, and removed every other tender's placement.)
+    if since is None and ids is None:
         # Placements from an earlier version that this run did not reach
         # (out of scope now) would linger; a full run replaces them.
         _retry(writer, lambda: writer.execute(
