@@ -719,7 +719,8 @@ def payload(conn, series_id: str) -> dict | None:
     if cur:
         out.update(note=cur.get("note"), points=cur.get("points", []),
                    quantities=cur.get("quantities", []), external=cur.get("external"),
-                   curated_notes=cur.get("notes", {}))
+                   curated_notes=cur.get("notes", {}),
+                   breaks={str(k): v for k, v in (cur.get("breaks") or {}).items()})
     out["changes"] = condition_changes(years, out["item_defs"], out.get("curated_notes") or {})
     return out
 

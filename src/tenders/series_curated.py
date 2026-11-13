@@ -47,8 +47,30 @@ BICYCLES = {
         {"fy": 2025, "item": "girl", "kind": "final", "value": 4760, "pre_tax": 4250,
          "tender_id": "2025_DBCW_574802_1", "doc_id": 58526,
          "quote": "Girl's Rs.4760/-(Basic price Rs.4250+IGST 12% Rs.510)"},
+        # 2026-27: the bicycle alone, so the line compares with the years
+        # before; the set with helmet and water bottle is in the notes.
+        {"fy": 2026, "item": "boy", "kind": "final", "source": "Purchase Committee record", "value": 4587.45, "pre_tax": 4369,
+         "tender_id": "2026_DBCW_698548_1", "doc_id": 5680235,
+         "quote": ("9th round Dt:12.11.2026: Modern Bicycle - Boys (Hero VIPER 26T), fully "
+                   "assembled 4,369.00 5% 218.45 4,587.45")},
+        {"fy": 2026, "item": "girl", "kind": "final", "source": "Purchase Committee record", "value": 4457.57, "pre_tax": 4245.30,
+         "tender_id": "2026_DBCW_698548_1", "doc_id": 5680235,
+         "quote": ("9th round Dt:12.11.2026: Modern Bicycle - Girls (Hero AVIRA 26T), fully "
+                   "assembled 4,245.30 5% 212.27 4,457.57")},
     ],
+    # Years where what is bought changed, so a bid is not comparable with the
+    # year before's: the chart starts a new line and the table gives no change.
+    "breaks": {
+        2026: "each item is now a set with a helmet and a water bottle (see notes)",
+    },
     "quantities": [
+        {"fy": 2026, "tender_id": "2026_DBCW_698548_1", "doc_id": 5680235,
+         "boy": 237133, "girl": 295255, "total": 532388, "value": 2761977730,
+         "basis": ("The Purchase Committee's resolution of 12 November 2026: \"the entire "
+                   "tendered quantity of 2,37,133 Boys' and 2,95,255 Girls' Modern Bicycles along "
+                   "with Helmet and Water Bottle\" from Hero Cycles; \"the total amount required "
+                   "for 5,32,388 sets is Rs.276,19,77,730\". Value is for the sets (bicycle, "
+                   "helmet and water bottle).")},
         {"fy": 2025, "tender_id": "2025_DBCW_574802_1", "doc_id": 58526,
          "boy": 164704 + 74263, "girl": 205109 + 89941, "total": 534017,
          "value": 2575376300,
@@ -84,9 +106,30 @@ BICYCLES = {
             "Hero Ecotech, a third bidder, was L3 on both items and rejected at the financial stage.",
         ],
         "2026_DBCW_698548_1": [
-            ("Fixed rates not yet set. In each of the two previous years they came out 9% to 14% "
-             "below the L1 bid, and in 2025-26 equal to the year before's."),
-            "Tendered as a rate contract, with an earnest money deposit half the previous two years'.",
+            ("Not compared with earlier years' bids: from 2026-27 each item is a set, the bicycle "
+             "with a helmet and a water bottle, and the bids are for the set. The fixed price shown "
+             "for this year is the bicycle alone, from the Purchase Committee's item-wise "
+             "break-up, and is comparable with earlier years' fixed prices."),
+            ("Price agreed on 12 November 2026 after nine rounds of negotiation with the L1 bidder, "
+             "Hero Cycles (financial summary, signed by the Director of Backward Classes Welfare). "
+             "Per set of bicycle, helmet and water bottle, all-inclusive: boy's Rs 5,260 and girl's "
+             "Rs 5,130, against Hero's quoted Rs 7,235.10 and Rs 7,476.60 (27.29% and 31.38% lower)."),
+            ("The bicycle alone: boy's Rs 4,369 + 5% GST = Rs 4,587.45, girl's Rs 4,245.30 + 5% GST "
+             "= Rs 4,457.57. The basic prices are Rs 6 and Rs 4.70 below 2025-26's (Rs 4,375 and "
+             "Rs 4,250), as the Committee notes; the GST on a bicycle is 5% now against 12% then. "
+             "Helmet Rs 475 + 18% and water bottle Rs 95 + 18% are new this year."),
+            ("The Committee negotiated because Hero's quoted rates came to Rs 392.32 crore, above "
+             "the Government's administrative sanction of Rs 276.55 crore (G.O.(Ms.) No.43, BC, MBC "
+             "& MW, 21 August 2026). At the agreed prices 5,32,388 sets cost Rs 276.20 crore."),
+            ("Unlike 2024-25 and 2025-26, the whole quantity goes to one maker: the Committee "
+             "resolved to accept Hero's offer \"for the entire tendered quantity\". The portal "
+             "records Avon Cycles (L2) and S.K. Bikes (L3) as rejected at the financial stage "
+             "on 12 November. Tendered as a rate contract this year, not a fixed rate contract."),
+            ("The three quotes per set before GST were within 3.2% of one another: boy's Rs 6,820 "
+             "(Hero), Rs 6,992 (S.K. Bikes), Rs 7,020 (Avon); girl's Rs 7,050 (Hero), Rs 7,173 "
+             "(Avon), Rs 7,272 (S.K. Bikes)."),
+            ("Purchase orders follow only after the security deposit, the agreement and approval "
+             "of revised helmet and water-bottle samples."),
         ],
     },
     # Figures from outside the portal, shown apart from the archive's own and

@@ -83,22 +83,30 @@
     var anyItems = d.years.some(function (y) { return Object.keys(y.items).length; });
     defs.forEach(function (def, i) {
       var col = T.series[i % T.series.length];
-      var bid = d.years.map(function (y) {
+      var brk = d.breaks || {};
+      var firstBreak = Object.keys(brk).map(Number).sort()[0];
+      var bidAll = d.years.map(function (y) {
         var it = y.items[def.key];
         return it && it.l1 && it.l1.rate_with_tax != null ? {
           fy: y.fy, x: y.x, v: it.l1.rate_with_tax, tender: y.tender_id,
           tip: (def.label || def.key) + ", " + fyLabel(y.fy) + ": L1 bid " +
             inr(it.l1.rate_with_tax, true) + " (" + it.l1.bidder + ")" } : null;
       }).filter(Boolean);
+      // A year where the item changed (d.breaks) starts its own line: a set
+      // with a helmet is not the bicycle alone, and one line would draw a rise.
+      var bid = bidAll.filter(function (p) { return !firstBreak || p.fy < firstBreak; });
+      var bidNew = bidAll.filter(function (p) { return firstBreak && p.fy >= firstBreak; });
       if (bid.length) out.push({ label: (def.label || def.key) + ": lowest bid", color: col,
                                  dash: "", marker: "dot", pts: bid });
+      if (bidNew.length) out.push({ label: (def.label || def.key) + ": lowest bid, new item from " +
+                                      fyLabel(firstBreak), color: col, dash: "2 3", marker: "dot", pts: bidNew });
       var fin = (d.points || []).filter(function (p) { return p.item === def.key; })
         .map(function (p) {
           return { fy: p.fy, v: p.value, tender: p.tender_id, doc: p.doc_id,
                    tip: (def.label || def.key) + ", " + fyLabel(p.fy) + ": fixed price " +
-                     inr(p.value) + " (purchase order)" };
+                     inr(p.value) + " (" + (p.source || "purchase order") + ")" };
         });
-      if (fin.length) out.push({ label: (def.label || def.key) + ": price fixed in purchase order",
+      if (fin.length) out.push({ label: (def.label || def.key) + ": price fixed after negotiation",
                                  color: col, dash: "6 4", marker: "diamond", pts: fin });
     });
     if (!anyItems) {
@@ -219,18 +227,22 @@
         var it = y.items[k], l1 = it.l1;
         if (!l1) return;
         var fin = (d.points || []).filter(function (p) { return p.item === k && p.fy === y.fy; })[0];
-        var ch = pct(l1.rate_with_tax, prevL1[k]);
+        var brk = (d.breaks || {})[String(y.fy)];
+        var ch = brk ? null : pct(l1.rate_with_tax, prevL1[k]);
         prevL1[k] = l1.rate_with_tax;
         cells.push('<div class="st-item"><b>' + esc(labelOf[k] || it.item) + "</b>: L1 " +
           inr(l1.rate_with_tax, true) + ' <span class="st-sub">(' + esc(l1.bidder) +
           (it.tax_pct != null ? ", tax " + it.tax_pct + "%" : "") + ")</span>" +
           (fin ? '<br><span class="st-fin">Fixed ' + inr(fin.value) +
-            (fin.doc_id ? ' <a href="/doc/' + fin.doc_id + '" title="' + esc(fin.quote) + '">purchase order</a>' : "") +
+            (fin.doc_id ? ' <a href="/doc/' + fin.doc_id + '" title="' + esc(fin.quote) + '">' +
+              esc(fin.source || "purchase order") + "</a>" : "") +
             "</span>" : "") + "</div>");
         if (ch != null) changes.push('<div class="' + (ch > 0 ? "st-up" : "st-down") + '">' +
           esc(labelOf[k] || k) + " " + (ch > 0 ? "+" : "") + ch + "%</div>");
       });
       if (!cells.length && y.l1_value) cells.push("Lowest bid " + inrShort(y.l1_value));
+      if ((d.breaks || {})[String(y.fy)]) changes.push('<div class="st-sub">Not compared: ' +
+        esc(d.breaks[String(y.fy)]) + "</div>");
       var q = qty[y.fy];
       var notes = (d.changes[y.tender_id] || []).slice();
       if (q) notes.push((q.partial ? "Ordered (partial count): " : "Ordered: ") +
