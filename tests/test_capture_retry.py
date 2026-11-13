@@ -261,3 +261,24 @@ def test_the_soonest_to_close_is_swept_first(conn, cfg, monkeypatch):
 
     CR.run_due_captures(conn, object(), cfg, limit=1)
     assert calls == ["SOON"], "the tender about to vanish must go first"
+
+
+def test_a_newly_published_tender_is_not_left_behind_every_earlier_closing(conn):
+    """2026_CUMTA_725674_1 waited 1,329th of 1,811 due with its documents never
+    tried: closing order put every tender closing before 27 November first.
+    A few slots per sweep go to never-tried tenders, newest first; the rest
+    keep the closing order."""
+    soon = (NOW + timedelta(days=3)).isoformat()
+    late = (NOW + timedelta(days=14)).isoformat()
+    for i in range(12):
+        add_tender(conn, f"OLD{i:02d}", status="detailed", closing=soon)
+        conn.execute("INSERT INTO documents (tender_id, filename, section, status, download_url,"
+                     " last_attempt_at) VALUES (?, 'f.pdf', 'Notice', 'failed', 'u', ?)",
+                     (f"OLD{i:02d}", NOW.isoformat()))
+    add_tender(conn, "NEW", status="detailed", closing=late)
+    conn.execute("INSERT INTO documents (tender_id, filename, section, status, download_url)"
+                 " VALUES ('NEW', 'Tendernotice_1.pdf', 'NIT Document', 'pending', 'u')")
+    conn.commit()
+    ids = [r["tender_id"] for r in CR.due_rows(conn, 10)]
+    assert ids[0] == "NEW" and len(ids) == 10
+    assert ids[1:] == [f"OLD{i:02d}" for i in range(9)]

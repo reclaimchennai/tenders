@@ -108,6 +108,49 @@ _DUE_TENDERS_SQL = f"""
 """
 
 
+# A share of each batch for tenders whose documents have never been tried,
+# newest first. Closing-date order alone made a tender published with a two
+# week window wait behind every tender closing before it: on 2026-11-13,
+# 2026_CUMTA_725674_1 was 1,329th of 1,811 due, about 15 hours away, with its
+# documents untried since discovery. Nothing was being lost (no linked
+# document left pending at close since October; the nearest-closing due tender
+# was three days out), so the rest of the batch keeps the closing order.
+FRESH_SLOTS = 3
+# Two plain queries joined here rather than one: ordering tenders by
+# first_seen_at with an EXISTS on documents walked the whole tenders table
+# (19 s). The pending, never-tried documents are a few thousand rows, reached
+# through the status index; the tenders are then looked up by key.
+_FRESH_DOCS_SQL = """
+    SELECT DISTINCT tender_id FROM documents
+    WHERE status = 'pending' AND download_url IS NOT NULL AND last_attempt_at IS NULL
+"""
+_FRESH_TENDERS_SQL = f"""
+    SELECT t.tender_id, t.detail_url, t.capture_attempts, t.first_seen_at
+    FROM tenders t
+    WHERE t.tender_id = ?
+      AND t.detail_url IS NOT NULL
+      AND (t.next_capture_at IS NULL
+           OR datetime(t.next_capture_at) <= datetime('now'))
+      AND {_IS_OPEN}
+"""
+
+
+def due_rows(conn, limit: int) -> list:
+    """This sweep's tenders: up to FRESH_SLOTS never-tried ones, newest
+    first, then the closing-soonest fill the rest."""
+    fresh = []
+    for (tid,) in conn.execute(_FRESH_DOCS_SQL).fetchall():
+        r = conn.execute(_FRESH_TENDERS_SQL, (tid,)).fetchone()
+        if r is not None:
+            fresh.append(r)
+    fresh.sort(key=lambda r: r["first_seen_at"] or "", reverse=True)
+    fresh = fresh[:min(FRESH_SLOTS, limit)]
+    seen = {r["tender_id"] for r in fresh}
+    rest = [r for r in conn.execute(_DUE_TENDERS_SQL, (limit,)).fetchall()
+            if r["tender_id"] not in seen]
+    return list(fresh) + rest[:max(0, limit - len(fresh))]
+
+
 def _is_complete(conn, tender_id: str) -> bool:
     row = conn.execute("SELECT status FROM tenders WHERE tender_id = ?",
                        (tender_id,)).fetchone()
@@ -168,13 +211,13 @@ def run_due_captures(conn, client, cfg, *, limit: int = 10, progress=None) -> di
     has its schedule cleared — done, stop asking. One that is still incomplete
     is rescheduled one step further along the progressive backoff. Nothing is
     ever silently dropped: a tender not reached this sweep (the batch cap) is
-    simply still due and is first in line next time, since the query orders by
-    how overdue it is.
+    simply still due and is first in line next time (see due_rows for the
+    order).
     """
     from .pipeline import fetch_and_store_detail
 
     _p = progress or (lambda m: log.debug(m))
-    rows = conn.execute(_DUE_TENDERS_SQL, (limit,)).fetchall()
+    rows = due_rows(conn, limit)
     attempted = completed = 0
     for row in rows:
         tender_id = row["tender_id"]
