@@ -717,6 +717,7 @@ def tender_detail(request: Request, tender_id: str):
          "estimate_doc": _estimate_doc(tender, docs),
          "corrigenda": corrigenda, "corr_history": corr_history,
          "award": award, "portal": portal, "cmrl": _cmrl_site(conn, tender_id),
+         "place": _place(conn, tender_id),
          "bids": bids, "stages": _stages(tender),
          "statutory": statutory_findings, "series_id": series_id,
          # Computed here and not in the template: it reads raw_json, which this
@@ -724,6 +725,15 @@ def tender_detail(request: Request, tender_id: str):
          "crit_dates": critical_dates(tender),
          "og": og_meta(tender, flag_hours, len(docs))},
     )
+
+
+def _place(conn, tender_id: str) -> dict | None:
+    from .mapthumb import place
+    try:
+        return place(conn, tender_id)
+    except Exception:  # noqa: BLE001 - a map fault must not take the tender page down
+        log.exception("map placement for %s", tender_id)
+        return None
 
 
 CPPP = "https://eprocure.gov.in"
@@ -976,8 +986,8 @@ def tender_map(request: Request):
     return templates.TemplateResponse(request, "map.html", {"geo_v": geo_v})
 
 
-def _map_args(year_from, year_to, org, cat):
-    return (year_from or None, year_to or None, org or None, cat or None)
+def _map_args(year_from, year_to, org, cat, firm=""):
+    return (year_from or None, year_to or None, org or None, cat or None, firm.strip() or None)
 
 
 @app.get("/api/map/meta")
@@ -987,28 +997,30 @@ def api_map_meta():
 
 
 @app.get("/api/map/units")
-def api_map_units(year_from: int = 0, year_to: int = 0, org: str = "", cat: str = ""):
+def api_map_units(year_from: int = 0, year_to: int = 0, org: str = "", cat: str = "",
+                  firm: str = ""):
     from .mapdata import units
-    a = _map_args(year_from, year_to, org, cat)
+    a = _map_args(year_from, year_to, org, cat, firm)
     return JSONResponse(cached(("map-units",) + a, 600.0, lambda: units(_reader(), *a)))
 
 
 @app.get("/api/map/roads")
-def api_map_roads(year_from: int = 0, year_to: int = 0, org: str = "", cat: str = ""):
+def api_map_roads(year_from: int = 0, year_to: int = 0, org: str = "", cat: str = "",
+                  firm: str = ""):
     from .mapdata import roads
-    a = _map_args(year_from, year_to, org, cat)
+    a = _map_args(year_from, year_to, org, cat, firm)
     return JSONResponse(cached(("map-roads",) + a, 600.0, lambda: roads(_reader(), *a)))
 
 
 @app.get("/api/map/list")
 def api_map_list(unit: str = "", road: int | None = None, zone: str = "", pin: str = "",
                  year_from: int = 0, year_to: int = 0, org: str = "", cat: str = "",
-                 offset: int = Query(0, ge=0)):
+                 firm: str = "", offset: int = Query(0, ge=0)):
     from .mapdata import tenders
-    a = _map_args(year_from, year_to, org, cat)
+    a = _map_args(year_from, year_to, org, cat, firm)
     return JSONResponse(tenders(_reader(), unit=unit or None, road=road, zone=zone or None,
                                 pin=pin or None, year_from=a[0], year_to=a[1], org=a[2],
-                                cat=a[3], offset=offset))
+                                cat=a[3], firm=a[4], offset=offset))
 
 
 @app.get("/api/series")

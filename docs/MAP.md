@@ -26,3 +26,21 @@ Traps:
 - Road geometries can carry a third coordinate; a few ward outlines are
   invalid and are repaired with `buffer(0)` at load.
 - The outline file is versioned by its own mtime (`geo_v`), not `js_v`.
+
+## Features on top of the placements
+
+- **Tender page "Where"** (`web/mapthumb.py`): the placement in words, the
+  evidence, and an inline SVG drawn from `cma_units.json` (whole pixels, 2px
+  decimation; 15–50 KB). Links to the selection on `/db/map` that holds the
+  tender, with how many others it holds. A pincode placement says it is often
+  the office's. Failure is logged and the section dropped, never a 500.
+- **Address = state** on `/db/map`: `from`, `to`, `org`, `cat`, `firm`,
+  `metric`, and one of `unit` / `road` / `zone` / `pin`. A selection from the
+  address is listed and zoomed to.
+- **Find a place**: every outline, GCC zone, outline-less municipality and each
+  street in the current selection (one entry per street name per ward).
+- **Play year by year**: fetches every year in the chosen range first and colours
+  all of them on one scale set by the busiest year; restores the range after.
+- **Bidder** (`firm`): tenders the firm *bid on* per `tender_bids.bidder`
+  (NOCASE, the same match as `/browse?bidder=`), linked from that browse page.
+  Spelling variants of one firm are not merged (data rules).

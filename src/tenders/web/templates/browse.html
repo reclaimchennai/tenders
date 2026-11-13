@@ -200,6 +200,8 @@
 <section id="results">
   <div class="sechead"><h2>Tenders</h2>
     {% if pag_t %}<span class="count">{{ "{:,}".format(pag_t.total) }} found</span>{% endif %}
+    {% if bidder %}<a class="count" href="/db/map?firm={{ bidder|urlencode }}"
+       title="The Chennai-area tenders this bidder bid on, on the map">See on the map</a>{% endif %}
     {{ watch_button(qs) }}</div>
   {% if tenders %}
     <ul class="results" id="results-list" data-qs="{{ qs }}" data-next="2"

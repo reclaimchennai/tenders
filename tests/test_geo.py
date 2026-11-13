@@ -96,3 +96,65 @@ def test_a_ward_whose_zone_disagrees_is_not_trusted_nor_the_zone():
     assert g["precision"] == "local_body"
     g = geo.locate(L, {"organisation_chain": "Corporation of Chennai||x", "title": "Repairs in Zone-6"})
     assert g["precision"] == "zone"
+
+
+# --- The tender page's "Where" and the map's bidder filter -------------------
+
+import sqlite3
+
+from tenders.web import mapdata, mapthumb
+
+
+def _units_fixture():
+    sq = lambda x0, y0, d: [[[x0, y0], [x0 + d, y0], [x0 + d, y0 + d], [x0, y0 + d], [x0, y0]]]
+    feats = {
+        "gcc_w064": ({"id": "gcc_w064", "g": "ward", "b": "gcc", "w": "64", "z": "VI"}, sq(80.20, 13.10, 0.02)),
+        "gcc_w065": ({"id": "gcc_w065", "g": "ward", "b": "gcc", "w": "65", "z": "VI"}, sq(80.22, 13.10, 0.02)),
+        "far": ({"id": "far", "g": "ward", "b": "gcc", "w": "1", "z": "I"}, sq(81.0, 14.0, 0.02)),
+        "pin_600035": ({"id": "pin_600035", "g": "pincode", "n": "600035"}, sq(80.2, 13.1, 0.05)),
+    }
+    return {k: (p, r, mapthumb._bbox(r)) for k, (p, r) in feats.items()}
+
+
+def _db():
+    c = sqlite3.connect(":memory:")
+    c.row_factory = sqlite3.Row
+    geo.ensure(c)
+    c.execute("CREATE TABLE tender_bids (tender_id TEXT, bid_number TEXT, bidder TEXT)")
+    c.execute("CREATE TABLE tenders (tender_id TEXT, title TEXT, published_date TEXT,"
+              " tender_value_num REAL, status TEXT, awarded_to TEXT)")
+    c.executemany("INSERT INTO tenders (tender_id) VALUES (?)", [("A",), ("B",), ("C",), ("D",)])
+    c.executemany("INSERT INTO tender_geo (tender_id, precision, body, unit_id, ward, zone, pincode,"
+                  " evidence, year) VALUES (?,?,?,?,?,?,?,?,?)", [
+                      ("A", "street", "gcc", "gcc_w064", "64", "VI", None, "GKM COLONY 34TH STREET", 2024),
+                      ("B", "ward", "gcc", "gcc_w064", "64", "VI", None, "Div-64", 2025),
+                      ("C", "zone", "gcc", None, None, "VI", None, "Zone-6", 2025),
+                      ("D", "pincode", None, None, None, None, "600035", "pincode 600035", 2025)])
+    c.execute("INSERT INTO geo_roads VALUES (7, 'GKM Colony 34th Street', NULL, 'gcc_w064',"
+              " '[[80.205, 13.105], [80.215, 13.115]]')")
+    c.execute("INSERT INTO tender_geo_roads VALUES ('A', 7)")
+    c.executemany("INSERT INTO tender_bids VALUES (?, '1', ?)", [("A", "Sri Ram Constructions"), ("D", "x")])
+    return c
+
+
+def test_where_names_the_ward_the_street_and_how_it_was_placed(monkeypatch):
+    monkeypatch.setattr(mapthumb, "_units", _units_fixture)
+    c = _db()
+    p = mapthumb.place(c, "A")
+    assert p["where"] == "GCC ward 64, zone VI" and p["streets"] == ["GKM Colony 34th Street"]
+    assert p["map_url"] == "/db/map?unit=gcc_w064" and p["others"] == 1   # B, same ward
+    # The ward is filled, the street drawn, the far ward left out of the frame.
+    assert p["svg"].count("<path") == 3 and 'stroke="#2f6bff"' in p["svg"]
+    assert mapthumb.place(c, "C")["map_url"] == "/db/map?zone=VI"
+    assert mapthumb.place(c, "C")["svg"]          # zone VI drawn as its wards
+    assert mapthumb.place(c, "D")["where"] == "Pincode 600035"
+    assert mapthumb.place(c, "nope") is None
+
+
+def test_the_map_counts_only_the_tenders_a_bidder_bid_on():
+    c = _db()
+    u = mapdata.units(c, firm="SRI RAM CONSTRUCTIONS")
+    assert u["placed"] == 1 and u["units"]["gcc_w064"][3] == 1
+    assert mapdata.tenders(c, unit="gcc_w064", firm="nobody")["total"] == 0
+    assert [r["id"] for r in mapdata.tenders(c, unit="gcc_w064", firm="sri ram constructions")["rows"]] == ["A"]
+    assert len(mapdata.roads(c, firm="Sri Ram Constructions")["features"]) == 1

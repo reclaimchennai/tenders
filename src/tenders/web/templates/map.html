@@ -22,6 +22,14 @@
       <option value="n">Number of tenders</option>
       <option value="v">Value stated on the portal</option></select></label>
   </div>
+  <div class="tm-tools">
+    <label class="tm-field tm-find"><span>Find a place</span>
+      <input id="tm-find" type="search" list="tm-places" autocomplete="off"
+             placeholder="Ward 64, Mangadu, a street, 600035…"></label>
+    <datalist id="tm-places"></datalist>
+    <button type="button" class="tm-btn" id="tm-play" aria-pressed="false">▶ Play year by year</button>
+    <span class="tm-firm" id="tm-firm" hidden></span>
+  </div>
   <div class="tm-layers" role="group" aria-label="Layers">
     <label><input type="checkbox" data-layer="streets" checked> Streets</label>
     <label><input type="checkbox" data-layer="wards" checked> Corporation wards</label>
@@ -32,7 +40,10 @@
 
   <div class="tm-grid">
     <div class="tm-mapcol">
-      <div class="tm-map" id="tm-map" aria-label="Map of the Chennai Metropolitan Area"></div>
+      <div class="tm-mapwrap">
+        <div class="tm-map" id="tm-map" aria-label="Map of the Chennai Metropolitan Area"></div>
+        <div class="tm-year" id="tm-year" aria-live="polite" hidden></div>
+      </div>
       <div class="tm-legend" id="tm-legend"></div>
       <p class="tm-count" id="tm-count">Loading…</p>
     </div>
@@ -58,6 +69,11 @@
         old scheme, so they are placed at the body, never on the corporation's wards.</li>
       <li><b>Pincode:</b> the work pincode the department entered on the portal. Often the office's
         pincode rather than the site's; off by default, and drawn only when nothing finer exists.</li>
+      <li><b>Bidder:</b> opened from a firm's bids, the map counts the tenders that firm <em>bid on</em>,
+        as the bid record names it, won or lost. Firms whose name is spelled differently on
+        different bids are counted under each spelling.</li>
+      <li><b>Play year by year:</b> every year is coloured on the same scale, set by the busiest year,
+        so a pale year means fewer tenders were placed there, not a different legend.</li>
       <li>Value is the tender value <em>stated on the portal</em>, where one was stated; it is not the
         contract value. A ward's count includes every tender placed in it at street or ward level.</li>
     </ul>

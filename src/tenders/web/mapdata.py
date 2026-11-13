@@ -13,7 +13,7 @@ PRECISIONS = ("street", "ward", "zone", "local_body", "pincode")
 
 
 def _filters(year_from: int | None, year_to: int | None, org: str | None,
-             cat: str | None) -> tuple[str, list]:
+             cat: str | None, firm: str | None = None) -> tuple[str, list]:
     where, params = ["1=1"], []
     if year_from:
         where.append("g.year >= ?")
@@ -27,6 +27,12 @@ def _filters(year_from: int | None, year_to: int | None, org: str | None,
     if cat:
         where.append("g.category = ?")
         params.append(cat)
+    if firm:
+        # Tenders the firm *bid on*, as the bid record names it (the same
+        # match /browse?bidder= makes), whether or not it won.
+        where.append("g.tender_id IN (SELECT tender_id FROM tender_bids"
+                     " WHERE bidder = ? COLLATE NOCASE)")
+        params.append(firm)
     return " AND ".join(where), params
 
 
@@ -58,12 +64,12 @@ def meta(conn) -> dict:
             "computed_at": when, "scope": scope}
 
 
-def units(conn, year_from=None, year_to=None, org=None, cat=None) -> dict:
+def units(conn, year_from=None, year_to=None, org=None, cat=None, firm=None) -> dict:
     """Per outline: [tenders, stated value, tenders stating a value, of
     which placed by street]. Wards carry street and ward placements;
     corporations, municipal wards and panchayats carry body-level ones;
     pincodes the pincode ones; GCC zones their own."""
-    where, params = _filters(year_from, year_to, org, cat)
+    where, params = _filters(year_from, year_to, org, cat, firm)
     out: dict[str, list] = {}
     zones: dict[str, list] = {}
     by_precision = {p: 0 for p in PRECISIONS}
@@ -92,12 +98,12 @@ def units(conn, year_from=None, year_to=None, org=None, cat=None) -> dict:
             "placed": sum(by_precision.values())}
 
 
-def roads(conn, year_from=None, year_to=None, org=None, cat=None) -> dict:
+def roads(conn, year_from=None, year_to=None, org=None, cat=None, firm=None) -> dict:
     """The streets tenders were placed on, as GeoJSON lines with a count."""
-    where, params = _filters(year_from, year_to, org, cat)
+    where, params = _filters(year_from, year_to, org, cat, firm)
     feats = []
-    for rid, name, coords, n, v in conn.execute(
-            f"SELECT r.road_id, r.name, r.coords, count(*), sum(g.value)"
+    for rid, name, coords, n, v, uid in conn.execute(
+            f"SELECT r.road_id, r.name, r.coords, count(*), sum(g.value), r.unit_id"
             f" FROM tender_geo g JOIN tender_geo_roads x ON x.tender_id = g.tender_id"
             f" JOIN geo_roads r ON r.road_id = x.road_id"
             f" WHERE g.precision = 'street' AND {where} GROUP BY r.road_id", params):
@@ -105,15 +111,16 @@ def roads(conn, year_from=None, year_to=None, org=None, cat=None) -> dict:
         if len(c) < 2:
             continue
         feats.append({"type": "Feature", "id": rid,
-                      "properties": {"id": rid, "n": n, "name": name, "v": round(v or 0)},
+                      "properties": {"id": rid, "n": n, "name": name, "v": round(v or 0),
+                                     "u": uid},
                       "geometry": {"type": "LineString", "coordinates": c}})
     return {"type": "FeatureCollection", "features": feats}
 
 
 def tenders(conn, *, unit=None, road=None, zone=None, pin=None, year_from=None,
-            year_to=None, org=None, cat=None, offset=0, limit=50) -> dict:
+            year_to=None, org=None, cat=None, firm=None, offset=0, limit=50) -> dict:
     """The tenders behind one outline, street, zone or pincode, newest first."""
-    where, params = _filters(year_from, year_to, org, cat)
+    where, params = _filters(year_from, year_to, org, cat, firm)
     if road is not None:
         join = " JOIN tender_geo_roads x ON x.tender_id = g.tender_id AND x.road_id = ?"
         params = [int(road)] + params

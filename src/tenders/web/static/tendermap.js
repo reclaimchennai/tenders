@@ -22,9 +22,13 @@ const STREET_LIGHT = "#2f6bff", STREET_DARK = "#7aa5ff";
 
 const root = document.getElementById("tender-map");
 const $ = (id) => document.getElementById(id);
-const state = { from: 0, to: 0, org: "", cat: "", metric: "n", sel: null, offset: 0 };
+const state = { from: 0, to: 0, org: "", cat: "", firm: "", metric: "n", sel: null, offset: 0 };
 let map, units, meta, counts = { units: {}, zones: {} }, streets = { type: "FeatureCollection", features: [] };
 let breaks = [1, 2, 5, 10, 20, 50];
+let years = [], unitById = new Map(), places = new Map();
+let playing = null, lockMax = null;   // year-by-year playback: one scale for every year
+const BODY_SHORT = { gcc: "GCC", tambaram: "Tambaram", avadi: "Avadi" };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function isDark() {
   const t = document.documentElement.dataset.theme;
@@ -54,12 +58,13 @@ function fmtRs(v) {
 }
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
-function query(extra = {}) {
+function query(extra = {}, from = state.from, to = state.to) {
   const p = new URLSearchParams();
-  if (state.from) p.set("year_from", state.from);
-  if (state.to) p.set("year_to", state.to);
+  if (from) p.set("year_from", from);
+  if (to) p.set("year_to", to);
   if (state.org) p.set("org", state.org);
   if (state.cat) p.set("cat", state.cat);
+  if (state.firm) p.set("firm", state.firm);
   Object.entries(extra).forEach(([k, v]) => v != null && v !== "" && p.set(k, v));
   return p.toString();
 }
@@ -145,6 +150,7 @@ function applyCounts() {
     if (!id.startsWith("pin_") && v > max) max = v;
     map.setFeatureState({ source: "units", id }, { n: a[0], v: a[1] });
   });
+  if (lockMax) max = state.metric === "v" ? lockMax.v : lockMax.n;
   breaks = state.metric === "v" ? niceBreaks(max / 1e5).map((b) => b * 1e5) : niceBreaks(max);
   ["wards", "ulb", "panchayat", "pincode"].forEach((k) => map.getLayer(`f-${k}`) && map.setPaintProperty(`f-${k}`, "fill-color", fillColor()));
   map.getSource("streets").setData(streets);
@@ -163,8 +169,9 @@ function countLine() {
   const b = counts.by_precision || {};
   const total = counts.placed || 0;
   const pct = (n) => (total ? Math.round((100 * n) / total) : 0);
-  const sc = meta.scope ? ` of ${fmtN(meta.scope)} tenders in scope` : "";
-  $("tm-count").innerHTML = `<b>${fmtN(total)}</b> tenders placed${sc} for this selection: `
+  const sc = meta.scope && !state.firm ? ` of ${fmtN(meta.scope)} tenders in scope` : "";
+  const who = state.firm ? `Tenders <b>${esc(state.firm)}</b> bid on: ` : "";
+  $("tm-count").innerHTML = `${who}<b>${fmtN(total)}</b> tenders placed${sc} for this selection: `
     + ["street", "ward", "zone", "local_body", "pincode"].map((p) => `${fmtN(b[p] || 0)} by ${PRECISION_LABEL[p]} (${pct(b[p] || 0)}%)`).join(", ")
     + ".";
 }
@@ -176,7 +183,164 @@ async function refresh() {
   counts = u; streets = r;
   applyCounts();
   countLine();
-  if (state.sel) list(state.sel, 0); else overview();
+  buildPlaces();
+  if (state.sel) await list(state.sel, 0); else overview();
+}
+
+/* The page's state in its address, so a view can be shared or bookmarked and
+   a tender page can link straight to its ward. */
+function syncUrl() {
+  if (playing) return;
+  const p = new URLSearchParams();
+  if (state.from && +state.from !== years[0]) p.set("from", state.from);
+  if (state.to && +state.to !== years[years.length - 1]) p.set("to", state.to);
+  ["org", "cat", "firm"].forEach((k) => state[k] && p.set(k, state[k]));
+  if (state.metric !== "n") p.set("metric", state.metric);
+  const s = state.sel;
+  if (s) {
+    if (s.road != null) p.set("road", s.road);
+    else if (s.zone) p.set("zone", s.zone);
+    else if (s.pin) p.set("pin", s.pin);
+    else if (s.unit) p.set("unit", s.unit);
+  }
+  const qs = p.toString();
+  history.replaceState(null, "", location.pathname + (qs ? "?" + qs : ""));
+}
+
+function readUrl() {
+  const u = new URLSearchParams(location.search);
+  const yr = (k) => (years.includes(+u.get(k)) ? +u.get(k) : null);
+  if (yr("from")) state.from = yr("from");
+  if (yr("to")) state.to = yr("to");
+  if (state.from > state.to) [state.from, state.to] = [state.to, state.from];
+  const pick = (sel, v) => {
+    if (!v) return "";
+    if (![...sel.options].some((o) => o.value === v)) sel.insertAdjacentHTML("beforeend", `<option value="${esc(v)}">${esc(v)}</option>`);
+    sel.value = v;
+    return v;
+  };
+  state.org = pick($("tm-org"), u.get("org"));
+  state.cat = pick($("tm-cat"), u.get("cat"));
+  state.firm = (u.get("firm") || "").trim();
+  if (u.get("metric") === "v") state.metric = "v";
+  $("tm-from").value = state.from; $("tm-to").value = state.to; $("tm-metric").value = state.metric;
+  if (u.get("road") && /^\d+$/.test(u.get("road"))) return { road: +u.get("road") };
+  if (u.get("zone")) return { zone: u.get("zone") };
+  if (u.get("pin")) return { pin: u.get("pin") };
+  if (u.get("unit")) return { unit: u.get("unit") };
+  return null;
+}
+
+function firmChip() {
+  const el = $("tm-firm");
+  el.hidden = !state.firm;
+  el.innerHTML = state.firm ? `<span>Bidder: <b>${esc(state.firm)}</b></span>
+    <button type="button" aria-label="Show every bidder">×</button>` : "";
+}
+
+/* The outlines a selection covers: a ward, a GCC zone's wards, a municipality
+   drawn only by its wards, a pincode, or every stretch of a street. */
+function selFeatures(sel) {
+  if (sel.road != null) {
+    const f = streets.features.find((x) => x.id === sel.road);
+    if (!f) return [];
+    return streets.features.filter((x) => x.properties.name === f.properties.name && x.properties.u === f.properties.u);
+  }
+  if (sel.zone) return units.features.filter((f) => f.properties.g === "ward" && f.properties.b === "gcc" && f.properties.z === sel.zone);
+  if (sel.pin) return units.features.filter((f) => f.id === `pin_${sel.pin}`);
+  if (sel.unit && sel.unit.startsWith("ulb:")) {
+    const name = sel.unit.slice(4).toLowerCase() + " ward";
+    return units.features.filter((f) => f.properties.g === "ulb_ward" && (f.properties.n || "").toLowerCase().startsWith(name));
+  }
+  return units.features.filter((f) => f.id === sel.unit);
+}
+
+function focus(sel) {
+  let x0 = 180, y0 = 90, x1 = -180, y1 = -90;
+  const walk = (c) => {
+    if (typeof c[0] === "number") { x0 = Math.min(x0, c[0]); x1 = Math.max(x1, c[0]); y0 = Math.min(y0, c[1]); y1 = Math.max(y1, c[1]); }
+    else c.forEach(walk);
+  };
+  selFeatures(sel).forEach((f) => walk(f.geometry.coordinates));
+  if (x1 < x0) return;
+  map.fitBounds([[x0, y0], [x1, y1]], { padding: 50, maxZoom: sel.road != null ? 15.5 : 14, duration: 700 });
+}
+
+function highlight(sel) {
+  if (!map.getLayer("sel")) return;
+  let f = ["==", ["get", "id"], ""];
+  if (sel && sel.zone) f = ["all", ["==", ["get", "g"], "ward"], ["==", ["get", "b"], "gcc"], ["==", ["get", "z"], sel.zone]];
+  else if (sel && sel.unit && sel.unit.startsWith("ulb:")) f = ["in", ["get", "id"], ["literal", selFeatures(sel).map((x) => x.id)]];
+  else if (sel && (sel.unit || sel.pin)) f = ["==", ["get", "id"], sel.unit || `pin_${sel.pin}`];
+  map.setFilter("sel", f);
+}
+
+function unitLabel(id) {
+  const p = unitById.get(id);
+  if (!p) return id && id.startsWith("ulb:") ? id.slice(4) : id || "";
+  if (p.g === "ward") return `${BODY_SHORT[p.b] || p.b} ward ${p.w}${p.z ? ` (zone ${p.z})` : ""}`;
+  if (p.g === "panchayat") return `${p.n} (village panchayat${p.d ? ", " + p.d : ""})`;
+  if (p.g === "pincode") return `${p.n} (pincode${p.b ? ", " + p.b : ""})`;
+  return p.n || id;
+}
+
+/* "Find a place": every outline on the map, the GCC zones, the municipalities
+   drawn only by their wards, and each street a tender in this selection names. */
+function buildPlaces() {
+  places = new Map();
+  const zones = new Set();
+  units.features.forEach((f) => {
+    const p = f.properties;
+    if (p.g === "cma") return;
+    if (p.g === "pincode") places.set(unitLabel(p.id), { pin: p.n });
+    else places.set(unitLabel(p.id), { unit: p.id });
+    if (p.g === "ward" && p.b === "gcc" && p.z) zones.add(p.z);
+  });
+  [...zones].forEach((z) => places.set(`GCC zone ${z}`, { zone: z }));
+  Object.keys(counts.units).filter((id) => id.startsWith("ulb:"))
+    .forEach((id) => places.set(`${id.slice(4)} (whole municipality)`, { unit: id }));
+  const best = new Map();
+  streets.features.forEach((f) => {
+    const p = f.properties, key = `${p.name} — ${unitLabel(p.u)}`;
+    if (!best.has(key) || best.get(key).n < p.n) best.set(key, { road: p.id, name: p.name, n: p.n });
+  });
+  best.forEach((v, k) => places.set(k, { road: v.road, name: v.name }));
+  $("tm-places").innerHTML = [...places.keys()].sort((a, b) => a.localeCompare(b, "en", { numeric: true }))
+    .map((k) => `<option value="${esc(k)}"></option>`).join("");
+}
+
+async function play() {
+  if (playing) { playing.stop = true; return; }
+  const run = (playing = { stop: false });
+  const btn = $("tm-play"), badge = $("tm-year");
+  btn.setAttribute("aria-pressed", "true"); btn.textContent = "❚❚ Stop";
+  const saved = { from: state.from, to: state.to };
+  const ys = years.filter((y) => y >= +saved.from && y <= +saved.to);
+  badge.hidden = false; badge.textContent = "…";
+  try {
+    // Every year fetched first, so all of them share one colour scale.
+    const data = await Promise.all(ys.map((y) => Promise.all([
+      fetch(`/api/map/units?${query({}, y, y)}`).then((x) => x.json()),
+      fetch(`/api/map/roads?${query({}, y, y)}`).then((x) => x.json())])));
+    lockMax = { n: 0, v: 0 };
+    data.forEach(([u]) => Object.entries(u.units).forEach(([id, a]) => {
+      if (id.startsWith("pin_")) return;
+      lockMax.n = Math.max(lockMax.n, a[0]); lockMax.v = Math.max(lockMax.v, a[1]);
+    }));
+    for (let i = 0; i < ys.length && !run.stop; i++) {
+      [counts, streets] = data[i];
+      state.from = state.to = ys[i];
+      applyCounts(); countLine();
+      badge.textContent = ys[i];
+      await sleep(1400);
+    }
+  } finally {
+    playing = null; lockMax = null;
+    Object.assign(state, saved);
+    badge.hidden = true;
+    btn.setAttribute("aria-pressed", "false"); btn.textContent = "▶ Play year by year";
+    await refresh();
+  }
 }
 
 /* The panel before anything is picked: what is counted only at zone or body level. */
@@ -200,6 +364,7 @@ function overview() {
       `<li><button type="button" data-zone="${esc(k)}">Zone ${esc(k)}</button> <span class="muted">${fmtN(a[0])}</span></li>`).join("") + "</ul>";
   }
   $("tm-panel").innerHTML = h;
+  syncUrl();
 }
 
 function describe(sel) {
@@ -223,7 +388,9 @@ async function list(sel, offset) {
   else if (sel.zone) extra.zone = sel.zone;
   else if (sel.pin) extra.pin = sel.pin;
   else extra.unit = sel.unit;
-  if (map.getLayer("sel")) map.setFilter("sel", ["==", ["get", "id"], sel.unit || (sel.pin ? `pin_${sel.pin}` : "")]);
+  highlight(sel);
+  if (sel.road != null && !sel.name) sel.name = streets.features.find((x) => x.id === sel.road)?.properties.name || "Street";
+  syncUrl();
   const d = await fetch(`/api/map/list?${query(extra)}`).then((x) => x.json());
   const rows = d.rows.map((r) => `<li class="tm-row">
       <a href="/tender/${encodeURIComponent(r.id)}">${esc(r.title || r.id)}</a>
@@ -244,18 +411,31 @@ async function list(sel, offset) {
 
 function wire() {
   ["from", "to", "org", "cat", "metric"].forEach((k) => $(`tm-${k}`).addEventListener("change", (e) => {
+    if (playing) playing.stop = true;
     state[k] = e.target.value;
-    if (k === "metric") { applyCounts(); return; }
+    if (k === "metric") { applyCounts(); syncUrl(); return; }
     refresh();
   }));
+  $("tm-play").addEventListener("click", play);
+  $("tm-firm").addEventListener("click", (e) => {
+    if (!e.target.closest("button")) return;
+    if (playing) playing.stop = true;
+    state.firm = ""; firmChip(); refresh();
+  });
+  $("tm-find").addEventListener("change", (e) => {
+    const s = places.get(e.target.value);
+    if (!s) return;
+    list({ ...s }, 0); focus(s);
+    e.target.value = ""; e.target.blur();
+  });
   document.querySelectorAll(".tm-layers input").forEach((cb) => cb.addEventListener("change", applyVisibility));
   $("tm-panel").addEventListener("click", (e) => {
     const b = e.target.closest("button");
     if (!b) return;
-    if (b.classList.contains("tm-close")) { state.sel = null; map.setFilter("sel", ["==", ["get", "id"], ""]); overview(); return; }
+    if (b.classList.contains("tm-close")) { state.sel = null; highlight(null); overview(); return; }
     if (b.dataset.more) { list(state.sel, Number(b.dataset.more)); return; }
-    if (b.dataset.unit) list({ unit: b.dataset.unit }, 0);
-    if (b.dataset.zone) list({ zone: b.dataset.zone }, 0);
+    const s = b.dataset.unit ? { unit: b.dataset.unit } : b.dataset.zone ? { zone: b.dataset.zone } : null;
+    if (s) { list(s, 0); focus(s); }
   });
   map.on("click", (e) => {
     const s = map.queryRenderedFeatures([[e.point.x - 4, e.point.y - 4], [e.point.x + 4, e.point.y + 4]], { layers: ["streets"] });
@@ -287,7 +467,7 @@ function wire() {
 }
 
 function fillSelects() {
-  const years = Object.keys(meta.years).map(Number).filter((y) => y >= 2000).sort();
+  years = Object.keys(meta.years).map(Number).filter((y) => y >= 2000).sort();
   const opt = (v, t, sel) => `<option value="${v}"${sel ? " selected" : ""}>${t}</option>`;
   $("tm-from").innerHTML = years.map((y, i) => opt(y, y, i === 0)).join("");
   $("tm-to").innerHTML = years.map((y, i) => opt(y, y, i === years.length - 1)).join("");
@@ -301,8 +481,11 @@ async function main() {
   const [ml, u, m] = await Promise.all([loadMapLibre(), fetch(`/static/geo/cma_units.json?v=${v}`).then((r) => r.json()),
                                         fetch("/api/map/meta").then((r) => r.json())]);
   units = u; meta = m;
+  units.features.forEach((f) => unitById.set(f.properties.id, f.properties));
   if (!meta.built) { $("tm-panel").innerHTML = `<p class="muted">The map has not been built yet.</p>`; return; }
   fillSelects();
+  const first = readUrl();
+  firmChip();
   map = new ml.Map({ container: "tm-map", style: isDark() ? STYLE_DARK : STYLE_LIGHT, bounds: CMA_BOUNDS,
     fitBoundsOptions: { padding: 10 }, attributionControl: false, cooperativeGestures: true });
   map.addControl(new ml.AttributionControl({ compact: true,
@@ -312,7 +495,9 @@ async function main() {
   window.tenderMap = map;   // a handle for checks from the console
   await new Promise((r) => map.once("load", r));
   wire();
+  state.sel = first;
   await refresh();
+  if (first) focus(first);
 }
 
 main().catch((e) => { $("tm-panel").innerHTML = `<p class="muted">The map could not load (${esc(e.message)}).</p>`; });

@@ -409,6 +409,35 @@
   </details>
   {% endif %}
 
+  {# Where the work is, as far as the tender's own record says (geo.py,
+     mapthumb.py). The precision is always stated: a pincode is often the
+     office's, and the page must not draw it as if it were the site. #}
+  {% if place %}
+  {% set plabel = {'street': 'a street named in the title', 'ward': 'the ward given in the title',
+                   'zone': 'the zone given in the title, with no usable ward',
+                   'local_body': 'the local body that issued it, as a whole',
+                   'pincode': 'the work pincode the department entered'}[place.precision] %}
+  {% set pname = {'street': 'ward', 'ward': 'ward', 'zone': 'zone', 'local_body': 'local body',
+                  'pincode': 'pincode'}[place.precision] %}
+  <section class="where" aria-labelledby="where-h">
+    <h2 id="where-h">Where</h2>
+    <div class="where-grid">
+      {% if place.svg %}<div class="where-fig">{{ place.svg|safe }}</div>{% endif %}
+      <div class="where-text">
+        <p class="where-name"><b>{{ place.where }}</b>{% if place.streets %}: {{ place.streets|join(', ') }}{% endif %}</p>
+        <p>Placed by {{ plabel }}{% if place.evidence %}: “{{ place.evidence|replace('||', ' › ') }}”{% endif %}.
+          {% if place.multi_ward %}The title names more than one ward; the map draws it in the first.{% endif %}
+          {% if place.precision == 'pincode' %}That is often the department office's pincode rather than the site's,
+          so this says where the tender was issued from at least as much as where the work is.{% endif %}
+          {% if place.precision == 'street' %}Streets are drawn in blue; the street was found on the road map
+          inside the ward the title gives.{% endif %}</p>
+        <p><a href="{{ place.map_url }}">See this {{ pname }} on the tender map</a>{% if place.others %}
+          <span class="muted">· {{ "{:,}".format(place.others) }} other tender{{ 's' if place.others != 1 }} placed there, all years</span>{% endif %}</p>
+      </div>
+    </div>
+  </section>
+  {% endif %}
+
   {# Bought every year: this tender's place in its series (series.py). #}
   {% if series_id %}
   {% with selector=False, highlight=t.tender_id,

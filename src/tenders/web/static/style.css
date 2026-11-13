@@ -2048,3 +2048,23 @@ html[data-theme="dark"] .tm-legend i.tm-street{background:#7aa5ff}
   .tm-panel{max-height:none}
   .tm-map{height:clamp(340px,62vh,520px)}
 }
+
+/* Tender page: Where (mapthumb.py) */
+.where{margin:22px 0 0}
+.where-grid{display:grid;grid-template-columns:minmax(0,320px) minmax(0,1fr);gap:14px 18px;align-items:start}
+.where-fig,.where-text{min-width:0}
+.where-fig{border:1px solid var(--line);border-radius:10px;background:var(--panel)}
+.where-map{display:block;width:100%;height:auto}
+.where-text p{margin:0 0 8px;font-size:14.5px;overflow-wrap:anywhere}
+.where-name{font-size:15.5px}
+@media (max-width:640px){.where-grid{grid-template-columns:minmax(0,1fr)}}
+.tm-tools{display:flex;flex-wrap:wrap;gap:10px 12px;align-items:flex-end;margin:0 0 10px}
+.tm-find{flex:1 1 260px}
+.tm-find input{width:100%;min-width:0;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--text);font:inherit;font-size:14px}
+.tm-btn{border:1px solid var(--line);background:var(--elevated);color:var(--text);border-radius:8px;padding:6px 12px;font:inherit;font-size:14px;cursor:pointer;white-space:nowrap}
+.tm-btn[aria-pressed="true"]{border-color:var(--text)}
+.tm-firm{display:inline-flex;gap:6px;align-items:center;max-width:100%;min-width:0;border:1px solid var(--line);border-radius:999px;padding:4px 6px 4px 12px;font-size:13.5px;background:var(--panel);overflow-wrap:anywhere}
+.tm-firm button{border:0;background:none;color:var(--muted);font-size:18px;line-height:1;cursor:pointer;padding:0 4px}
+.tm-mapwrap{position:relative;min-width:0}
+.tm-year{position:absolute;left:12px;top:10px;font-size:34px;font-weight:700;line-height:1;padding:6px 10px;border-radius:8px;background:var(--panel);color:var(--text);opacity:.92;pointer-events:none}
+.tm-firm[hidden]{display:none}
