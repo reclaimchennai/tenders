@@ -759,9 +759,10 @@ def run_watches(db_path: Path | None = None, *, cfg=None, dry_run: bool = False,
                 watch_queue: list[tuple[dict, dict]] = []   # (payload, commit-info)
                 alert_queue: list[tuple[dict, dict]] = []
 
+                # Read in full first; see the tender_alerts read below.
                 for row in conn.execute(
                         "SELECT * FROM watches WHERE subscription_id=? AND active=1",
-                        (sub["id"],)):
+                        (sub["id"],)).fetchall():
                     watch = dict(row)
                     stats["watches"] += 1
                     last = _parse_iso(watch.get("last_notified_at"))
@@ -790,10 +791,19 @@ def run_watches(db_path: Path | None = None, *, cfg=None, dry_run: bool = False,
                     # floor raised on their behalf and never be seen again.
                     watch_queue[-1][1]["hwm_matches"] = matches
 
+                # Watch bookkeeping is committed before the alerts are read, and
+                # the alerts are read in full before any is written. Writing
+                # while this SELECT's cursor was still open kept its snapshot
+                # alive across every detect_changes(), so any commit elsewhere
+                # in that time made the UPDATE fail with SQLITE_BUSY_SNAPSHOT:
+                # subscription 2 failed 704 passes running from 2026-11-10,
+                # and its owner received no alerts for three days.
+                conn.commit()
                 changed: list[tuple[dict, list[str]]] = []
-                for row in conn.execute(
-                        "SELECT * FROM tender_alerts WHERE subscription_id=? AND active=1",
-                        (sub["id"],)):
+                alert_rows = conn.execute(
+                    "SELECT * FROM tender_alerts WHERE subscription_id=? AND active=1",
+                    (sub["id"],)).fetchall()
+                for row in alert_rows:
                     alert = dict(row)
                     stats["alerts"] += 1
                     events, baseline = detect_changes(
@@ -846,6 +856,9 @@ def run_watches(db_path: Path | None = None, *, cfg=None, dry_run: bool = False,
                     if result.ok:
                         stats["pushes"] += 1
                         _commit_sent(conn, info, now_utc)
+                    # Committed before the next push request goes out, so the
+                    # write lock is never held while a push service answers.
+                    conn.commit()
                     if result.action in ("delete", "backoff"):
                         break
                 conn.commit()
