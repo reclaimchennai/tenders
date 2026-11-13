@@ -104,6 +104,9 @@ def _timed_chunks(items: list, *, first: int = 50, most: int | None = None,
         yield chunk
         i += len(chunk)
         took = clock() - t0
+        if took > 5 * target_s:
+            log.warning("fts: a %d-row transaction held the write lock %.1fs",
+                        len(chunk), took)
         if took < target_s / 2:
             n = min(most, n * 2)
         elif took > target_s * 2:

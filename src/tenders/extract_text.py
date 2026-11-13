@@ -68,6 +68,8 @@ OCR_BUDGET_S = 600
 
 # Guard against a single corrupt/generated file producing runaway text.
 MAX_TEXT_CHARS = 8_000_000
+# A per-document write transaction longer than this is logged.
+SLOW_WRITE_S = 5.0
 
 # Documents handed to one worker pool before it is torn down and recreated.
 # Tearing the pool down periodically is what recycles workers; the obvious
@@ -725,6 +727,7 @@ def run_extract(db_path=None, *, limit: int = 0, retry: bool = False,
                 # with nothing committed. begin_immediate takes the write lock
                 # first and turns that contention into a survivable wait.
                 begin_immediate(conn)
+                held_from = time.monotonic()
                 # Read before overwriting: with an external-content index this
                 # is the last moment the previously indexed text exists, and
                 # FTS5 needs it back verbatim to unpick the old terms.
@@ -763,6 +766,13 @@ def run_extract(db_path=None, *, limit: int = 0, retry: bool = False,
                 # hold the single write lock across minutes of OCR and block the
                 # live scraper. WAL + synchronous=NORMAL makes these cheap.
                 commit(conn)
+                held = time.monotonic() - held_from
+                if held > SLOW_WRITE_S:
+                    # Measured, so the next fix is aimed: the lock sampler saw
+                    # this loop hold the write lock 38 s and 49 s (2026-11-13).
+                    log.warning("extract: write lock held %.1fs for document %d"
+                                " (%d chars, replacing %d)", held, doc_id, len(text),
+                                len(prev[0]) if prev else 0)
 
                 processed += 1
                 bar.update(1)
