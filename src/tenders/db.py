@@ -965,9 +965,12 @@ def init_db(db_path: Path, *, backup: bool = True) -> None:
             -- columns, so reading method, char_count or extracted_at walks
             -- the text's overflow pages: archive_health's four reads of
             -- them took 90-160 s each over 4M documents and the check timed
-            -- out every run (2026-11-13). These two answer them alone.
-            CREATE INDEX IF NOT EXISTS idx_doc_text_cover
-                ON doc_text(document_id, method, char_count);
+            -- out every run (2026-11-13), and value_estimate's per-tender
+            -- check read them at ~1.4 s a tender. These two answer them
+            -- alone; joins name idx_doc_text_meta (INDEXED BY), since the
+            -- planner otherwise takes the rowid and reads the row.
+            CREATE INDEX IF NOT EXISTS idx_doc_text_meta
+                ON doc_text(document_id, method, char_count, extracted_at);
             CREATE INDEX IF NOT EXISTS idx_doc_text_extracted
                 ON doc_text(extracted_at);
             -- What archive_health measured about re-read coverage, for

@@ -448,7 +448,8 @@ def scan_all(db_path=None, *, limit: int = 0, refresh: bool = False) -> dict:
                " tender_value_num, value_estimated_num FROM tenders t"
                " WHERE status='detailed' AND tender_value_num IS NULL"
                "   AND (value_estimated_num IS NOT NULL OR t.tender_id IN ("
-               "     SELECT d.tender_id FROM documents d JOIN doc_text x"
+               "     SELECT d.tender_id FROM documents d"
+               "     JOIN doc_text x INDEXED BY idx_doc_text_meta"
                "       ON x.document_id = d.id"
                "     WHERE d.status='captured' AND x.char_count > 50"
                f"      AND d.section IN ({','.join('?' * len(NOTICE_SECTIONS))})))")
@@ -505,9 +506,15 @@ def scan_all(db_path=None, *, limit: int = 0, refresh: bool = False) -> dict:
                 " WHERE tender_id=?", (tender_id,)).fetchone()
             if row is None:
                 continue
+            # From the index alone (idx_doc_text_meta). Reading these columns
+            # from the row walks the document's whole text first, since text
+            # is stored before them: ~1.4 s a tender, and the hourly run timed
+            # out at 4,500 of 11,963 on 2026-11-13, every run.
+            # documents by tender, named: unprompted the planner took
+            # idx_docs_status, where 'captured' is nearly every row.
             stat = reader.execute(
-                "SELECT count(*), max(x.extracted_at) FROM documents d"
-                " JOIN doc_text x ON x.document_id = d.id"
+                "SELECT count(*), max(x.extracted_at) FROM documents d INDEXED BY idx_docs_tender"
+                " JOIN doc_text x INDEXED BY idx_doc_text_meta ON x.document_id = d.id"
                 " WHERE d.tender_id=? AND d.status='captured' AND x.char_count > 50"
                 f"   AND d.section IN ({','.join('?' * len(NOTICE_SECTIONS))})",
                 (row["tender_id"], *NOTICE_SECTIONS)).fetchone()
@@ -521,7 +528,7 @@ def scan_all(db_path=None, *, limit: int = 0, refresh: bool = False) -> dict:
             # text blobs across only to drop them is the difference between
             # reading a few MB and reading a few GB.
             docs = reader.execute(
-                "SELECT d.section, d.filename, x.text FROM documents d"
+                "SELECT d.section, d.filename, x.text FROM documents d INDEXED BY idx_docs_tender"
                 " JOIN doc_text x ON x.document_id = d.id"
                 " WHERE d.tender_id=? AND d.status='captured' AND x.char_count > 50"
                 f"   AND d.section IN ({','.join('?' * len(NOTICE_SECTIONS))})",

@@ -328,7 +328,7 @@ def main() -> int:
 
         # --- 3. Nothing released before its text was extracted.
         no_text = conn.execute(
-            "SELECT COUNT(*) FROM documents d LEFT JOIN doc_text x INDEXED BY idx_doc_text_cover"
+            "SELECT COUNT(*) FROM documents d LEFT JOIN doc_text x INDEXED BY idx_doc_text_meta"
             "   ON x.document_id = d.id"
             " WHERE d.discarded_at IS NOT NULL"
             "   AND (x.document_id IS NULL OR x.char_count = 0)"
@@ -377,7 +377,7 @@ def main() -> int:
 
         # --- 4. Extraction actually progressing, not merely "active".
         backlog = conn.execute(
-            "SELECT COUNT(*) FROM documents d LEFT JOIN doc_text x INDEXED BY idx_doc_text_cover"
+            "SELECT COUNT(*) FROM documents d LEFT JOIN doc_text x INDEXED BY idx_doc_text_meta"
             "   ON x.document_id = d.id"
             " WHERE d.status='captured'"
             "   AND (x.document_id IS NULL OR x.method IN ('missing','deferred'))"
