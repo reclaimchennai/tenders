@@ -189,6 +189,11 @@ def stage_summary_cmd() -> None:
                         " one chunk)")
     args = p.parse_args()
     setup_logging(logging.DEBUG if args.verbose else logging.INFO)
+    # Progress goes to the journal as it happens. Block-buffered, a whole
+    # chunk's lines arrived at exit, so the sweep's rate could not be seen.
+    import sys
+
+    sys.stdout.reconfigure(line_buffering=True)
     from .stage_summary import run_stage_sweep, run_stage_sweep_parallel
 
     if args.workers > 1 and not args.tender_id:
