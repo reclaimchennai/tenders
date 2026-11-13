@@ -903,7 +903,9 @@ def locate(layers: Layers, t: dict, docs=None) -> dict | None:
     text = " ".join(x for x in (title, t.get("location")) if x)
     body, own_scheme = body_of(t.get("organisation_chain"))
     pub_year = int(t["published_date"][:4]) if (t.get("published_date") or "")[:4].isdigit() else 0
+    relabelled = False
     if body in ("tambaram", "avadi") and not own_scheme and pub_year >= 2022:
+        relabelled = True
         # The portal kept "Tambaram Municipality" on tenders long after the
         # corporation's 2022 wards: against the council's street list, such
         # tenders from 2022 on agree with their title's ward 69% of the time
@@ -915,6 +917,11 @@ def locate(layers: Layers, t: dict, docs=None) -> dict | None:
            "evidence": None, "source": "title", "source_doc": None, "quote": None}
 
     ward_units = _ward_units(layers, body, own_scheme, wards, zones)
+    # A ward the title states is not overruled by the council's street list:
+    # tried for relabelled Avadi tenders, the list moved "CTH Road ... ward 18"
+    # (a trunk road through many wards, listed where its properties are) and
+    # "TNHB 17th St, ward 41" (one of several TNHB colonies) to wrong wards.
+    list_says = None
     # A zone alone places to the zone; a zone that contradicts the ward
     # printed beside it places to neither.
     if body == "gcc" and not ward_units and zones and not wards:
@@ -927,7 +934,9 @@ def locate(layers: Layers, t: dict, docs=None) -> dict | None:
     if ward_units:
         out.update(precision="ward", unit_id=ward_units[0],
                    ward=",".join(str(layers.units[u]["props"]["ward"]) for u in ward_units),
-                   evidence=_snippet(_WARD, text))
+                   evidence=list_says or _snippet(_WARD, text))
+        if list_says:
+            out["source"] = "street_list"
         area = ward_units
     elif zone_units:
         out.update(precision="zone", zone=",".join(_TO_ROMAN[z] for z in zones),
