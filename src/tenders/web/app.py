@@ -1012,14 +1012,23 @@ def api_map_roads(year_from: int = 0, year_to: int = 0, org: str = "", cat: str 
     return JSONResponse(cached(("map-roads",) + a, 600.0, lambda: roads(_reader(), *a)))
 
 
+@app.get("/api/map/buildings")
+def api_map_buildings(year_from: int = 0, year_to: int = 0, org: str = "", cat: str = "",
+                      firm: str = ""):
+    from .mapdata import buildings
+    a = _map_args(year_from, year_to, org, cat, firm)
+    return JSONResponse(cached(("map-buildings",) + a, 600.0, lambda: buildings(_reader(), *a)))
+
+
 @app.get("/api/map/list")
 def api_map_list(unit: str = "", road: int | None = None, zone: str = "", pin: str = "",
+                 poi: int | None = None,
                  year_from: int = 0, year_to: int = 0, org: str = "", cat: str = "",
                  firm: str = "", offset: int = Query(0, ge=0)):
     from .mapdata import tenders
     a = _map_args(year_from, year_to, org, cat, firm)
     return JSONResponse(tenders(_reader(), unit=unit or None, road=road, zone=zone or None,
-                                pin=pin or None, year_from=a[0], year_to=a[1], org=a[2],
+                                pin=pin or None, poi=poi, year_from=a[0], year_to=a[1], org=a[2],
                                 cat=a[3], firm=a[4], offset=offset))
 
 

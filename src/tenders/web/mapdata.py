@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 
-PRECISIONS = ("street", "ward", "zone", "local_body", "pincode")
+PRECISIONS = ("building", "street", "ward", "zone", "local_body", "pincode")
 
 
 def _filters(year_from: int | None, year_to: int | None, org: str | None,
@@ -90,7 +90,7 @@ def units(conn, year_from=None, year_to=None, org=None, cat=None, firm=None) -> 
         a[0] += n
         a[1] += v or 0
         a[2] += nv
-        if precision == "street":
+        if precision in ("street", "building"):
             a[3] += n
     for a in list(out.values()) + list(zones.values()):
         a[1] = round(a[1])
@@ -117,17 +117,42 @@ def roads(conn, year_from=None, year_to=None, org=None, cat=None, firm=None) -> 
     return {"type": "FeatureCollection", "features": feats}
 
 
-def tenders(conn, *, unit=None, road=None, zone=None, pin=None, year_from=None,
+def buildings(conn, year_from=None, year_to=None, org=None, cat=None, firm=None) -> dict:
+    """The buildings tenders were placed on, as GeoJSON points with a count."""
+    where, params = _filters(year_from, year_to, org, cat, firm)
+    feats = []
+    try:
+        rows = conn.execute(
+            f"SELECT p.poi_id, p.name, p.cat, p.lat, p.lng, p.unit_id, count(*), sum(g.value)"
+            f" FROM tender_geo g JOIN tender_geo_pois x ON x.tender_id = g.tender_id"
+            f" JOIN geo_pois p ON p.poi_id = x.poi_id"
+            f" WHERE g.precision = 'building' AND {where} GROUP BY p.poi_id", params).fetchall()
+    except Exception:  # noqa: BLE001 - map built before buildings existed
+        rows = []
+    for pid, name, kind, lat, lng, uid, n, v in rows:
+        if lat is None or lng is None:
+            continue
+        feats.append({"type": "Feature", "id": pid,
+                      "properties": {"id": pid, "n": n, "name": name, "k": kind, "u": uid,
+                                     "v": round(v or 0)},
+                      "geometry": {"type": "Point", "coordinates": [lng, lat]}})
+    return {"type": "FeatureCollection", "features": feats}
+
+
+def tenders(conn, *, unit=None, road=None, zone=None, pin=None, poi=None, year_from=None,
             year_to=None, org=None, cat=None, firm=None, offset=0, limit=50) -> dict:
     """The tenders behind one outline, street, zone or pincode, newest first."""
     where, params = _filters(year_from, year_to, org, cat, firm)
     if road is not None:
         join = " JOIN tender_geo_roads x ON x.tender_id = g.tender_id AND x.road_id = ?"
         params = [int(road)] + params
+    elif poi is not None:
+        join = " JOIN tender_geo_pois x ON x.tender_id = g.tender_id AND x.poi_id = ?"
+        params = [int(poi)] + params
     else:
         join = ""
         if unit:
-            where += " AND g.unit_id = ? AND g.precision IN ('street', 'ward', 'local_body')"
+            where += " AND g.unit_id = ? AND g.precision IN ('building', 'street', 'ward', 'local_body')"
             params.append(unit)
         elif zone:
             where += " AND g.precision = 'zone' AND g.zone = ?"
@@ -141,10 +166,12 @@ def tenders(conn, *, unit=None, road=None, zone=None, pin=None, year_from=None,
                          params).fetchone()[0]
     rows = conn.execute(
         f"SELECT g.tender_id, t.title, t.published_date, t.tender_value_num, g.org,"
-        f" g.precision, g.evidence, t.status, t.awarded_to"
+        f" g.precision, g.evidence, t.status, t.awarded_to, g.source, g.source_doc"
         f" FROM tender_geo g{join} JOIN tenders t ON t.tender_id = g.tender_id"
         f" WHERE {where} ORDER BY t.published_date DESC LIMIT ? OFFSET ?",
         params + [int(limit), int(offset)]).fetchall()
     return {"total": total, "rows": [
         {"id": r[0], "title": r[1], "date": (r[2] or "")[:10], "value": r[3], "org": r[4],
-         "precision": r[5], "evidence": r[6], "awarded_to": r[8]} for r in rows]}
+         "precision": r[5], "evidence": r[6], "awarded_to": r[8],
+         "from_doc": r[9] == "document", "from_list": r[9] == "street_list",
+         "doc": r[10]} for r in rows]}

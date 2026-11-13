@@ -90,10 +90,11 @@ def _frame(bb):
     return cx, cy, k, w, h
 
 
-def svg(units: dict, targets: list[str], roads: list[list]) -> str | None:
-    if not targets:
+def svg(units: dict, targets: list[str], roads: list[list], points: list | None = None) -> str | None:
+    points = points or []
+    if not targets and not points:
         return None
-    bbs = [units[t][2] for t in targets]
+    bbs = [units[t][2] for t in targets] + [(x, y, x, y) for x, y in points]
     bb = (min(b[0] for b in bbs), min(b[1] for b in bbs), max(b[2] for b in bbs), max(b[3] for b in bbs))
     cx, cy, k, w, h = _frame(bb)
     s = W / w
@@ -137,12 +138,18 @@ def svg(units: dict, targets: list[str], roads: list[list]) -> str | None:
     if bodies:
         parts.append(f'<path d="{"".join(path(r) for r in bodies)}" fill="none" '
                      f'stroke="#7d6f62" stroke-width="1.4"/>')
-    parts.append(f'<path d="{"".join(path(units[t][1]) for t in targets)}" fill="#cf7f5c" '
-                 f'fill-opacity="0.45" stroke="#b95a44" stroke-width="1.6" fill-rule="evenodd"/>')
+    if targets:
+        parts.append(f'<path d="{"".join(path(units[t][1]) for t in targets)}" fill="#cf7f5c" '
+                     f'fill-opacity="{0.2 if points else 0.45}" stroke="#b95a44" stroke-width="1.6" '
+                     f'fill-rule="evenodd"/>')
     if roads:
         d = "".join(line(c) for c in roads)
         parts.append(f'<path d="{d}" fill="none" stroke="#2f6bff" stroke-width="3" '
                      f'stroke-linecap="round" stroke-linejoin="round"/>')
+    for x, y in points:
+        cxp, cyp = round((x - cx) * k * s + W / 2), round((cy - y) * s + H / 2)
+        parts.append(f'<circle cx="{cxp}" cy="{cyp}" r="6" fill="#7b2fa0" stroke="#ffffff" '
+                     f'stroke-width="2"/>')
     parts.append("</svg>")
     return "".join(parts)
 
@@ -151,7 +158,7 @@ def _describe(units: dict, g: dict) -> str:
     p, body = g["precision"], g.get("body") or ""
     uid = g.get("unit_id") or ""
     pr = units[uid][0] if uid in units else {}
-    if p in ("street", "ward"):
+    if p in ("street", "ward", "building"):
         if pr.get("g") == "ward":
             where = f"{SHORT.get(pr.get('b'), pr.get('b') or '')} ward {pr.get('w')}"
             if pr.get("z"):
@@ -180,8 +187,15 @@ def place(conn, tender_id: str) -> dict | None:
     g = dict(row)
     units = _units()
     p = g["precision"]
-    roads, names = [], []
-    if p == "street":
+    roads, names, pois = [], [], []
+    if p == "building":
+        try:
+            pois = [dict(r) for r in conn.execute(
+                "SELECT p.poi_id, p.name, p.cat, p.lat, p.lng FROM tender_geo_pois x JOIN geo_pois p"
+                " ON p.poi_id = x.poi_id WHERE x.tender_id = ?", (tender_id,))]
+        except Exception:  # noqa: BLE001
+            pois = []
+    if p in ("street", "building"):
         for name, coords in conn.execute(
                 "SELECT r.name, r.coords FROM tender_geo_roads x JOIN geo_roads r"
                 " ON r.road_id = x.road_id WHERE x.tender_id = ?", (tender_id,)):
@@ -189,10 +203,15 @@ def place(conn, tender_id: str) -> dict | None:
             if name and name not in names:
                 names.append(name)
     # The selection on /db/map that holds this tender, and how many others it holds.
-    if p in ("street", "ward", "local_body") and g.get("unit_id"):
+    if p == "building" and pois:
+        sel = {"poi": pois[0]["poi_id"]}
+        n = conn.execute("SELECT count(*) FROM tender_geo_pois WHERE poi_id=?",
+                         (pois[0]["poi_id"],)).fetchone()[0]
+    elif p in ("street", "ward", "local_body", "building") and g.get("unit_id"):
         sel = {"unit": g["unit_id"]}
         n = conn.execute("SELECT count(*) FROM tender_geo WHERE unit_id=?"
-                         " AND precision IN ('street','ward','local_body')", (g["unit_id"],)).fetchone()[0]
+                         " AND precision IN ('building','street','ward','local_body')",
+                         (g["unit_id"],)).fetchone()[0]
     elif p == "zone":
         sel = {"zone": g["zone"]}
         n = conn.execute("SELECT count(*) FROM tender_geo WHERE precision='zone' AND zone=?",
@@ -203,7 +222,15 @@ def place(conn, tender_id: str) -> dict | None:
                          (g["pincode"],)).fetchone()[0]
     else:
         sel, n = None, 0
+    doc = None
+    if g.get("source") == "document" and g.get("source_doc"):
+        r = conn.execute("SELECT id, filename FROM documents WHERE id=?", (g["source_doc"],)).fetchone()
+        doc = {"id": r[0], "filename": r[1]} if r else None
     return {"precision": p, "where": _describe(units, g), "evidence": g.get("evidence"),
-            "streets": names, "svg": svg(units, _target_ids(units, g), roads),
+            "streets": names, "buildings": [b["name"] for b in pois],
+            "from_doc": g.get("source") == "document", "from_list": g.get("source") == "street_list",
+            "doc": doc, "quote": g.get("quote"),
+            "svg": svg(units, _target_ids(units, g), roads,
+                       [(b["lng"], b["lat"]) for b in pois if b["lat"] is not None]),
             "map_url": "/db/map?" + urlencode(sel) if sel else "/db/map",
             "others": max(n - 1, 0), "multi_ward": "," in (g.get("ward") or "")}

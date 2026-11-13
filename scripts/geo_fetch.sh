@@ -15,6 +15,15 @@
 #                           GCC's street list (zone, ward, area, locality).
 #   pincodes_chennai.geojson  India Post outlines (raw:~/projects/tds/data/
 #                           india_pincode_boundaries.geojson), 600-603 and 631.
+#   cma_pois_pt.geojsonl / cma_pois_poly.geojsonl
+#                           named OSM facilities in the CMA box, cut on raw by
+#                           ogr2ogr from ~/data/osm/southern-zone-latest.osm.pbf.
+#   cma_places.geojson      OSM locality names in the CMA box (raw:~/data/osm/
+#                           places-south.geojson).
+#   tngis/*.geojson         TNGIS facility layers: python scripts/tngis_fetch.py
+#   tnurban/*.json          every council's ward street lists from TN Urban e-Pay:
+#                           scripts/tnurban_streets.py (~2 h, resumable; delete a
+#                           council's file to fetch it again)
 #
 # Then: python -c "from tenders import geo; geo.export_units(); geo.run()"
 set -euo pipefail
@@ -31,4 +40,23 @@ keep=[f for f in d["features"] if str(f["properties"].get("pincode","")).startsw
 json.dump({"type":"FeatureCollection","features":keep}, open("/tmp/pincodes_chennai.geojson","w"))
 PY'
 scp -q -o BatchMode=yes parag@raw:/tmp/pincodes_chennai.geojson data/geo/
+ssh -o BatchMode=yes parag@raw 'cd /tmp && PBF=~/data/osm/southern-zone-latest.osm.pbf &&
+  rm -f cma_pois_pt.geojsonl cma_pois_poly.geojsonl &&
+  ogr2ogr -f GeoJSONSeq cma_pois_pt.geojsonl "$PBF" points -spat 79.6 12.45 80.4 13.45 \
+    -where "name IS NOT NULL AND other_tags IS NOT NULL AND (other_tags LIKE '"'"'%\"amenity\"%'"'"' OR other_tags LIKE '"'"'%\"leisure\"%'"'"' OR other_tags LIKE '"'"'%\"healthcare\"%'"'"' OR other_tags LIKE '"'"'%\"building\"%'"'"')" &&
+  ogr2ogr -f GeoJSONSeq cma_pois_poly.geojsonl "$PBF" multipolygons -spat 79.6 12.45 80.4 13.45 \
+    -where "name IS NOT NULL AND (amenity IS NOT NULL OR leisure IS NOT NULL OR building IS NOT NULL OR landuse='"'"'cemetery'"'"')"'
+scp -q -o BatchMode=yes parag@raw:/tmp/cma_pois_pt.geojsonl parag@raw:/tmp/cma_pois_poly.geojsonl data/geo/
+scp -q -o BatchMode=yes parag@raw:data/osm/places-south.geojson /tmp/places-south.geojson
+python3 - <<'PY'
+import json
+d = json.load(open("/tmp/places-south.geojson"))
+keep = [{"type": "Feature", "properties": {"name": f["properties"]["name"], "place": f["properties"].get("place")},
+         "geometry": {"type": "Point", "coordinates": [round(c, 5) for c in f["geometry"]["coordinates"][:2]]}}
+        for f in d["features"] if f["properties"].get("name")
+        and 79.6 <= f["geometry"]["coordinates"][0] <= 80.4 and 12.45 <= f["geometry"]["coordinates"][1] <= 13.45]
+json.dump({"type": "FeatureCollection", "features": keep}, open("data/geo/cma_places.geojson", "w"))
+PY
+python3 scripts/tngis_fetch.py
+.venv/bin/python scripts/tnurban_streets.py
 ls -la data/geo

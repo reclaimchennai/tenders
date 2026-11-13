@@ -413,24 +413,31 @@
      mapthumb.py). The precision is always stated: a pincode is often the
      office's, and the page must not draw it as if it were the site. #}
   {% if place %}
-  {% set plabel = {'street': 'a street named in the title', 'ward': 'the ward given in the title',
+  {% set plabel = {'building': 'a building named in the record',
+                   'street': 'a street named in the record', 'ward': 'the ward given in the title',
                    'zone': 'the zone given in the title, with no usable ward',
                    'local_body': 'the local body that issued it, as a whole',
                    'pincode': 'the work pincode the department entered'}[place.precision] %}
-  {% set pname = {'street': 'ward', 'ward': 'ward', 'zone': 'zone', 'local_body': 'local body',
-                  'pincode': 'pincode'}[place.precision] %}
+  {% if place.from_list and place.precision == 'ward' %}{% set plabel = "the ward the council's own street list (TN Urban e-Pay) gives for the street the title names" %}{% endif %}
+  {% set pname = {'building': 'building', 'street': 'ward', 'ward': 'ward', 'zone': 'zone',
+                  'local_body': 'local body', 'pincode': 'pincode'}[place.precision] %}
   <section class="where" aria-labelledby="where-h">
     <h2 id="where-h">Where</h2>
     <div class="where-grid">
       {% if place.svg %}<div class="where-fig">{{ place.svg|safe }}</div>{% endif %}
       <div class="where-text">
-        <p class="where-name"><b>{{ place.where }}</b>{% if place.streets %}: {{ place.streets|join(', ') }}{% endif %}</p>
-        <p>Placed by {{ plabel }}{% if place.evidence %}: “{{ place.evidence|replace('||', ' › ') }}”{% endif %}.
+        <p class="where-name">{% if place.precision == 'building' %}<b>{{ place.evidence }}</b>, {{ place.where }}{% else %}<b>{{ place.where }}</b>{% if place.streets %}: {{ place.streets|join(', ') }}{% endif %}{% endif %}</p>
+        <p>Placed by {{ plabel }}{% if place.from_doc %}, in the tender's documents{% if place.doc %}
+          (<a href="#doc-{{ place.doc.id }}">{{ place.doc.filename }}</a>){% endif %}{% endif %}{% if place.evidence and place.precision != 'building' %}: “{{ place.evidence|replace('||', ' › ') }}”{% endif %}.
+          {% if place.from_doc and place.quote %}<span class="where-quote">The document says: “{{ place.quote }}”</span>{% endif %}
           {% if place.multi_ward %}The title names more than one ward; the map draws it in the first.{% endif %}
           {% if place.precision == 'pincode' %}That is often the department office's pincode rather than the site's,
           so this says where the tender was issued from at least as much as where the work is.{% endif %}
           {% if place.precision == 'street' %}Streets are drawn in blue; the street was found on the road map
-          inside the ward the title gives.{% endif %}</p>
+          inside the area the record gives{% if place.from_list %}, the ward the council's own street list
+          (TN Urban e-Pay) puts it in{% endif %}.{% endif %}
+          {% if place.precision == 'building' %}The building is the purple dot, found by its name or by its
+          kind on a street the record names, inside the area the record gives.{% endif %}</p>
         <p><a href="{{ place.map_url }}">See this {{ pname }} on the tender map</a>{% if place.others %}
           <span class="muted">· {{ "{:,}".format(place.others) }} other tender{{ 's' if place.others != 1 }} placed there, all years</span>{% endif %}</p>
       </div>

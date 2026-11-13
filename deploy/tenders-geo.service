@@ -5,13 +5,15 @@ After=network-online.target
 [Service]
 Type=oneshot
 WorkingDirectory=%h/projects/tender
-# Bounded: one scan of the tenders table and ~160k placements, about 6 min,
-# ~600 MB with both road layers in memory. Reads data/geo (scripts/geo_fetch.sh).
+# Bounded: new documents' work statements read within 10 min (geo.refresh_passages),
+# then one scan of the tenders table and ~160k placements with streets and
+# buildings, ~40 min, ~2 GB with the road, building and street-list layers.
+# Reads data/geo (scripts/geo_fetch.sh, tngis_fetch.py, tnurban_streets.py).
 ExecStart=%h/projects/tender/.venv/bin/python -c "from tenders.config import setup_logging; import logging; setup_logging(logging.INFO); from tenders import geo; print(geo.run())"
-TimeoutStartSec=40min
+TimeoutStartSec=90min
 Nice=10
 IOSchedulingClass=idle
-MemoryMax=1500M
+MemoryMax=2500M
 
 [Install]
 WantedBy=default.target

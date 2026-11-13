@@ -7,9 +7,10 @@
 <section class="hero">
   <h1>Tenders on the map</h1>
   <p class="lead">Tenders across the Chennai Metropolitan Area, placed by what their own record
-    says: a street named in the title, the ward or zone it gives, the local body that issued it,
-    or the work pincode the department entered. Each tender is drawn at the finest of those it
-    supports and no finer. Pick a ward or a street to see its tenders.</p>
+    says: a school, park or other building it names, a street named in the title or in the
+    tender's documents, the ward or zone it gives, the local body that issued it, or the work
+    pincode the department entered. Each tender is drawn at the finest of those it supports and
+    no finer. Pick a building, a street or a ward to see its tenders.</p>
 </section>
 
 <section class="tm" id="tender-map" data-geo-v="{{ geo_v }}">
@@ -31,6 +32,7 @@
     <span class="tm-firm" id="tm-firm" hidden></span>
   </div>
   <div class="tm-layers" role="group" aria-label="Layers">
+    <label><input type="checkbox" data-layer="buildings" checked> Buildings</label>
     <label><input type="checkbox" data-layer="streets" checked> Streets</label>
     <label><input type="checkbox" data-layer="wards" checked> Corporation wards</label>
     <label><input type="checkbox" data-layer="ulb" checked> Municipal wards</label>
@@ -55,10 +57,29 @@
   <details class="tm-notes">
     <summary>How tenders are placed, and what the map cannot say</summary>
     <ul>
+      <li><b>Building:</b> a school, health centre, park, Amma Unavagam, toilet, bus shelter, hall,
+        burial ground, office, anganwadi or temple the record names, found inside the area the record
+        gives: by its own name beside its kind ("Thangal Park", "CHS Jafferkhanpet"), or by its kind on
+        a street the record names when only one such building stands on that street ("UPHC at …
+        Street"). A name that is two places more than 300 m apart is not used, nor a building that
+        only marks where a stretch of road ends ("to Apollo Hospital Jn").</li>
       <li><b>Street:</b> a street or road named in the title, found on the road map <em>inside the
         ward or zone the title also gives</em>. A street name with no ward around it is not placed:
         "Gandhi Street" is in dozens of wards. Spellings are matched word by word ("Bharathiyar" and
-        "Bharathiar"); numbers must agree exactly.</li>
+        "Bharathiar", "Kovil" and "Koil"); numbers must agree exactly. A bare "2nd Main Road" or "North
+        Mada Street" is taken only inside a single ward, and a name that is two streets in the area
+        is not taken at all.</li>
+      <li><b>The council's street list:</b> for Tambaram, Avadi and the municipalities, the list of
+        streets in each ward that the council publishes on TN Urban e-Pay. A tender that names a
+        street but no usable ward (a Tambaram <em>Municipality</em> tender's ward is the old scheme's)
+        is placed in the ward the list gives for that street, and on the street itself only inside
+        that ward. Road codes like "009004R0265" give the ward outright (ward 4). A street the list
+        has in more than two wards decides nothing.</li>
+      <li><b>From the documents:</b> when the title names no street or building, the tender's own
+        documents are read: the work statement ("Name of the work: …") and road lists ("List of
+        roads", with their ward column), never the bidders' addresses the same files carry. A
+        statement that names other wards than the title, or does not describe this work, is
+        skipped. Rows placed this way say "in the tender's documents".</li>
       <li><b>Ward:</b> "Div-64", "Ward No 63", "dn-112", for the corporation that issued the tender.
         A ward is trusted only when the zone printed beside it agrees (GCC zone VI is wards 64 to 78).
         Wards are drawn on the 2022 delimitation for every year: ward numbers and zone ranges did not
@@ -81,7 +102,10 @@
       corporations and their wards, municipal wards and village panchayats, as assembled by the
       Reclaim Chennai earth-observation project (sources: the-shapefile-project, TNGIS). Streets:
       the Chennai street layer used by the police locator, and OpenStreetMap elsewhere in the CMA.
-      Pincodes: India Post outlines.</p>
+      Buildings: TNGIS (GCC's schools, parks, Amma Unavagams, toilets, bus shelters, offices and
+      community halls; the state's school list, health facilities, rural facilities, anganwadis,
+      panchayat offices, police and fire stations) and OpenStreetMap. Street lists: TN Urban e-Pay's
+      property-tax search, ward by ward. Pincodes: India Post outlines.</p>
   </details>
 </section>
 {% endblock %}

@@ -2068,3 +2068,6 @@ html[data-theme="dark"] .tm-legend i.tm-street{background:#7aa5ff}
 .tm-mapwrap{position:relative;min-width:0}
 .tm-year{position:absolute;left:12px;top:10px;font-size:34px;font-weight:700;line-height:1;padding:6px 10px;border-radius:8px;background:var(--panel);color:var(--text);opacity:.92;pointer-events:none}
 .tm-firm[hidden]{display:none}
+.tm-legend i.tm-bldg{width:10px;height:10px;border-radius:50%;background:#7b2fa0;vertical-align:-1px}
+html[data-theme="dark"] .tm-legend i.tm-bldg{background:#d6a6f2}
+.where-quote{display:block;margin-top:6px;color:var(--muted);font-size:13.5px}

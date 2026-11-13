@@ -13,17 +13,21 @@ const STYLE_DARK = "https://tiles.openfreemap.org/styles/dark";
 const CMA_BOUNDS = [[79.6, 12.45], [80.4, 13.45]];
 
 const PRECISION_LABEL = {
-  street: "street named in the title", ward: "ward given in the title", zone: "zone only",
+  building: "building named in the record", street: "street named in the record",
+  ward: "ward given in the record", zone: "zone only",
   local_body: "the local body as a whole", pincode: "pincode entered by the department",
 };
 const RAMP_LIGHT = ["#efe4d6", "#e6c7a6", "#dca47d", "#cf7f5c", "#b95a44", "#933a33"];
 const RAMP_DARK = ["#3b302c", "#5c3d33", "#7f4a39", "#a45b42", "#c97352", "#ec9670"];
 const STREET_LIGHT = "#2f6bff", STREET_DARK = "#7aa5ff";
+const BLDG_LIGHT = "#7b2fa0", BLDG_DARK = "#d6a6f2";
+const PRECISIONS = ["building", "street", "ward", "zone", "local_body", "pincode"];
 
 const root = document.getElementById("tender-map");
 const $ = (id) => document.getElementById(id);
 const state = { from: 0, to: 0, org: "", cat: "", firm: "", metric: "n", sel: null, offset: 0 };
 let map, units, meta, counts = { units: {}, zones: {} }, streets = { type: "FeatureCollection", features: [] };
+let bldgs = { type: "FeatureCollection", features: [] };
 let breaks = [1, 2, 5, 10, 20, 50];
 let years = [], unitById = new Map(), places = new Map();
 let playing = null, lockMax = null;   // year-by-year playback: one scale for every year
@@ -107,6 +111,7 @@ function setupLayers() {
   }
   m.addSource("units", { type: "geojson", data: units, promoteId: "id" });
   m.addSource("streets", { type: "geojson", data: streets, promoteId: "id" });
+  m.addSource("bldgs", { type: "geojson", data: bldgs, promoteId: "id" });
   const line = dark ? "#8a93a6" : "#7d6f62";
   const groups = { wards: "ward", ulb: "ulb_ward", panchayat: "panchayat", pincode: "pincode" };
   Object.entries(groups).forEach(([key, g]) => {
@@ -128,6 +133,16 @@ function setupLayers() {
              "line-width": ["interpolate", ["linear"], ["zoom"],
                             12, ["min", ["+", 1, ["*", ["get", "n"], 0.25]], 3],
                             16, ["min", ["+", 2.5, ["*", ["get", "n"], 0.8]], 9]] } });
+  // Buildings from district zoom: a dot each, sized by its tenders.
+  m.addLayer({ id: "buildings", type: "circle", source: "bldgs", minzoom: 11,
+    paint: { "circle-color": dark ? BLDG_DARK : BLDG_LIGHT, "circle-opacity": 0.9,
+             "circle-stroke-color": dark ? "#1b1b1f" : "#ffffff", "circle-stroke-width": 1.2,
+             "circle-radius": ["interpolate", ["linear"], ["zoom"],
+                               11, ["min", ["+", 2.5, ["*", ["get", "n"], 0.3]], 6],
+                               16, ["min", ["+", 5, ["*", ["get", "n"], 0.8]], 13]] } });
+  m.addLayer({ id: "sel-b", type: "circle", source: "bldgs", filter: ["==", ["get", "id"], -1],
+    paint: { "circle-color": "rgba(0,0,0,0)", "circle-radius": 14,
+             "circle-stroke-color": dark ? "#ffd166" : "#111111", "circle-stroke-width": 2.5 } });
   m.addLayer({ id: "sel", type: "line", source: "units", filter: ["==", ["get", "id"], ""],
     paint: { "line-color": dark ? "#ffd166" : "#111111", "line-width": 2.5 } });
   applyVisibility();
@@ -137,7 +152,7 @@ function setupLayers() {
 function applyVisibility() {
   document.querySelectorAll(".tm-layers input").forEach((cb) => {
     const key = cb.dataset.layer, vis = cb.checked ? "visible" : "none";
-    (key === "streets" ? ["streets"] : [`f-${key}`, `l-${key}`]).forEach((id) => map.getLayer(id) && map.setLayoutProperty(id, "visibility", vis));
+    (key === "streets" ? ["streets"] : key === "buildings" ? ["buildings"] : [`f-${key}`, `l-${key}`]).forEach((id) => map.getLayer(id) && map.setLayoutProperty(id, "visibility", vis));
   });
 }
 
@@ -154,6 +169,7 @@ function applyCounts() {
   breaks = state.metric === "v" ? niceBreaks(max / 1e5).map((b) => b * 1e5) : niceBreaks(max);
   ["wards", "ulb", "panchayat", "pincode"].forEach((k) => map.getLayer(`f-${k}`) && map.setPaintProperty(`f-${k}`, "fill-color", fillColor()));
   map.getSource("streets").setData(streets);
+  map.getSource("bldgs")?.setData(bldgs);
   legend();
 }
 
@@ -162,7 +178,8 @@ function legend() {
   const lab = (b) => (state.metric === "v" ? fmtRs(b) : fmtN(b));
   const parts = breaks.map((b, i) => `<span><i style="background:${R[Math.min(i, R.length - 1)]}"></i>${lab(b)}${i === breaks.length - 1 ? "+" : ""}</span>`);
   $("tm-legend").innerHTML = `<span class="tm-legend-t">${state.metric === "v" ? "Stated value" : "Tenders"}</span>${parts.join("")}`
-    + `<span><i class="tm-street"></i>street a tender names (zoom in to see)</span>`;
+    + `<span><i class="tm-street"></i>street a tender names</span>`
+    + `<span><i class="tm-bldg"></i>building a tender names (zoom in to see both)</span>`;
 }
 
 function countLine() {
@@ -172,15 +189,16 @@ function countLine() {
   const sc = meta.scope && !state.firm ? ` of ${fmtN(meta.scope)} tenders in scope` : "";
   const who = state.firm ? `Tenders <b>${esc(state.firm)}</b> bid on: ` : "";
   $("tm-count").innerHTML = `${who}<b>${fmtN(total)}</b> tenders placed${sc} for this selection: `
-    + ["street", "ward", "zone", "local_body", "pincode"].map((p) => `${fmtN(b[p] || 0)} by ${PRECISION_LABEL[p]} (${pct(b[p] || 0)}%)`).join(", ")
+    + PRECISIONS.map((p) => `${fmtN(b[p] || 0)} by ${PRECISION_LABEL[p]} (${pct(b[p] || 0)}%)`).join(", ")
     + ".";
 }
 
 async function refresh() {
   const q = query();
-  const [u, r] = await Promise.all([fetch(`/api/map/units?${q}`).then((x) => x.json()),
-                                    fetch(`/api/map/roads?${q}`).then((x) => x.json())]);
-  counts = u; streets = r;
+  const [u, r, b] = await Promise.all([fetch(`/api/map/units?${q}`).then((x) => x.json()),
+                                       fetch(`/api/map/roads?${q}`).then((x) => x.json()),
+                                       fetch(`/api/map/buildings?${q}`).then((x) => x.json())]);
+  counts = u; streets = r; bldgs = b;
   applyCounts();
   countLine();
   buildPlaces();
@@ -198,7 +216,8 @@ function syncUrl() {
   if (state.metric !== "n") p.set("metric", state.metric);
   const s = state.sel;
   if (s) {
-    if (s.road != null) p.set("road", s.road);
+    if (s.poi != null) p.set("poi", s.poi);
+    else if (s.road != null) p.set("road", s.road);
     else if (s.zone) p.set("zone", s.zone);
     else if (s.pin) p.set("pin", s.pin);
     else if (s.unit) p.set("unit", s.unit);
@@ -224,6 +243,7 @@ function readUrl() {
   state.firm = (u.get("firm") || "").trim();
   if (u.get("metric") === "v") state.metric = "v";
   $("tm-from").value = state.from; $("tm-to").value = state.to; $("tm-metric").value = state.metric;
+  if (u.get("poi") && /^-?\d+$/.test(u.get("poi"))) return { poi: +u.get("poi") };
   if (u.get("road") && /^\d+$/.test(u.get("road"))) return { road: +u.get("road") };
   if (u.get("zone")) return { zone: u.get("zone") };
   if (u.get("pin")) return { pin: u.get("pin") };
@@ -241,6 +261,7 @@ function firmChip() {
 /* The outlines a selection covers: a ward, a GCC zone's wards, a municipality
    drawn only by its wards, a pincode, or every stretch of a street. */
 function selFeatures(sel) {
+  if (sel.poi != null) return bldgs.features.filter((x) => x.id === sel.poi);
   if (sel.road != null) {
     const f = streets.features.find((x) => x.id === sel.road);
     if (!f) return [];
@@ -263,7 +284,7 @@ function focus(sel) {
   };
   selFeatures(sel).forEach((f) => walk(f.geometry.coordinates));
   if (x1 < x0) return;
-  map.fitBounds([[x0, y0], [x1, y1]], { padding: 50, maxZoom: sel.road != null ? 15.5 : 14, duration: 700 });
+  map.fitBounds([[x0, y0], [x1, y1]], { padding: 50, maxZoom: sel.poi != null ? 16 : sel.road != null ? 15.5 : 14, duration: 700 });
 }
 
 function highlight(sel) {
@@ -273,6 +294,7 @@ function highlight(sel) {
   else if (sel && sel.unit && sel.unit.startsWith("ulb:")) f = ["in", ["get", "id"], ["literal", selFeatures(sel).map((x) => x.id)]];
   else if (sel && (sel.unit || sel.pin)) f = ["==", ["get", "id"], sel.unit || `pin_${sel.pin}`];
   map.setFilter("sel", f);
+  if (map.getLayer("sel-b")) map.setFilter("sel-b", ["==", ["get", "id"], sel && sel.poi != null ? sel.poi : -1]);
 }
 
 function unitLabel(id) {
@@ -305,6 +327,10 @@ function buildPlaces() {
     if (!best.has(key) || best.get(key).n < p.n) best.set(key, { road: p.id, name: p.name, n: p.n });
   });
   best.forEach((v, k) => places.set(k, { road: v.road, name: v.name }));
+  bldgs.features.forEach((f) => {
+    const p = f.properties;
+    places.set(`${p.name} — ${unitLabel(p.u)}`, { poi: p.id, name: p.name });
+  });
   $("tm-places").innerHTML = [...places.keys()].sort((a, b) => a.localeCompare(b, "en", { numeric: true }))
     .map((k) => `<option value="${esc(k)}"></option>`).join("");
 }
@@ -321,14 +347,15 @@ async function play() {
     // Every year fetched first, so all of them share one colour scale.
     const data = await Promise.all(ys.map((y) => Promise.all([
       fetch(`/api/map/units?${query({}, y, y)}`).then((x) => x.json()),
-      fetch(`/api/map/roads?${query({}, y, y)}`).then((x) => x.json())])));
+      fetch(`/api/map/roads?${query({}, y, y)}`).then((x) => x.json()),
+      fetch(`/api/map/buildings?${query({}, y, y)}`).then((x) => x.json())])));
     lockMax = { n: 0, v: 0 };
     data.forEach(([u]) => Object.entries(u.units).forEach(([id, a]) => {
       if (id.startsWith("pin_")) return;
       lockMax.n = Math.max(lockMax.n, a[0]); lockMax.v = Math.max(lockMax.v, a[1]);
     }));
     for (let i = 0; i < ys.length && !run.stop; i++) {
-      [counts, streets] = data[i];
+      [counts, streets, bldgs] = data[i];
       state.from = state.to = ys[i];
       applyCounts(); countLine();
       badge.textContent = ys[i];
@@ -368,6 +395,7 @@ function overview() {
 }
 
 function describe(sel) {
+  if (sel.poi != null) return `${esc(sel.name || "Building")} <span class="muted">(building)</span>`;
   if (sel.road != null) return `${esc(sel.name)} <span class="muted">(street)</span>`;
   if (sel.zone) return `GCC zone ${esc(sel.zone)} <span class="muted">(placed to the zone only)</span>`;
   if (sel.pin) return `Pincode ${esc(sel.pin)} <span class="muted">(placed by pincode only)</span>`;
@@ -384,18 +412,20 @@ function describe(sel) {
 async function list(sel, offset) {
   state.sel = sel; state.offset = offset;
   const extra = { offset };
-  if (sel.road != null) extra.road = sel.road;
+  if (sel.poi != null) extra.poi = sel.poi;
+  else if (sel.road != null) extra.road = sel.road;
   else if (sel.zone) extra.zone = sel.zone;
   else if (sel.pin) extra.pin = sel.pin;
   else extra.unit = sel.unit;
   highlight(sel);
   if (sel.road != null && !sel.name) sel.name = streets.features.find((x) => x.id === sel.road)?.properties.name || "Street";
+  if (sel.poi != null && !sel.name) sel.name = bldgs.features.find((x) => x.id === sel.poi)?.properties.name || "Building";
   syncUrl();
   const d = await fetch(`/api/map/list?${query(extra)}`).then((x) => x.json());
   const rows = d.rows.map((r) => `<li class="tm-row">
       <a href="/tender/${encodeURIComponent(r.id)}">${esc(r.title || r.id)}</a>
       <div class="tm-meta">${esc(r.date)} · ${esc(r.org || "")} · ${fmtRs(r.value)}${r.awarded_to ? ` · awarded to ${esc(r.awarded_to)}` : ""}</div>
-      <div class="tm-why">Placed by ${PRECISION_LABEL[r.precision] || r.precision}${r.evidence ? `: “${esc(r.evidence)}”` : ""}</div></li>`).join("");
+      <div class="tm-why">Placed by ${PRECISION_LABEL[r.precision] || r.precision}${r.from_doc ? " (in the tender's documents)" : r.from_list ? " (its ward from the council's street list)" : ""}${r.evidence ? `: “${esc(r.evidence)}”` : ""}</div></li>`).join("");
   const more = d.total > offset + d.rows.length
     ? `<button type="button" class="tm-more" data-more="${offset + d.rows.length}">Show more (${fmtN(d.total - offset - d.rows.length)} left)</button>` : "";
   const head = `<div class="tm-panel-head"><h2 class="tm-h">${describe(sel)}</h2>
@@ -438,6 +468,10 @@ function wire() {
     if (s) { list(s, 0); focus(s); }
   });
   map.on("click", (e) => {
+    const box = [[e.point.x - 5, e.point.y - 5], [e.point.x + 5, e.point.y + 5]];
+    const bq = map.getLayer("buildings") && map.getLayoutProperty("buildings", "visibility") !== "none"
+      ? map.queryRenderedFeatures(box, { layers: ["buildings"] }) : [];
+    if (bq.length) { list({ poi: bq[0].properties.id, name: bq[0].properties.name }, 0); return; }
     const s = map.queryRenderedFeatures([[e.point.x - 4, e.point.y - 4], [e.point.x + 4, e.point.y + 4]], { layers: ["streets"] });
     if (s.length) { list({ road: s[0].properties.id, name: s[0].properties.name }, 0); return; }
     const order = ["f-wards", "f-ulb", "f-panchayat", "f-pincode"].filter((id) => map.getLayoutProperty(id, "visibility") !== "none");
@@ -446,18 +480,19 @@ function wire() {
     if (f.properties.g === "pincode") list({ pin: f.properties.n }, 0);
     else list({ unit: f.properties.id }, 0);
   });
-  ["f-wards", "f-ulb", "f-panchayat", "f-pincode", "streets"].forEach((id) => {
+  ["f-wards", "f-ulb", "f-panchayat", "f-pincode", "streets", "buildings"].forEach((id) => {
     map.on("mouseenter", id, () => (map.getCanvas().style.cursor = "pointer"));
     map.on("mouseleave", id, () => (map.getCanvas().style.cursor = ""));
   });
   const popup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, className: "wm-pop" });
   map.on("mousemove", (e) => {
-    const layers = ["streets", "f-wards", "f-ulb", "f-panchayat", "f-pincode"].filter((id) => map.getLayer(id) && map.getLayoutProperty(id, "visibility") !== "none");
+    const layers = ["buildings", "streets", "f-wards", "f-ulb", "f-panchayat", "f-pincode"].filter((id) => map.getLayer(id) && map.getLayoutProperty(id, "visibility") !== "none");
     const f = map.queryRenderedFeatures(e.point, { layers })[0];
     if (!f) { popup.remove(); return; }
     const p = f.properties;
-    const a = f.layer.id === "streets" ? [p.n, p.v] : (counts.units[p.id] || [0, 0]);
-    const title = f.layer.id === "streets" ? esc(p.name) : describe({ unit: p.id, pin: p.g === "pincode" ? p.n : null });
+    const pointy = f.layer.id === "streets" || f.layer.id === "buildings";
+    const a = pointy ? [p.n, p.v] : (counts.units[p.id] || [0, 0]);
+    const title = pointy ? esc(p.name) : describe({ unit: p.id, pin: p.g === "pincode" ? p.n : null });
     popup.setLngLat(e.lngLat).setHTML(`<b>${title}</b><br>${fmtN(a[0])} tender${a[0] === 1 ? "" : "s"}${a[1] ? " · " + fmtRs(a[1]) + " stated" : ""}`).addTo(map);
   });
   // Theme switch: the base style is swapped and our layers rebuilt on it.

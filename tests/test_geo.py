@@ -158,3 +158,106 @@ def test_the_map_counts_only_the_tenders_a_bidder_bid_on():
     assert mapdata.tenders(c, unit="gcc_w064", firm="nobody")["total"] == 0
     assert [r["id"] for r in mapdata.tenders(c, unit="gcc_w064", firm="sri ram constructions")["rows"]] == ["A"]
     assert len(mapdata.roads(c, firm="Sri Ram Constructions")["features"]) == 1
+
+
+# --- Documents, buildings, and the rules that keep them honest ---------------
+
+from shapely.geometry import Point
+
+from tenders import geo_poi, geo_text
+
+# 2026_CoC_722008_1, page 135 of 138, as the PDF's text layer gives it.
+ROAD_LIST = ("Signature of Tenderer\n135\nLIST OF ROAD\nRoad\nS.no Zone Dn Name of the Road Length in\nM\n"
+             "North Usman Road\n1 9 113 (Bazullah road jn to 700\nDr.MGR Salai jn)\n2 9 110 70 Feet Scheme "
+             "Road 350\nMahalingapuram main\n3 9 110 700\nroad\nNorth Usman Road\n4 10 136 (Pangal park to "
+             "Bazullah 450\nroad jn)\nRangarajapuram Main\n5 10 134 530\nRoad\nTOTAL 2730.00\nSignature of "
+             "Tenderer")
+
+
+def test_a_road_list_deep_in_a_document_gives_its_roads_and_ward_column():
+    [lst] = geo_text.road_lists(ROAD_LIST)
+    assert lst["wards"] == [113, 110, 136, 134] and lst["zones"] == [9, 10]
+    # The stretch "(Bazullah road jn to Dr.MGR Salai jn)" is not a road worked on.
+    assert geo.street_phrases(lst["text"]) == ["North Usman Road", "70 Feet Scheme Road",
+                                               "Mahalingapuram main road", "Rangarajapuram Main Road"]
+
+
+def test_a_work_statement_is_read_and_a_bidders_address_is_not():
+    text = ("FROM TO | The DEE/HQ, M/s Omicrons | Greater Chennai Corporation, No52/22, North Mada Street, "
+            "| Sub:E-Tender- | Replacement of 9 nos of damaged Kiosk pillar box in ward 89,90 | Rate to be reduced")
+    [w] = geo_text.work_passages(text)
+    assert w.startswith("E-Tender- Replacement of 9 nos") and "Mada" not in w
+    assert geo_text.without_addresses("M/s X, No 52/22, North Mada Street, Nungambakkam",
+                                      ["North Mada Street"]) == []
+
+
+def test_zone_and_ward_lists_and_ranges():
+    assert geo.zones_in("Relaying 5 no.s of Bus Route BT Roads in Zone-9 10.") == [9, 10]
+    assert geo.zones_in("ZONE-IX & X") == [9, 10] and geo.zones_in("Zone 9 to 11") == [9, 10, 11]
+    assert geo.zones_in("zone 6 2 Nos of pumps") == [6]
+    assert geo.wards_in("DN 192 TO 200 UNIT 44") == list(range(192, 201))
+    assert geo.wards_in("Dn-25,26 and 27") == [25, 26, 27]
+
+
+def test_spellings_match_but_a_bare_or_cut_down_name_does_not():
+    pool = {geo.road_key("Gangai Amman Koil Street"): [1], geo.road_key("Perumal Koil Cross Street"): [2],
+            geo.road_key("Mettukuppam Perumal Koil Street"): [3]}
+    assert geo._hit(pool, "Gangaiamman Kovil Street") == [1]
+    assert geo._hit(pool, "2nd Main Road") is None                       # generic
+    assert geo._hit(pool, "Perumal Koil Street", localities={"mettukuppam"}) == [3]
+    assert geo._hit(pool, "Perumal Koil Street", localities=set()) is None
+    assert list(geo._variants("Chelliamman Koil Cross Street", {"sembium"})) == ["Chelliamman Koil Cross Street"]
+    assert "Redhills Road" in list(geo._variants("Sembium Redhills Road", {"sembium"}))
+
+
+class _Gap:
+    def __init__(self, *lines):
+        self.road_geom = [LineString(x) for x in lines]
+
+
+def test_a_gap_in_one_road_is_one_street_two_far_apart_are_two():
+    # ~1 km apart: one Salai with a gap in the layer; one Street twice.
+    g = _Gap([(80.240, 13.06), (80.243, 13.06)], [(80.252, 13.06), (80.256, 13.06)])
+    assert geo._one_place(g, [0, 1], "Uthamar Gandhi Salai")
+    assert not geo._one_place(g, [0, 1], "Perumal Koil Street")
+
+
+def _b(name, kind, x=80.0, y=13.0):
+    return geo_poi._record(1, name, kind, Point(x, y), "test", None, {"koyambedu", "andarkuppam"})
+
+
+def test_a_building_is_named_beside_its_kind_and_never_by_a_kind_word_alone():
+    def hit(b, text):
+        return geo_poi.match_by_name([b], text, geo_poi.kinds_in(text))
+    assert hit(_b("Thangal Park", "park"), "Gallery work for Thangal Park at Pudur in Division-80")
+    assert not hit(_b("Koyambedu", "health"), "Koyambedu Burial Ground and Natesan Nagar UPHC")
+    assert hit(_b("Koyambedu Crematorium", "cemetery"), "works at Koyambedu Burial Ground in Dn 127")
+    assert not hit(_b("PUMS, ANDARKUPPAM", "school"),
+                   "AMMA UNAVAGAM FOR ANDARKUPPAM REDHILLS ROAD (NEAR BY CMS ) IN DN-16")
+    assert not hit(_b("Sector 10 Ground", "park"), "Maintenance of Sivan Park at 8th Sector")
+    assert not hit(_b("Apollo Hospital", "health"), "(Madhya kailash to Appollo Hospital Jn) of OMR")
+    assert _b("Government Girls Higher Secondary Schoo", "school")["words"] == []
+    assert not geo_poi.kinds_in("Laying of tiles at School Road")           # a road, not a school
+
+
+def test_another_works_statement_in_the_file_is_not_read():
+    docs = [(1, {"work": ["Demolition and Re-Construction Of Storm Water Drain Top Slab at School Road"],
+                 "lists": []})]
+    title = "Minor repairs works assured minimum facility to be provided in polling booths in div-110"
+    assert list(geo._doc_texts(title, docs)) == []
+    docs = [(2, {"work": ["Construction of Urban Health Sub Center at Thandurai Gandhi Nagar in Ward no 18"],
+                 "lists": []})]
+    assert list(geo._doc_texts("Construction of Urban Health Sub - Center at VOC Street Ward No.36",
+                               docs)) == []
+
+
+def test_a_title_that_names_no_work_takes_the_documents_statement():
+    docs = [(1, {"work": ["Providing and Laying Cement Concrete Road at Anna Durai 1st Cross Street 009004R0265"],
+                 "lists": []})]
+    assert len(list(geo._doc_texts("TCMC - Special Fund 2025-26 Package No.22", docs))) == 1
+
+
+def test_road_codes_give_the_ward():
+    from tenders.geo_streetlist import code_wards
+    assert code_wards("Anna Durai 1st Cross Street 009004R0265, Anna Road 009011R0844") == [4, 11]
+    assert code_wards("Stuvertpet 1st Cross Street 013012R191") == [12]
