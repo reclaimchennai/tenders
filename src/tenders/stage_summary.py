@@ -886,10 +886,18 @@ def _store_result(conn, cfg, result: dict, *, now: str, progress) -> dict:
             fname = safe_filename(name)
             if "." not in fname:
                 fname += _extension_for(content)
+            # The row already carrying the extended name first. A tender
+            # can hold both "BOQ Comparative Chart" and "BOQ Comparative
+            # Chart.xlsx"; renaming the first onto the second broke the
+            # UNIQUE(tender_id, filename, section) key, rolled back the whole
+            # tender, bids included, and did so again on every sweep (2,210
+            # of 2,995 tenders a pass on 2026-11-13).
             row = conn.execute(
-                "SELECT id FROM documents WHERE tender_id=? AND filename IN (?, ?)"
-                " ORDER BY (section=?) DESC LIMIT 1",
-                (tid, name, fname, STAGE_SECTION)).fetchone()
+                "SELECT id, filename, section FROM documents WHERE tender_id=? AND filename=?"
+                " ORDER BY (section=?) DESC LIMIT 1", (tid, fname, STAGE_SECTION)).fetchone() \
+                or conn.execute(
+                "SELECT id, filename, section FROM documents WHERE tender_id=? AND filename=?"
+                " ORDER BY (section=?) DESC LIMIT 1", (tid, name, STAGE_SECTION)).fetchone()
             if row is None:
                 conn.execute(
                     "INSERT OR IGNORE INTO documents (tender_id, filename, section,"
@@ -900,7 +908,9 @@ def _store_result(conn, cfg, result: dict, *, now: str, progress) -> dict:
                     " AND section=?", (tid, fname, STAGE_SECTION)).fetchone()
                 if row is None:
                     continue
-            else:
+            elif row["filename"] != fname and not conn.execute(
+                    "SELECT 1 FROM documents WHERE tender_id=? AND filename=? AND section=?",
+                    (tid, fname, row["section"])).fetchone():
                 conn.execute("UPDATE documents SET filename=? WHERE id=?",
                              (fname, row["id"]))
             dest.mkdir(parents=True, exist_ok=True)

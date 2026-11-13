@@ -344,3 +344,29 @@ def test_the_extension_comes_from_the_bytes_not_a_guess():
     assert _extension_for(b"%PDF-1.7") == ".pdf"
     assert _extension_for(b"\xd0\xcf\x11\xe0ole2") == ".xls"
     assert _extension_for(b"unknown") == ".pdf"
+
+
+def test_a_tender_holding_both_chart_names_still_stores_its_bids(conn, summary, tmp_path):
+    """2026_DBCW_698548_1 (the school bicycles) held "BOQ Comparative Chart"
+    and "BOQ Comparative Chart.xlsx" in the same section. Renaming the first
+    onto the second broke the unique key and rolled back the tender's bids on
+    every sweep."""
+    from types import SimpleNamespace
+
+    from tenders.stage_summary import STAGE_SECTION, _store_result
+    tid = "2026_WRD_686373_1"
+    for fn in ("BOQ Comparative Chart", "BOQ Comparative Chart.xlsx"):
+        conn.execute("INSERT INTO documents (tender_id, filename, section, status, source)"
+                     " VALUES (?, ?, ?, 'pending', 'scraped')", (tid, fn, STAGE_SECTION))
+    conn.commit()
+    import io
+
+    from openpyxl import Workbook
+    buf = io.BytesIO()
+    Workbook().save(buf)
+    cfg = SimpleNamespace(docs_dir=tmp_path / "docs", db_path=tmp_path / "t.db")
+    counts = _store_result(conn, cfg, {"tender_id": tid, "summary": summary,
+                                       "blobs": [("BOQ Comparative Chart", buf.getvalue(), None)]},
+                           now="2026-11-13T00:00:00+00:00", progress=lambda m: None)
+    assert counts["bids"] == 2 and counts["documents"] == 1
+    assert conn.execute("SELECT count(*) FROM tender_bids WHERE tender_id=?", (tid,)).fetchone()[0] == 2
