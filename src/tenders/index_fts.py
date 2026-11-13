@@ -87,6 +87,8 @@ _EXTERNAL_KEY = "docs_fts_external_content"
 _TENDERS_WATERMARK_KEY = "tenders_fts_synced_through"
 
 _SOURCE_VIEW = "docs_fts_source"
+# Stale index entries tolerated before a full rebuild (or 0.5% of the index).
+STALE_REBUILD_MIN = 5000
 
 # FTS5 external content matches the content table's columns by name, and
 # doc_text has neither tender_id nor filename — hence a view rather than
@@ -484,6 +486,18 @@ def _sync_docs_incremental(conn) -> int:
         f"SELECT count(*) FROM temp._fts_have "
         f"WHERE doc_id NOT IN (SELECT document_id FROM {_SOURCE_VIEW})"
     ).fetchone()[0]
+    # A full rebuild holds the write lock for as long as it takes to re-index
+    # 1.9 GB of text: on 2026-11-13 one stale entry set it off at 08:22, and
+    # for twenty minutes the scraper, the stage sweep and every other writer
+    # failed on "database is locked" while the WAL grew past 4 GB. A stale
+    # entry only costs a search an excerpt it cannot explain (results join
+    # back to documents), so a handful are tolerated and the rebuild waits
+    # until they are a real share of the index.
+    indexed = _indexed_count(conn)
+    if stale and stale < max(STALE_REBUILD_MIN, indexed // 200):
+        log.info("docs_fts has %d stale entr(ies); tolerated below %d, no rebuild", stale,
+                 max(STALE_REBUILD_MIN, indexed // 200))
+        stale = 0
     if stale:
         log.info("docs_fts has %d stale entr(ies); rebuilding", stale)
         conn.execute("DROP TABLE temp._fts_have")

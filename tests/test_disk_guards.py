@@ -1062,3 +1062,42 @@ def test_the_backlog_guard_does_not_recount_while_headroom_lasts(monkeypatch):
     for _ in range(3):
         site_guard.extraction_keeping_up("near.db", max_backlog=50_000)
     assert len(calls) == 4
+
+
+def test_one_stale_document_entry_does_not_rebuild_the_whole_index(tmp_path, monkeypatch):
+    """2026-11-13: one stale docs_fts entry set off a full rebuild at 08:22,
+    which held the write lock while every other writer failed and the WAL
+    passed 4 GB. A handful are tolerated; a real share still rebuilds."""
+    import sqlite3
+    from tenders import index_fts
+    from tenders.db import init_db
+
+    db = tmp_path / "d.db"
+    init_db(db)
+    conn = sqlite3.connect(db)
+    conn.execute("INSERT INTO tenders (tender_id,title,source,status,first_seen_at,last_updated_at)"
+                 " VALUES ('T','t','scraped','detailed','x','x')")
+    for i in (1, 2):
+        conn.execute("INSERT INTO documents (id,tender_id,filename,status) VALUES (?, 'T', ?, 'captured')",
+                     (i, f"d{i}.pdf"))
+        conn.execute("INSERT INTO doc_text (document_id,text,method,char_count) VALUES (?,?, 'pdf_layer', 5)",
+                     (i, "hello"))
+    conn.commit()
+    index_fts.ensure_fts(conn) if hasattr(index_fts, "ensure_fts") else None
+    conn.execute(index_fts._SOURCE_VIEW_SQL) if not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE name=?", (index_fts._SOURCE_VIEW,)).fetchone() else None
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='docs_fts'").fetchone():
+        conn.execute(index_fts._DOCS_FTS_SQL)
+    conn.execute("INSERT INTO docs_fts(docs_fts) VALUES('rebuild')")
+    # An index entry with no source row: the kind the rebuild was meant to clear.
+    conn.execute("INSERT INTO docs_fts(rowid, document_id, tender_id, filename, text)"
+                 " VALUES (99, 99, 'T', 'gone.pdf', 'ghost')")
+    conn.commit()
+    calls = []
+    monkeypatch.setattr(index_fts, "_rebuild_docs_full", lambda c: calls.append(1) or 0)
+    index_fts._sync_docs_incremental(conn)
+    assert calls == []
+    monkeypatch.setattr(index_fts, "STALE_REBUILD_MIN", 1)
+    index_fts._sync_docs_incremental(conn)
+    assert calls == [1]
+    conn.close()
