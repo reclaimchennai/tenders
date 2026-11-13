@@ -113,6 +113,19 @@ def run_continuous(db_path=None, *, cycle_pause_s: int = 900,
         log.warning("progressive capture retry is DISABLED; new tenders wait"
                     " for the full cycle instead of 1m/5m/15m/30m/60m")
 
+    from .open_refresh import OpenRefresher
+    from .open_refresh import settings as refresh_settings
+
+    fopts = refresh_settings(cfg)
+    refresher = None
+    if fopts["enabled"] and fopts["workers"] > 0:
+        refresher = OpenRefresher(cfg, db_path, workers=fopts["workers"],
+                                  interval=fopts["interval"],
+                                  jitter=fopts["jitter"]).start()
+    else:
+        log.warning("open-tender refresh is DISABLED; open tenders are re-read"
+                    " only by the cycle, which takes many hours")
+
     cycle = 0
     totals = {"cycles": 0, "docs_captured": 0}
     while not _stop:
@@ -172,11 +185,17 @@ def run_continuous(db_path=None, *, cycle_pause_s: int = 900,
             log.info("cycle %d capture retry: %s", cycle, retry.totals)
             totals["capture_retry"] = dict(retry.totals)
 
+        if refresher is not None:
+            log.info("cycle %d open refresh: %s", cycle, refresher.totals)
+            totals["open_refresh"] = dict(refresher.totals)
+
         if once or _stop:
             break
 
         log.info("=== cycle %d done; sleeping %ds ===", cycle, cycle_pause_s)
         _pause(db_path, cycle_pause_s, watch, retry)
 
+    if refresher is not None:
+        refresher.stop()
     log.info("continuous capture stopped after %d cycle(s)", cycle)
     return totals

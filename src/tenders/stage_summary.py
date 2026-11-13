@@ -284,12 +284,20 @@ def fetch_summary(client, cfg, sp_token: str) -> tuple[str | None, str | None]:
     summary yet — a tender that has not been opened has no stages to report,
     which is an answer, not a failure.
     """
-    status_html = client.get(status_url(cfg.host, sp_token, cfg.app_path)).text
+    resp = client.get(status_url(cfg.host, sp_token, cfg.app_path))
+    if resp.status_code != 200:
+        # An error page is not "no summary yet"; the caller records a failure
+        # and the tender stays due.
+        raise RuntimeError(f"status page HTTP {resp.status_code}")
+    status_html = resp.text
     href = summary_link(status_html)
     if not href:
         return None, status_html
     url = href if href.startswith("http") else cfg.host + href
-    return client.get(url).text, status_html
+    resp = client.get(url)
+    if resp.status_code != 200:
+        raise RuntimeError(f"summary page HTTP {resp.status_code}")
+    return resp.text, status_html
 
 
 def _num(raw: str | None) -> float | None:
@@ -462,30 +470,100 @@ _OPENED_SQL = """
 # Both queries name their index (db.py): without statistics the planner picks
 # idx_tenders_awarded and then visits half a million table rows at random.
 
-# Still being evaluated: evaluation and award move fastest in the weeks after
-# opening, so those are re-read every few days; older ones fall back to
-# RESTALE_DAYS.
-RECENT_OPENING_DAYS = 90
-RECENT_RESTALE_DAYS = 3
+# Every tender that is not final is re-read on a schedule set by how long ago
+# its bids were opened, until it is awarded or cancelled. Evaluation and award
+# move fastest in the first weeks; a tender open for years with no award still
+# changes (a late AOC, a retender), only rarely. "Due" is the time since the
+# last read over the tier's interval, and the queue takes the most overdue
+# first, so a backlog is worked off oldest-relative-to-its-tier first and a
+# tender that opened yesterday is never stuck behind half a million old ones.
+#
+# Load at these intervals, measured 2026-11-13 on 476,631 non-final tenders:
+# 11,403 opened <30 d (22.8k reads/day), 31,592 30-180 d (15.8k), 27,986
+# 180-365 d (4.0k), 60,193 1-2 y (4.3k), 345,457 older (11.5k): ~58k a day,
+# inside what the sweep manages once it stops re-downloading what it has.
+STAGE_TIERS = (          # (opened within N days, re-read every D days)
+    (30, 0.5),
+    (180, 2),
+    (365, 7),
+    (730, 14),
+    (None, 30),
+)
+# The old names, kept for anything that reads them.
+RECENT_OPENING_DAYS = 30
+RECENT_RESTALE_DAYS = 0.5
+
+
+def _tier_case() -> str:
+    parts = []
+    for within, every in STAGE_TIERS:
+        if within is None:
+            parts.append(f"ELSE {every} END")
+        else:
+            parts.append(f"WHEN opening_date >= date('now', '-{within} days') THEN {every}")
+    return "CASE " + " ".join(parts)
+
+
+# A read that failed (network, portal error) is not a read: stage_probed_at
+# used to be stamped on errors too, so a tender that failed counted as checked
+# for its whole interval. A failure is noted here instead and the tender is
+# left due, held back only for ERROR_BACKOFF_H so that one that always fails
+# cannot take the head of every pass.
+ERROR_BACKOFF_H = 6
+_ERRORS_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS stage_errors (
+        tender_id TEXT PRIMARY KEY,
+        failed_at TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 1,
+        error TEXT
+    )
+"""
+
+_NOT_BACKING_OFF = f"""
+      AND tender_id NOT IN (SELECT tender_id FROM stage_errors
+                            WHERE datetime(failed_at) > datetime('now', '-{ERROR_BACKOFF_H} hours'))
+"""
+
 _INFLIGHT_SQL = f"""
-    SELECT tender_id, sp_token FROM tenders INDEXED BY idx_tenders_stage_inflight
+    SELECT tender_id, sp_token,
+           (julianday('now') - julianday(stage_probed_at)) / ({_tier_case()}) AS overdue
+    FROM tenders INDEXED BY idx_tenders_stage_inflight
     WHERE sp_token IS NOT NULL AND awarded_at IS NULL AND cancelled_at IS NULL
       AND stage_probed_at IS NOT NULL AND opening_date IS NOT NULL
       AND datetime(opening_date) < datetime('now', '+5 hours', '+30 minutes')
-      AND (
-        (opening_date >= date('now', '-{RECENT_OPENING_DAYS} days')
-         AND datetime(stage_probed_at) < datetime('now', '-{RECENT_RESTALE_DAYS} days'))
-        OR datetime(stage_probed_at) < datetime('now', '-{RESTALE_DAYS} days'))
-    ORDER BY opening_date DESC
+      AND overdue >= 1
+      {_NOT_BACKING_OFF}
+    ORDER BY overdue DESC
+    LIMIT ?
+"""
+
+# Final, but not yet read since it became final: one more read takes the
+# complete record (every bid's last status, the AOC on the summary page).
+# Bounded to awards of the last year: all 370 waiting on 2026-11-13 were
+# from the last three months, and the unbounded scan took 19 s against 1 s.
+_CONFIRM_SQL = f"""
+    SELECT tender_id, sp_token FROM tenders INDEXED BY idx_tenders_awarded
+    WHERE awarded_at >= date('now', '-365 days') AND sp_token IS NOT NULL
+      AND stage_probed_at IS NOT NULL
+      AND datetime(stage_probed_at) < datetime(awarded_at)
+      {_NOT_BACKING_OFF}
+    ORDER BY awarded_at DESC
     LIMIT ?
 """
 
 
+def ensure_tables(conn) -> None:
+    conn.execute(_ERRORS_SCHEMA)
+    conn.commit()
+
+
 def stage_queue(conn, limit: int) -> list[tuple[str, str]]:
     """What the sweep reads next, most informative first: tenders opened since
-    their last read, then never-read ones, then in-flight re-reads."""
+    their last read, then never-read ones, then final ones not read since,
+    then the most overdue of the rest."""
+    ensure_tables(conn)
     out, seen = [], set()
-    for sql in (_OPENED_SQL, _QUEUE_SQL, _INFLIGHT_SQL):
+    for sql in (_OPENED_SQL, _QUEUE_SQL, _CONFIRM_SQL, _INFLIGHT_SQL):
         if len(out) >= limit:
             break
         for r in conn.execute(sql, (limit - len(out),)).fetchall():
@@ -493,6 +571,27 @@ def stage_queue(conn, limit: int) -> list[tuple[str, str]]:
                 seen.add(r["tender_id"])
                 out.append((r["tender_id"], r["sp_token"]))
     return out
+
+
+def stage_backlog(conn) -> dict:
+    """How far behind the schedule the sweep is: overdue counts per tier."""
+    ensure_tables(conn)
+    rows = conn.execute(f"""
+        SELECT ({_tier_case()}) AS every,
+               count(*) AS total,
+               sum((julianday('now') - julianday(stage_probed_at)) / ({_tier_case()}) >= 1) AS due,
+               sum((julianday('now') - julianday(stage_probed_at)) / ({_tier_case()}) >= 2) AS late
+        FROM tenders INDEXED BY idx_tenders_stage_inflight
+        WHERE sp_token IS NOT NULL AND awarded_at IS NULL AND cancelled_at IS NULL
+          AND stage_probed_at IS NOT NULL AND opening_date IS NOT NULL
+          AND datetime(opening_date) < datetime('now', '+5 hours', '+30 minutes')
+        GROUP BY every ORDER BY every""").fetchall()
+    return {"tiers": [dict(r) for r in rows],
+            "never_read": conn.execute(
+                "SELECT count(*) FROM tenders WHERE stage_probed_at IS NULL AND sp_token IS NOT NULL"
+                " AND closing_date IS NOT NULL"
+                " AND datetime(closing_date) < datetime('now', '+5 hours', '+30 minutes')").fetchone()[0],
+            "erroring": conn.execute("SELECT count(*) FROM stage_errors").fetchone()[0]}
 
 
 def _download_stage_documents(conn, cfg, client, tender_id: str,
@@ -651,10 +750,9 @@ def run_stage_sweep(db_path=None, *, limit: int = 50, tender_id: str | None = No
             except Exception as exc:  # noqa: BLE001
                 log.warning("stage summary failed for %s: %s", tid, exc)
                 stats["errors"] += 1
-                begin_immediate(conn)
-                conn.execute("UPDATE tenders SET stage_probed_at=? WHERE tender_id=?",
-                             (now_iso(), tid))
-                commit(conn)
+                # A failure is not a read: noted, and the tender stays due.
+                _store_result(conn, cfg, {"tender_id": tid, "error": str(exc)[:200]},
+                              now=now_iso(), progress=_p)
                 continue
             if not extraction_keeping_up(db_path, progress=_p):
                 stats["aborted"] = True
@@ -829,7 +927,56 @@ ERROR_WINDOW = 40
 ERROR_ABORT_RATE = 0.5
 
 
-def _fetch_one(client, cfg, tender_id: str, sp_token: str, *, documents: bool):
+# A stage document already held is fetched again only when the page declares
+# a different size, or, for a link with no size ("BOQ Comparative Chart"),
+# when our copy is older than this. Re-downloading every held document was
+# about 60% of the sweep's requests on 2026-11-13.
+STAGE_DOC_REFRESH_DAYS = 7
+
+
+def held_stage_docs(conn, tender_ids) -> dict[str, dict[str, tuple]]:
+    """tender_id -> {filename: (byte_size, downloaded_at)} for captured
+    documents, so the fetchers can skip what has not changed."""
+    out: dict[str, dict[str, tuple]] = {}
+    ids = list(tender_ids)
+    for i in range(0, len(ids), 500):
+        part = ids[i:i + 500]
+        for r in conn.execute(
+                "SELECT tender_id, filename, byte_size, downloaded_at FROM documents"
+                f" WHERE tender_id IN ({','.join('?' * len(part))})"
+                " AND status='captured' AND byte_size IS NOT NULL", part):
+            out.setdefault(r[0], {})[r[1]] = (r[2], r[3])
+    return out
+
+
+def doc_unchanged(doc: dict, held: dict[str, tuple] | None, *, now=None) -> bool:
+    """True when ``doc`` (a summary link) is a copy we already hold."""
+    from datetime import datetime, timedelta, timezone
+
+    if not held:
+        return False
+    name = doc["name"]
+    have = held.get(name) or next(
+        (v for k, v in held.items() if k.startswith(name + ".")), None)
+    if not have:
+        return False
+    size_b, got_at = have
+    _, kb = split_document(doc.get("label") or "")
+    if kb is not None:
+        # The page prints KB to two decimals; allow for its rounding.
+        return abs(size_b / 1024 - kb) <= 1.0
+    try:
+        got = datetime.fromisoformat(str(got_at).replace("Z", "+00:00"))
+        if got.tzinfo is None:
+            got = got.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return False
+    now = now or datetime.now(timezone.utc)
+    return now - got < timedelta(days=STAGE_DOC_REFRESH_DAYS)
+
+
+def _fetch_one(client, cfg, tender_id: str, sp_token: str, *, documents: bool,
+               held: dict | None = None):
     """One tender's whole chain, in this worker's session. Never raises.
 
     Returns the parsed summary plus the stage documents' bytes, because the
@@ -844,8 +991,12 @@ def _fetch_one(client, cfg, tender_id: str, sp_token: str, *, documents: bool):
         return {"tender_id": tender_id, "summary": None}
     summary = parse_summary(html)
     blobs: list[tuple[str, bytes, str | None]] = []
+    skipped = 0
     if documents:
         for doc in summary.get("documents") or []:
+            if doc_unchanged(doc, held):
+                skipped += 1
+                continue
             href = doc["href"]
             url = href if href.startswith("http") else cfg.host + href
             try:
@@ -857,7 +1008,8 @@ def _fetch_one(client, cfg, tender_id: str, sp_token: str, *, documents: bool):
             if resp.content and len(resp.content) >= 64:
                 blobs.append((doc["name"], resp.content,
                               resp.headers.get("Content-Type")))
-    return {"tender_id": tender_id, "summary": summary, "blobs": blobs}
+    return {"tender_id": tender_id, "summary": summary, "blobs": blobs,
+            "skipped_docs": skipped}
 
 
 def _store_result(conn, cfg, result: dict, *, now: str, progress) -> dict:
@@ -869,7 +1021,17 @@ def _store_result(conn, cfg, result: dict, *, now: str, progress) -> dict:
     counts = {"bids": 0, "documents": 0}
     begin_immediate(conn)
     try:
-        if result.get("error") or result.get("summary") is None:
+        if result.get("error"):
+            # Not a read: the tender stays due (see ERROR_BACKOFF_H).
+            conn.execute(
+                "INSERT INTO stage_errors (tender_id, failed_at, error) VALUES (?,?,?)"
+                " ON CONFLICT (tender_id) DO UPDATE SET failed_at=excluded.failed_at,"
+                " attempts=attempts+1, error=excluded.error",
+                (tid, now, result["error"]))
+            commit(conn)
+            return counts
+        conn.execute("DELETE FROM stage_errors WHERE tender_id=?", (tid,))
+        if result.get("summary") is None:
             conn.execute("UPDATE tenders SET stage_probed_at=? WHERE tender_id=?",
                          (now, tid))
             commit(conn)
@@ -948,7 +1110,7 @@ def run_stage_sweep_parallel(db_path=None, *, limit: int = 5000, workers: int = 
     import threading
 
     from .config import load_config
-    from .db import init_db
+    from .db import init_db, retry_locked
     from .http_client import HttpClient
     from .index_fts import open_writer
     from .site_guard import (BACKFILL_MIN_FREE_MB, checkpoint_if_large,
@@ -963,11 +1125,13 @@ def run_stage_sweep_parallel(db_path=None, *, limit: int = 5000, workers: int = 
 
     reader = open_writer(db_path)
     try:
+        ensure_tables(reader)
         if resweep:
             rows = reader.execute(_RESWEEP_SQL, (limit,)).fetchall()
             todo = [(r["tender_id"], r["sp_token"]) for r in rows]
         else:
             todo = stage_queue(reader, limit)
+        held = held_stage_docs(reader, [t for t, _ in todo]) if documents else {}
     finally:
         reader.close()
     if not todo:
@@ -982,7 +1146,8 @@ def run_stage_sweep_parallel(db_path=None, *, limit: int = 5000, workers: int = 
     for item in todo:
         work.put(item)
     stats = {"probed": 0, "summaries": 0, "bids": 0, "documents": 0,
-             "no_summary": 0, "errors": 0, "workers": workers, "aborted": False}
+             "docs_skipped": 0, "no_summary": 0, "errors": 0, "workers": workers,
+             "aborted": False}
     stop = threading.Event()
     # Circuit breaker. A run this long is unattended, and the failure mode that
     # matters is not a slow portal but a portal that has started refusing us —
@@ -998,7 +1163,8 @@ def run_stage_sweep_parallel(db_path=None, *, limit: int = 5000, workers: int = 
                 tid, sp = work.get_nowait()
             except queue.Empty:
                 return
-            results.put(_fetch_one(client, cfg, tid, sp, documents=documents))
+            results.put(_fetch_one(client, cfg, tid, sp, documents=documents,
+                                   held=held.get(tid)))
 
     threads = [threading.Thread(target=fetcher, daemon=True, name=f"stage-{i}")
                for i in range(workers)]
@@ -1036,6 +1202,7 @@ def run_stage_sweep_parallel(db_path=None, *, limit: int = 5000, workers: int = 
                    f" would not collect anything and risks being blocked."
                    f" {done} tenders were stored. Re-run to resume.")
                 break
+            stats["docs_skipped"] += res.get("skipped_docs", 0)
             if res.get("error"):
                 stats["errors"] += 1
             elif res.get("summary") is None:
@@ -1043,7 +1210,12 @@ def run_stage_sweep_parallel(db_path=None, *, limit: int = 5000, workers: int = 
             else:
                 stats["summaries"] += 1
             try:
-                counts = _store_result(conn, cfg, res, now=now_iso(), progress=_p)
+                # The fetched page and documents cannot be fetched again
+                # without another round of requests, so a busy database is
+                # waited out rather than costing them.
+                counts = retry_locked(
+                    conn, lambda: _store_result(conn, cfg, res, now=now_iso(), progress=_p),
+                    what=f"storing {res['tender_id']}")
             except Exception as exc:  # noqa: BLE001 - one bad tender, not the run
                 log.warning("storing %s failed: %s", res["tender_id"], exc)
                 stats["errors"] += 1

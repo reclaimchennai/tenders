@@ -183,17 +183,41 @@ def stage_summary_cmd() -> None:
                    help="do not pause when the public site is slow; for a "
                         "catch-up run where the owner has accepted a degraded "
                         "site until the backlog is cleared")
+    p.add_argument("--loop-hours", type=float, default=None,
+                   help="keep taking --limit chunks for this long before exiting"
+                        " (default: [stages] loop_hours in config.toml, else 0 ="
+                        " one chunk)")
     args = p.parse_args()
     setup_logging(logging.DEBUG if args.verbose else logging.INFO)
     from .stage_summary import run_stage_sweep, run_stage_sweep_parallel
 
     if args.workers > 1 and not args.tender_id:
-        print(json.dumps(run_stage_sweep_parallel(
-            args.db, limit=args.limit, workers=args.workers,
-            interval=args.interval, jitter=args.jitter,
-            resweep=args.resweep, documents=not args.no_documents,
-            yield_to_site=not args.no_yield,
-            progress=print), indent=2))
+        import time
+
+        from .config import load_config
+
+        loop_h = args.loop_hours
+        if loop_h is None:
+            loop_h = float(load_config().raw.get("stages", {}).get("loop_hours", 0))
+        # One chunk per process left the sweep idle for systemd's RestartSec
+        # (15 minutes) after every ~30-minute chunk: a third of its time. The
+        # process now takes chunk after chunk for loop_h hours, pausing only
+        # when nothing is due, and exits so that a restart still bounds it.
+        deadline = time.monotonic() + loop_h * 3600
+        while True:
+            res = run_stage_sweep_parallel(
+                args.db, limit=args.limit, workers=args.workers,
+                interval=args.interval, jitter=args.jitter,
+                resweep=args.resweep, documents=not args.no_documents,
+                yield_to_site=not args.no_yield,
+                progress=print)
+            print(json.dumps(res, indent=2), flush=True)
+            if res.get("aborted") or time.monotonic() >= deadline:
+                return
+            if not res.get("probed"):
+                time.sleep(min(300, max(0, deadline - time.monotonic())))
+                if time.monotonic() >= deadline:
+                    return
         return
     print(json.dumps(run_stage_sweep(
         args.db, limit=args.limit, tender_id=args.tender_id,

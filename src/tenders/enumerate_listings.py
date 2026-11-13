@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 
 from .config import load_config
-from .db import connect, init_db
+from .db import connect, init_db, retry_locked
 from .http_client import HttpClient, RequestCapExceeded
 from .parse_listing import parse_org_tree, parse_tender_list
 from .util import now_iso
@@ -39,9 +39,24 @@ def _record_tenders(conn, tenders: list[dict]) -> int:
 
     new = 0
     for t in tenders:
-        was_new, _ = record_row(conn, t)
-        new += 1 if was_new else 0
+        outcome, _ = record_row(conn, t)
+        new += 1 if outcome == "new" else 0
     return new
+
+
+def safe_tick(tick, conn, client, **kw) -> None:
+    """Run the short-window poll and capture retry without letting their
+    failure end the pass that lent them its session."""
+    try:
+        tick(conn, client, **kw)
+    except RequestCapExceeded:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        log.warning("tick failed (pass continues): %s", exc)
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _walk(conn, client: HttpClient, cfg, start_url: str, *, tick=None) -> dict:
@@ -75,20 +90,34 @@ def _walk(conn, client: HttpClient, cfg, start_url: str, *, tick=None) -> dict:
             except RequestCapExceeded:
                 tqdm.write("request cap reached; stopping walk")
                 break
-            conn.execute(
-                "INSERT INTO fetch_log (url, http_status, kind, fetched_at) "
-                "VALUES (?, ?, 'listing', ?)",
-                (url, resp.status_code, now_iso()),
-            )
+            html_text = resp.text if resp.status_code == 200 else ""
+            tenders = parse_tender_list(html_text, host) if html_text else []
+
+            # Logged and recorded in one short transaction, committed before
+            # the next request. The log row used to wait for a page that
+            # listed tenders, so on an org-only page it held the write lock
+            # through the next portal request, up to two minutes. A lock
+            # error retries this page's rows instead of ending the walk: the
+            # walk is the only full listing of what is open, and one error
+            # used to abort the whole forward pass (2026-11-07..13).
+            def _save(url=url, status=resp.status_code, tenders=tenders):
+                conn.execute(
+                    "INSERT INTO fetch_log (url, http_status, kind, fetched_at) "
+                    "VALUES (?, ?, 'listing', ?)",
+                    (url, status, now_iso()),
+                )
+                if tenders:
+                    _record_tenders(conn, tenders)
+            try:
+                retry_locked(conn, _save, what=f"listing page {len(visited)}")
+            except Exception as exc:  # noqa: BLE001
+                log.warning("listing page not recorded (%s); the next walk"
+                            " or the newest-first poll will list it again", exc)
+                conn.rollback()
             if resp.status_code != 200:
                 continue
-            html_text = resp.text
-
-            tenders = parse_tender_list(html_text, host)
             if tenders:
                 tenders_seen += len(tenders)
-                _record_tenders(conn, tenders)
-                conn.commit()
                 tqdm.write(f"  +{len(tenders)} tenders  (total {tenders_seen})")
 
             # Recurse into sub-organisations (skip the root self-link).
@@ -99,7 +128,7 @@ def _walk(conn, client: HttpClient, cfg, start_url: str, *, tick=None) -> dict:
                     stack.append((org["drill_url"], depth + 1))
 
             if tick is not None:
-                tick(conn, client)
+                safe_tick(tick, conn, client)
     finally:
         bar.close()
 

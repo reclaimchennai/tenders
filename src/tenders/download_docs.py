@@ -35,6 +35,7 @@ from .doc_lifecycle import (
     note_download_failed,
     record_event,
 )
+from .db import retry_locked
 from .jsf import extract_form
 from .http_client import HttpClient
 from .parse_detail import parse_detail
@@ -374,6 +375,7 @@ def download_for_tender(conn, client: HttpClient, cfg, tender_id: str,
         url = link_map.get(row["filename"])
         if not url:
             _fail(conn, row, tender_id, "no_download_link")
+            conn.commit()   # not left open across the next document's request
             if not is_recheck:
                 failed += 1
                 _p(f"    {row['filename']}  ✗ no download link")
@@ -383,11 +385,17 @@ def download_for_tender(conn, client: HttpClient, cfg, tender_id: str,
             resp = client.get(url)
             content = resp.content
             ctype = resp.headers.get("Content-Type", "")
-            conn.execute(
+            # Each write below is its own short transaction, retried when the
+            # database is busy. The bytes are in hand and the portal may
+            # delete them at close: a busy moment used to fail this INSERT,
+            # which marked the document failed and dropped what had been
+            # downloaded. Retrying is safe because a lock error is raised by
+            # a transaction's first write, before anything is on disk.
+            retry_locked(conn, lambda: conn.execute(
                 "INSERT INTO fetch_log (url, tender_id, http_status, kind, fetched_at)"
                 " VALUES (?, ?, ?, 'document', ?)",
-                (url, tender_id, resp.status_code, now_iso()),
-            )
+                (url, tender_id, resp.status_code, now_iso())),
+                what=f"log {tender_id}/{row['filename']}")
             if resp.status_code != 200 or _looks_like_html(content, ctype):
                 _fail(conn, row, tender_id, f"http_{resp.status_code}")
                 if not is_recheck:
@@ -398,7 +406,10 @@ def download_for_tender(conn, client: HttpClient, cfg, tender_id: str,
             # Prefer the server's own filename (gives the real zip name).
             fname = safe_filename(_disposition_name(resp) or row["filename"])
             target = dest_dir / fname
-            outcome = store_document(conn, cfg, row["id"], target, content, ctype)
+            outcome = retry_locked(
+                conn, lambda: store_document(conn, cfg, row["id"], target,
+                                             content, ctype),
+                what=f"store {tender_id}/{row['filename']}")
             size_kb = len(content) // 1024
             if is_recheck:
                 rechecked += 1
@@ -416,7 +427,13 @@ def download_for_tender(conn, client: HttpClient, cfg, tender_id: str,
                 captured += explode_bundle(conn, cfg, tender_id, target, dest_dir, _p)
         except Exception as exc:  # noqa: BLE001
             log.warning("download failed %s/%s: %s", tender_id, row["filename"], exc)
-            _fail(conn, row, tender_id, str(exc)[:200])
+            try:
+                conn.rollback()
+                retry_locked(conn, lambda: _fail(conn, row, tender_id, str(exc)[:200]),
+                             what=f"record failure {tender_id}/{row['filename']}")
+            except Exception as exc2:  # noqa: BLE001 - the row stays due; next pass retries
+                log.warning("could not record the failure for %s/%s: %s",
+                            tender_id, row["filename"], exc2)
             if not is_recheck:
                 failed += 1
             _p(f"    {row['filename']}  ✗ {exc}")

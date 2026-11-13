@@ -146,7 +146,10 @@ def note_download_failed(conn, doc_id: int, tender_id: str, attempts: int,
     now = now_iso()
     conn.execute(
         "UPDATE documents SET status='failed', attempts = attempts + 1,"
-        " last_attempt_at = ?, next_attempt_at = ? WHERE id = ?",
+        " last_attempt_at = ?, next_attempt_at = ? WHERE id = ?"
+        # A failure after the bytes were stored (unpacking a bundle, say)
+        # must not mark a captured document failed.
+        " AND status != 'captured'",
         (now, next_attempt_after(attempts + 1), doc_id),
     )
     record_event(conn, doc_id, tender_id, "download_failed", reason, at=now)

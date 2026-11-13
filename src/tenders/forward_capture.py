@@ -25,7 +25,8 @@ from __future__ import annotations
 import logging
 
 from .config import load_config
-from .db import connect, init_db
+from .db import connect, init_db, is_locked_error
+from .enumerate_listings import safe_tick
 from .extract_text import run_extract
 from .http_client import HttpClient, RequestCapExceeded
 from .index_fts import rebuild_fts
@@ -33,6 +34,40 @@ from .pipeline import fetch_and_store_detail
 from .util import now_iso
 
 log = logging.getLogger("forward")
+
+
+class _Requeue(list):
+    retried = 0
+
+
+def _just_read(conn, tender_id: str, minutes: int = 60) -> bool:
+    """Read within ``minutes`` and nothing of it is due for another try."""
+    r = conn.execute(
+        "SELECT 1 FROM tenders t WHERE t.tender_id=? AND t.status='detailed'"
+        f" AND datetime(t.last_updated_at) >= datetime('now', '-{int(minutes)} minutes')"
+        " AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.tender_id=t.tender_id"
+        "   AND d.status IN ('pending','failed','lost')"
+        "   AND (d.next_attempt_at IS NULL OR datetime(d.next_attempt_at) <= datetime('now')))",
+        (tender_id,)).fetchone()
+    return r is not None
+
+
+def _with_lock_retries(rows, locked, rounds: int = 2):
+    """Yield ``rows``, then the ones that failed on a locked database again,
+    up to ``rounds`` more times. A tender that hit a busy moment is read again
+    in this pass rather than waiting a whole cycle, which for a tender closing
+    today is the difference between having its documents and not."""
+    yield from rows
+    for _ in range(rounds):
+        if not locked:
+            return
+        again = list(locked)
+        locked.clear()
+        log.info("forward: re-reading %d tender(s) that met a locked database",
+                 len(again))
+        for r in again:
+            locked.retried = getattr(locked, "retried", 0) + 1
+            yield r
 
 
 def run_forward(db_path=None, *, detail_limit: int = 0, watch=None,
@@ -65,7 +100,7 @@ def run_forward(db_path=None, *, detail_limit: int = 0, watch=None,
         # is the longest single stretch of the pass, and anything published in
         # the last few minutes is cheapest to catch right now.
         if tick is not None:
-            tick(conn, client, force=True)
+            safe_tick(tick, conn, client, force=True)
 
         log.info("forward: enumerating active tenders")
         try:
@@ -73,6 +108,14 @@ def run_forward(db_path=None, *, detail_limit: int = 0, watch=None,
                                            tick=tick)
         except RequestCapExceeded:
             log.warning("request cap during enumeration")
+        except Exception as exc:  # noqa: BLE001
+            # The detail queue below is built from what is already stored, so
+            # a walk that dies part way still leaves every known open tender
+            # to be read. Ending the pass here is what kept 5,149 open tenders
+            # unread for over three days (2026-11-07..13).
+            log.warning("enumeration failed part way (%s); continuing with the"
+                        " tenders already known", exc)
+            conn.rollback()
 
         # 2. Detail + download, soonest-closing first. Three disjoint reasons to
         #    (re-)fetch a tender, all of which require it to be open except the
@@ -174,9 +217,14 @@ def run_forward(db_path=None, *, detail_limit: int = 0, watch=None,
         per_tender = int(integrity_cfg.get("recheck_max_per_tender", 5))
 
         captured = docs_failed = detailed = rechecked = modified = 0
-        for row in rows:
+        locked = _Requeue()
+        for row in _with_lock_retries(rows, locked):
             if tick is not None:
-                tick(conn, client)
+                safe_tick(tick, conn, client)
+            if row["is_open"] and _just_read(conn, row["tender_id"]):
+                # open_refresh read it since this list was built; reading it
+                # again now would only spend requests.
+                continue
             budget = min(recheck_left, per_tender) if row["is_open"] else 0
             try:
                 res = fetch_and_store_detail(conn, client, cfg, row["tender_id"],
@@ -194,6 +242,13 @@ def run_forward(db_path=None, *, detail_limit: int = 0, watch=None,
                 break
             except Exception as exc:  # noqa: BLE001
                 log.warning("capture failed for %s: %s", row["tender_id"], exc)
+                try:
+                    conn.rollback()
+                except Exception:  # noqa: BLE001
+                    pass
+                if is_locked_error(exc):
+                    locked.append(row)
+        summary["lock_retried"] = getattr(locked, "retried", 0)
         summary.update(detailed=detailed, docs_captured=captured,
                        docs_failed=docs_failed, docs_rechecked=rechecked,
                        docs_modified=modified, requests=client.request_count)
@@ -204,9 +259,14 @@ def run_forward(db_path=None, *, detail_limit: int = 0, watch=None,
     finally:
         conn.close()
 
-    # 3. Text extraction + index refresh.
-    summary["extract"] = run_extract(db_path)
-    summary["index"] = rebuild_fts(db_path)
+    # 3. Text extraction + index refresh. tenders-extract does both
+    #    continuously; a failure here costs nothing that it will not redo.
+    for key, fn in (("extract", run_extract), ("index", rebuild_fts)):
+        try:
+            summary[key] = fn(db_path)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("forward %s step failed: %s", key, exc)
+            summary[key] = {"error": str(exc)}
     summary["finished_at"] = now_iso()
     log.info("forward done: %s", summary)
     return summary

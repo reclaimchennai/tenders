@@ -244,6 +244,7 @@ def fetch_and_store_detail(conn, client: HttpClient, cfg, tender_id: str, url: s
         conn.execute(
             "UPDATE tenders SET detail_url=? WHERE tender_id=? AND detail_url=?",
             (fixed, tender_id, url))
+        conn.commit()       # never hold the write lock across the request
         url = fixed
     resp = client.get(url)
     html = resp.text

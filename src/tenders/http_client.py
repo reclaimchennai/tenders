@@ -106,6 +106,9 @@ class HttpClient:
             raise RequestCapExceeded(f"hit per-run request cap of {self.max_requests}")
 
     def _raw_request(self, method: str, url: str, **kwargs) -> requests.Response:
+        from .db import warn_open_writes
+
+        warn_open_writes()
         @retry(
             retry=retry_if_exception_type(
                 (requests.ConnectionError, requests.Timeout)

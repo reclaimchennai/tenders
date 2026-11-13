@@ -1190,4 +1190,13 @@ def healthz():
                 body["progress"] = prog
         except Exception:  # noqa: BLE001 - reporting never breaks the probe
             pass
+        try:
+            # Re-read coverage, as archive_health last measured it: one
+            # primary-key row.
+            row = _reader().execute(
+                "SELECT at, data FROM coverage_snapshots ORDER BY at DESC LIMIT 1").fetchone()
+            if row:
+                body["coverage"] = {"measured_at": row[0], **json.loads(row[1])}
+        except Exception:  # noqa: BLE001
+            pass
     return JSONResponse(body, status_code=200 if db_ok else 503)

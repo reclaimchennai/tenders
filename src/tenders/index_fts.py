@@ -82,6 +82,32 @@ FULL_REBUILD_COOLDOWN_S = 6 * 3600
 # lock is released often — every other writer on this box waits behind it —
 # and large enough that the per-transaction overhead stays negligible.
 FTS_SYNC_CHUNK = 2_000
+# Rows per transaction are sized by time, not count: 2,000 tenders take well
+# under a second, 2,000 extracted documents (some of them megabytes of text)
+# took long enough to make every other writer wait out its busy timeout.
+FTS_TXN_TARGET_S = 1.0
+
+
+def _timed_chunks(items: list, *, first: int = 50, most: int | None = None,
+                  target_s: float = FTS_TXN_TARGET_S, clock=None):
+    """Yield slices of ``items`` whose size adapts so that each one (the
+    caller's whole transaction, timed from one yield to the next) takes about
+    ``target_s``."""
+    import time
+
+    clock = clock or time.monotonic
+    most = most or FTS_SYNC_CHUNK
+    n, i = max(1, min(first, most)), 0
+    while i < len(items):
+        t0 = clock()
+        chunk = items[i:i + n]
+        yield chunk
+        i += len(chunk)
+        took = clock() - t0
+        if took < target_s / 2:
+            n = min(most, n * 2)
+        elif took > target_s * 2:
+            n = max(1, n // 2)
 _EXTERNAL_KEY = "docs_fts_external_content"
 # Max tenders.last_updated_at that tenders_fts is known to cover.
 _TENDERS_WATERMARK_KEY = "tenders_fts_synced_through"
@@ -344,8 +370,7 @@ def _sync_tenders_incremental(conn, *, full: bool = False) -> int:
             "    OR datetime(last_updated_at) >= datetime(?)"
             " ORDER BY datetime(last_updated_at)", (watermark,)).fetchall()
         rowids = _tender_fts_rowids(conn, [r[0] for r in changed])
-        for start in range(0, len(changed), FTS_SYNC_CHUNK):
-            chunk = changed[start:start + FTS_SYNC_CHUNK]
+        for chunk in _timed_chunks(changed, first=500):
             ids = [(r[0],) for r in chunk]
             begin_immediate(conn)
             _delete_tender_fts_rows(conn, [r[0] for r in chunk], rowids)
@@ -536,8 +561,7 @@ def _sync_docs_incremental(conn) -> int:
         " ORDER BY document_id").fetchall()]
     conn.execute("DROP TABLE temp._fts_have")
 
-    for start in range(0, len(pending), FTS_SYNC_CHUNK):
-        chunk = pending[start:start + FTS_SYNC_CHUNK]
+    for chunk in _timed_chunks(pending, first=20):
         marks = ",".join("?" * len(chunk))
         begin_immediate(conn)
         conn.execute(

@@ -203,6 +203,49 @@ def _record_progress(cfg, backlog: int, free_bytes: int) -> None:
         conn.close()
 
 
+# More than this share of a group past twice its re-read interval is a WARN.
+COVERAGE_LATE_SHARE = 0.02
+STAGE_ERRORS_WARN = 500
+
+
+def _coverage(conn) -> dict:
+    """Overdue counts per kind of re-read, from indexed queries."""
+    from tenders import open_refresh, stage_summary
+
+    try:
+        out = subprocess.run(
+            ["journalctl", "--user", "-u", "tenders-scraper.service",
+             "--since", "6 hours ago", "--no-pager", "-o", "cat"],
+            capture_output=True, text=True, timeout=60).stdout
+        fwd_fail = out.count("forward pass failed")
+    except (subprocess.SubprocessError, OSError):
+        fwd_fail = 0
+    return {"open": open_refresh.backlog(conn),
+            "open_refresh_hours": open_refresh.REFRESH_HOURS,
+            "stages": stage_summary.stage_backlog(conn),
+            "forward_failures_6h": fwd_fail}
+
+
+def _record_coverage(cfg, cov: dict) -> None:
+    """Keep the latest coverage figures for /healthz. Never raises."""
+    import json
+    import sqlite3
+    from tenders.db import connect
+    from tenders.util import now_iso
+
+    try:
+        c = connect(cfg.db_path, busy_timeout_ms=10_000)
+        try:
+            c.execute("INSERT OR REPLACE INTO coverage_snapshots (at, data) VALUES (?, ?)",
+                      (now_iso(), json.dumps(cov)))
+            c.execute("DELETE FROM coverage_snapshots WHERE at < datetime('now', '-14 days')")
+            c.commit()
+        finally:
+            c.close()
+    except sqlite3.Error as exc:
+        log.warning("coverage snapshot not recorded: %s", exc)
+
+
 def _progress_in_last_hour(conn, unit: str) -> bool:
     """Has this unit actually done any work in the last hour?
 
@@ -214,9 +257,11 @@ def _progress_in_last_hour(conn, unit: str) -> bool:
     if unit != "tenders-extract":
         return True
     try:
+        # A range on the bare column, so idx_doc_text_extracted answers it;
+        # datetime(extracted_at) read every row's text first (159 s).
         n = conn.execute(
             "SELECT COUNT(*) FROM doc_text"
-            " WHERE datetime(extracted_at) > datetime('now', '-60 minutes')"
+            " WHERE extracted_at > strftime('%Y-%m-%dT%H:%M:%S', 'now', '-60 minutes')"
         ).fetchone()[0]
     except Exception:  # noqa: BLE001 - a monitor must not fail on its own query
         return True
@@ -283,7 +328,7 @@ def main() -> int:
 
         # --- 3. Nothing released before its text was extracted.
         no_text = conn.execute(
-            "SELECT COUNT(*) FROM documents d LEFT JOIN doc_text x"
+            "SELECT COUNT(*) FROM documents d LEFT JOIN doc_text x INDEXED BY idx_doc_text_cover"
             "   ON x.document_id = d.id"
             " WHERE d.discarded_at IS NOT NULL"
             "   AND (x.document_id IS NULL OR x.char_count = 0)"
@@ -332,7 +377,7 @@ def main() -> int:
 
         # --- 4. Extraction actually progressing, not merely "active".
         backlog = conn.execute(
-            "SELECT COUNT(*) FROM documents d LEFT JOIN doc_text x"
+            "SELECT COUNT(*) FROM documents d LEFT JOIN doc_text x INDEXED BY idx_doc_text_cover"
             "   ON x.document_id = d.id"
             " WHERE d.status='captured'"
             "   AND (x.document_id IS NULL OR x.method IN ('missing','deferred'))"
@@ -441,6 +486,43 @@ def main() -> int:
                 warn.append(
                     f"{unit} was killed {kills} time(s) in the last hour but is "
                     f"still advancing; the queue tail is heavy, not stuck.")
+
+        # --- 5d. Coverage: is every live record being re-read on schedule?
+        #
+        # The failure this watches for is silent. On 2026-11-13 the forward
+        # pass had aborted on a lock error every cycle for six days and
+        # 5,149 of 7,348 open tenders had not been re-read in over three; the
+        # bid-status sweep was 30-90 days behind on 181,781 tenders. Every
+        # service was "active" throughout. So the check is on the result —
+        # how many records are past twice their re-read interval — not on
+        # the services. Denominators are stated in every message.
+        try:
+            cov = _coverage(conn)
+        except Exception as exc:  # noqa: BLE001 - reporting never breaks the check
+            warn.append(f"could not measure coverage: {exc}")
+        else:
+            o = cov["open"]
+            if o["open"] and o["late"] / o["open"] > COVERAGE_LATE_SHARE:
+                warn.append(
+                    f"{o['late']:,} of {o['open']:,} open tenders have not been "
+                    f"re-read in over {2 * cov['open_refresh_hours']} hours "
+                    f"(target: every {cov['open_refresh_hours']}). Corrigenda, new "
+                    f"documents and cancellations on them are being seen late.")
+            for t in cov["stages"]["tiers"]:
+                if t["total"] and (t["late"] or 0) / t["total"] > COVERAGE_LATE_SHARE:
+                    warn.append(
+                        f"bid status: {t['late']:,} of {t['total']:,} unfinished "
+                        f"tenders in the every-{t['every']:g}-day tier are past "
+                        f"twice that interval since their last read.")
+            if cov["stages"]["erroring"] > STAGE_ERRORS_WARN:
+                warn.append(
+                    f"bid status: {cov['stages']['erroring']:,} tenders' last "
+                    f"read failed; they are retried every few hours.")
+            if cov["forward_failures_6h"]:
+                warn.append(
+                    f"the scraper's forward pass failed "
+                    f"{cov['forward_failures_6h']} time(s) in 6 hours.")
+            _record_coverage(cfg, cov)
 
         # --- 5c. R2 operations, which cost twenty times the storage last month.
         try:

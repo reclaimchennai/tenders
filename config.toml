@@ -40,6 +40,21 @@ priority_window_days = 3
 # tens of thousands of them, which is many hours of requests. 0 = unlimited.
 backfill_detail_max_per_cycle = 400
 
+[open_refresh]
+# Workers, each its own portal session, that re-read every open tender at
+# least every 6 hours beside the forward cycle (open_refresh.py). The cycle
+# alone, one session at ~5.5 s a request, left 5,149 of 7,348 open tenders
+# unread for over three days on 2026-11-13.
+enabled = true
+workers = 3
+interval = 1.5
+jitter = 1.0
+
+[stages]
+# tenders-stages takes chunk after chunk for this many hours before exiting
+# (systemd restarts it). One chunk per process idled 15 minutes in every 45.
+loop_hours = 6
+
 [latest]
 # Newest-published-first poll of FrontEndLatestActiveTenders — the only pass
 # fast enough to see a tender that is published and closed the same afternoon.

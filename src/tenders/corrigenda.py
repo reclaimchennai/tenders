@@ -221,10 +221,11 @@ def fetch_and_store(conn, client, tender_id: str, detail_html: str, *, now: str,
     from .parse_detail import parse_detail
     types = [c.get("type") for c in parse_detail(detail_html).get("corrigenda") or []]
     kinds = types if len(types) == len(links) and all(types) else list(range(len(links)))
-    if kinds is types:
-        # Rows stored under positional kinds before this are superseded.
-        conn.execute("DELETE FROM tender_corrigenda WHERE tender_id=? AND typeof(kind)='integer'",
-                     (tender_id,))
+    # Every page is fetched before anything is written. Writing as each page
+    # arrived (and deleting the superseded rows first) kept a write
+    # transaction open across the remaining requests, holding the archive's
+    # write lock while the portal answered.
+    pages = []
     for kind, url in zip(kinds, links):
         try:
             r = client.get(url)
@@ -235,7 +236,13 @@ def fetch_and_store(conn, client, tender_id: str, detail_html: str, *, now: str,
             continue
         if archive:
             archive(r.text, links.index(url))
-        total += store(conn, tender_id, kind, parse_history(r.text), now=now)
+        pages.append((kind, parse_history(r.text)))
+    if kinds is types:
+        # Rows stored under positional kinds before this are superseded.
+        conn.execute("DELETE FROM tender_corrigenda WHERE tender_id=? AND typeof(kind)='integer'",
+                     (tender_id,))
+    for kind, parsed in pages:
+        total += store(conn, tender_id, kind, parsed, now=now)
     conn.execute("INSERT INTO tender_corrigenda_fetch VALUES (?,?,?) ON CONFLICT (tender_id)"
                  " DO UPDATE SET fetched_at=excluded.fetched_at, count=excluded.count",
                  (tender_id, now, total))

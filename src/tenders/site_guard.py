@@ -70,6 +70,8 @@ def probe(url: str = HEALTH_URL, timeout: float = 10.0) -> float | None:
 # happens to be running, the backfill checks its own WAL and truncates it
 # itself, at the same cadence it already checks site health.
 WAL_CEILING_MB = 500.0
+# How long a TRUNCATE checkpoint may wait for readers, holding writers off.
+CHECKPOINT_WAIT_MS = 1000
 
 
 # 2026-08-29: ENOSPC crashed the stage sweep on every single tender once the
@@ -224,9 +226,18 @@ def checkpoint_if_large(db_path, *, ceiling_mb: float = WAL_CEILING_MB,
         return False
     if size_mb < ceiling_mb:
         return False
+    # PASSIVE first: it writes back every frame it can without taking the
+    # write lock or waiting on anyone. TRUNCATE then only has to reset the
+    # file, and it is given CHECKPOINT_WAIT_MS, not 30 s, because while it
+    # waits for readers it blocks every writer. With the web app always
+    # reading, the 30 s wait ran to the end each time: measured on
+    # 2026-11-13, the stage sweep and retention each held the write lock for
+    # 30-31 s inside this call, which is what put other writers past their
+    # own 30 s timeout. A WAL that cannot be reset now is reset next pass.
     try:
-        conn = sqlite3.connect(str(db_path), timeout=30)
-        conn.execute("PRAGMA busy_timeout = 30000")
+        conn = sqlite3.connect(str(db_path), timeout=CHECKPOINT_WAIT_MS / 1000)
+        conn.execute(f"PRAGMA busy_timeout = {int(CHECKPOINT_WAIT_MS)}")
+        conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
         result = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
         conn.close()
     except sqlite3.Error as exc:

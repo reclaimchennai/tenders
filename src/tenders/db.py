@@ -18,6 +18,7 @@ import logging
 import re
 import sqlite3
 import threading
+import weakref
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -424,6 +425,88 @@ CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(
 # work. Waiting is always better than losing a document.
 BUSY_TIMEOUT_MS = 30_000
 
+
+# A write transaction left open across a request to the portal holds the
+# archive's one write lock for as long as the portal takes to answer, which is
+# up to two minutes when the politeness limiter is spacing requests out. That,
+# not any one slow query, was behind most of the "database is locked" failures
+# of 2026-11: the org-tree walk logged each page and committed only when the
+# page listed tenders, and the corrigendum history deleted rows and then
+# fetched its pages. HttpClient calls warn_open_writes() before every request,
+# which names the code that left a transaction open, once per call site.
+class TrackedConnection(sqlite3.Connection):
+    """A write connection that remembers the thread that opened it, so the
+    guard below only looks at the caller's own connections."""
+
+    owner_thread: int = 0
+
+
+_WRITERS: "weakref.WeakSet[TrackedConnection]" = weakref.WeakSet()
+_WARNED_SITES: set[str] = set()
+
+
+def open_writes() -> list[TrackedConnection]:
+    """This thread's write connections that hold an uncommitted write."""
+    me = threading.get_ident()
+    out = []
+    for c in list(_WRITERS):
+        try:
+            if c.owner_thread == me and c.in_transaction:
+                out.append(c)
+        except sqlite3.ProgrammingError:      # closed
+            continue
+    return out
+
+
+def warn_open_writes(what: str = "network request") -> int:
+    """Log, once per call site, a write transaction open across ``what``."""
+    held = open_writes()
+    if held:
+        import traceback
+
+        stack = [f for f in traceback.extract_stack()[:-2]
+                 if "/tenders/" in f.filename and "http_client" not in f.filename]
+        site = " <- ".join(f"{Path(f.filename).name}:{f.lineno}" for f in reversed(stack[-4:]))
+        if site not in _WARNED_SITES:
+            _WARNED_SITES.add(site)
+            log.warning("write transaction open across a %s (holds the write lock"
+                        " while waiting on the portal): %s", what, site)
+    return len(held)
+
+
+def is_locked_error(exc: BaseException) -> bool:
+    return isinstance(exc, sqlite3.OperationalError) and (
+        "locked" in str(exc) or "busy" in str(exc))
+
+
+def retry_locked(conn, fn, *, attempts: int = 5, what: str = "write",
+                 first_wait_s: float = 5.0, sleep=None):
+    """Run ``fn()`` and commit, retrying the whole unit when the database is
+    locked. ``fn`` must be the complete transaction: a lock error rolls back
+    everything since the last commit before it is run again.
+
+    Used where the data in hand cannot be fetched again cheaply (a document's
+    bytes, a listing page) so that one busy moment does not discard it."""
+    import time as _time
+
+    sleep = sleep or _time.sleep
+    for i in range(attempts):
+        try:
+            out = fn()
+            conn.commit()
+            return out
+        except sqlite3.OperationalError as exc:
+            if not is_locked_error(exc) or i == attempts - 1:
+                raise
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+            wait = min(60.0, first_wait_s * 2 ** i)
+            log.warning("%s: database locked, retrying in %.0fs (%d/%d)",
+                        what, wait, i + 1, attempts - 1)
+            sleep(wait)
+
 # How many pre-migration database copies to keep. They exist to undo the
 # migration being applied, so the recent ones are the ones with any value;
 # older copies are superseded by the off-site backups on Drive.
@@ -495,7 +578,10 @@ def connect(db_path: Path, *, read_only: bool = False,
         conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
     else:
         db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(db_path, check_same_thread=False)
+        conn = sqlite3.connect(db_path, check_same_thread=False,
+                               factory=TrackedConnection)
+        conn.owner_thread = threading.get_ident()
+        _WRITERS.add(conn)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
@@ -873,6 +959,29 @@ def init_db(db_path: Path, *, backup: bool = True) -> None:
                 ON tenders(opening_date, stage_probed_at, tender_id, sp_token)
                 WHERE sp_token IS NOT NULL AND awarded_at IS NULL
                   AND cancelled_at IS NULL AND stage_probed_at IS NOT NULL;
+            -- Failed stage reads (stage_summary.ERROR_BACKOFF_H). A failure
+            -- is not a read, so it no longer stamps stage_probed_at.
+            -- doc_text holds each document's text before its other
+            -- columns, so reading method, char_count or extracted_at walks
+            -- the text's overflow pages: archive_health's four reads of
+            -- them took 90-160 s each over 4M documents and the check timed
+            -- out every run (2026-11-13). These two answer them alone.
+            CREATE INDEX IF NOT EXISTS idx_doc_text_cover
+                ON doc_text(document_id, method, char_count);
+            CREATE INDEX IF NOT EXISTS idx_doc_text_extracted
+                ON doc_text(extracted_at);
+            -- What archive_health measured about re-read coverage, for
+            -- /healthz (open tenders and bid status past their schedule).
+            CREATE TABLE IF NOT EXISTS coverage_snapshots (
+                at TEXT PRIMARY KEY,
+                data TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS stage_errors (
+                tender_id TEXT PRIMARY KEY,
+                failed_at TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 1,
+                error TEXT
+            );
         """)
         conn.executescript(_SEARCH_INDEXES)
         conn.commit()
