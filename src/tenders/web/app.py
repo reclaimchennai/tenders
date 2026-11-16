@@ -565,9 +565,17 @@ def _corr_history(conn, tender_id: str) -> dict | None:
         if a and b:
             out["days"] = (b - a).days
             out["latest_end"] = b
+    # The corrigendum's own file, where we captured it (corrigenda.py stores
+    # one document per corrigendum, while the tender is open).
+    from ..corrigenda import doc_section
+    held = {r[0]: r[1] for r in conn.execute(
+        "SELECT section, id FROM documents INDEXED BY idx_docs_tender"
+        " WHERE tender_id=? AND section LIKE 'Corrigendum: %'"
+        " AND status='captured'", (tender_id,))}
     for r in entries:
         r["end"], r["open"] = r["dates"].get(END), r["dates"].get(OPEN)
         r["end_moved"] = END in r["changes"]
+        r["doc_id"] = held.get(doc_section(r["kind"], r["num"]))
 
     # What happened after a deadline had passed, in the order the portal
     # published it. Closed tenders do get reopened: 2026_MTC_671364_1 closed on

@@ -294,7 +294,8 @@ def fetch_and_store_detail(conn, client: HttpClient, cfg, tender_id: str, url: s
             corr_ensure(conn)
             closing = conn.execute("SELECT closing_date FROM tenders WHERE tender_id=?",
                                    (tender_id,)).fetchone()
-            if corr_due(conn, tender_id, closing[0] if closing else None):
+            if corr_due(conn, tender_id, closing[0] if closing else None,
+                        listed=parsed.get("corrigenda")):
                 def _keep(h, kind):
                     ts = now_iso().replace(":", "").replace("-", "")
                     d = cfg.html_dir / tender_id

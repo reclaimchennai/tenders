@@ -383,7 +383,7 @@
             <td>{{ c.published_raw or '' }}</td>
             <td>{% if c.end_moved %}<b>{{ c.end }}</b>{% else %}{{ c.end or '' }}{% endif %}</td>
             <td>{{ c.open or '' }}</td>
-            <td>{{ c.document or '' }}{% if c.doc_size_kb %} <span class="th-sub">({{ c.doc_size_kb }})</span>{% endif %}</td></tr>
+            <td>{% if c.doc_id %}<a href="#doc-{{ c.doc_id }}">{{ c.document }}</a>{% else %}{{ c.document or '' }}{% endif %}{% if c.doc_size_kb %} <span class="th-sub">({{ c.doc_size_kb }})</span>{% endif %}</td></tr>
         {% endfor %}
         </tbody>
       </table>
