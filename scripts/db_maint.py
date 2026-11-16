@@ -115,18 +115,104 @@ def _connect(db_path: Path) -> sqlite3.Connection:
     return connect(db_path, busy_timeout_ms=BUSY_TIMEOUT_MS)
 
 
-def quick_check(conn: sqlite3.Connection) -> tuple[bool, list[str]]:
-    """``PRAGMA quick_check``: the cheap half of ``integrity_check``.
+# The whole-database check outgrew its timer: at 22 GB it ran past the unit's
+# 30-minute TimeoutStartSec on 14, 15 and 16 November 2026, was SIGTERMed each
+# time, and so reported nothing at all for three days while holding one read
+# snapshot for half an hour. It is now done a table at a time, oldest-checked
+# first, inside a budget, so every run finishes and the rotation covers the
+# whole archive over a few days.
+CHECK_BUDGET_S = 20 * 60
+CHECK_HARD_S = 25 * 60          # a single table is interrupted past this
+CHECK_STALE_DAYS = 14           # warn when a table has gone this long unchecked
+STATE_NAME = "db_maint_checks.json"
 
-    It verifies every page, index entry and row structure but skips the
-    (expensive) reverse check that every index entry has a matching row. On this
-    archive that is the right trade for something running daily: it catches the
-    corruption that a torn write or a full disk actually produces, without the
-    hours the full check would spend competing with live capture.
+
+def _state_path(conn) -> Path:
+    db = conn.execute("PRAGMA database_list").fetchone()[2]
+    return Path(db).with_name(STATE_NAME)
+
+
+def _load_state(path: Path) -> dict:
+    import json
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_state(path: Path, state: dict) -> None:
+    import json
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=1, sort_keys=True))
+    tmp.replace(path)
+
+
+def quick_check(conn: sqlite3.Connection, *, budget_s: float = CHECK_BUDGET_S,
+                hard_s: float = CHECK_HARD_S, clock=time.monotonic,
+                now=None, ops: int = 100_000) -> tuple[bool, list[str]]:
+    """``PRAGMA quick_check(table)`` over the tables least recently checked,
+    until ``budget_s`` is spent.
+
+    quick_check is the cheap half of ``integrity_check``: it verifies every
+    page, index entry and row structure but skips the reverse check that every
+    index entry has a matching row. Each table is its own statement, so no read
+    snapshot is held across the whole run. A table still running at
+    ``hard_s`` is interrupted, recorded as such, and tried after the others
+    next time; one that never fits is reported every run rather than starving
+    the rotation.
+
+    Returns (healthy, lines): healthy is False only when a check returned
+    something other than ok. The lines are the log of what was checked.
     """
-    rows = conn.execute("PRAGMA quick_check").fetchall()
-    lines = [str(r[0]) for r in rows]
-    return (lines == ["ok"]), lines
+    from datetime import datetime, timezone
+
+    now = now or datetime.now(timezone.utc)
+    path = _state_path(conn)
+    state = _load_state(path)
+    tables = [r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'"
+        " AND sql NOT LIKE 'CREATE VIRTUAL TABLE%' ORDER BY name")]
+    # Never-checked first, then oldest; a table interrupted last time after
+    # the rest so it cannot take every run's whole budget.
+    tables.sort(key=lambda t: (bool(state.get(t, {}).get("interrupted")),
+                               state.get(t, {}).get("ok_at") or ""))
+    started = clock()
+    lines, checked = [], 0
+    for t in tables:
+        if clock() - started > budget_s:
+            break
+        conn.set_progress_handler(lambda: 1 if clock() - started > hard_s else 0, ops)
+        t0 = clock()
+        try:
+            rows = [str(r[0]) for r in conn.execute(f'PRAGMA quick_check("{t}")')]
+        except sqlite3.OperationalError as exc:
+            if "interrupt" not in str(exc).lower():
+                raise
+            state.setdefault(t, {})["interrupted"] = now.isoformat(timespec="seconds")
+            lines.append(f"{t}: interrupted after {clock() - t0:.0f}s (over the run's budget)")
+            log.warning("quick_check(%s) did not finish inside the run's budget", t)
+            break
+        finally:
+            conn.set_progress_handler(None, 0)
+        if rows != ["ok"]:
+            _save_state(path, state)
+            return False, [f"{t}: {x}" for x in rows]
+        state[t] = {"ok_at": now.isoformat(timespec="seconds")}
+        checked += 1
+        lines.append(f"{t}: ok ({clock() - t0:.1f}s)")
+    _save_state(path, state)
+
+    stale = []
+    for t in tables:
+        at = state.get(t, {}).get("ok_at")
+        age = (now - datetime.fromisoformat(at)).days if at else None
+        if age is None or age > CHECK_STALE_DAYS:
+            stale.append(f"{t} ({'never' if age is None else f'{age} days'})")
+    log.info("quick_check: %d of %d tables checked this run, all ok", checked, len(tables))
+    if stale:
+        log.warning("quick_check: %d table(s) not checked within %d days: %s",
+                    len(stale), CHECK_STALE_DAYS, ", ".join(stale[:20]))
+    return True, lines
 
 
 def checkpoint_truncate(conn: sqlite3.Connection, *,
@@ -232,6 +318,8 @@ def main() -> int:
                 db_path, elapsed, "; ".join(lines[:10]), db_path)
             return EXIT_INTEGRITY_FAILED
         log.info("quick_check: ok (%.1fs)", elapsed)
+        for line in lines:
+            log.info("  %s", line)
 
         if before["wal"] <= threshold and not args.force_checkpoint:
             log.info("wal is %s, at or under the %s threshold — nothing to do",
