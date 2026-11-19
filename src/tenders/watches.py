@@ -324,10 +324,36 @@ def new_matches(conn, watch: dict, *, now: datetime | None = None,
         # it is not dropped, just picked up on a later pass once detailed.
         if row.get("status") != "detailed":
             continue
+        if _files_not_open_yet(conn, row["tender_id"]):
+            continue
         out.append(row)
     out.sort(key=lambda r: (r.get("published_date") or "", r["tender_id"]),
              reverse=True)
     return out
+
+
+# How long a new-tender alert may wait for the portal to release its files.
+# Departments set the document-download start minutes to a few hours after
+# publication; one set days ahead is announced now and its files follow.
+HOLD_FOR_FILES_H = 24
+
+
+def _files_not_open_yet(conn, tender_id: str) -> bool:
+    """True while the portal lists this tender's files without links: before
+    its "Document Download / Sale Start Date", or after it but before we have
+    read the page again. Alerting then sent people to a tender with no files
+    (the Chennai tennis-court tenders of 19 Nov 2026, published 11:25-12:35
+    with downloads from 13:00). Read within minutes of the start by
+    open_refresh, so the hold is that long, and never more than
+    HOLD_FOR_FILES_H after publication."""
+    r = conn.execute(
+        "SELECT 1 FROM tenders WHERE tender_id=? AND doc_start_at IS NOT NULL"
+        " AND datetime(doc_start_at) <= datetime(published_date, ?)"
+        " AND (detail_read_at IS NULL OR datetime(detail_read_at)"
+        "      < datetime(doc_start_at, '-5 hours', '-30 minutes'))"
+        " AND datetime(published_date) > datetime('now', '+5 hours', '+30 minutes', ?)",
+        (tender_id, f"+{HOLD_FOR_FILES_H} hours", f"-{HOLD_FOR_FILES_H} hours")).fetchone()
+    return r is not None
 
 
 # ---------------------------------------------------------------------------

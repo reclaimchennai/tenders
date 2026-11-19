@@ -17,8 +17,10 @@ from tenders.latest_active import stale_pages
 def _tender(conn, tid, closing, page_close, updated="2026-10-01T00:00:00+00:00"):
     conn.execute(
         "INSERT INTO tenders (tender_id, status, detail_url, closing_date, raw_json,"
-        " first_seen_at, last_updated_at) VALUES (?, 'detailed', 'u', ?, ?, ?, ?)",
-        (tid, closing, json.dumps({"Bid Submission End Date": page_close}), updated, updated))
+        " first_seen_at, last_updated_at, detail_read_at)"
+        " VALUES (?, 'detailed', 'u', ?, ?, ?, ?, ?)",
+        (tid, closing, json.dumps({"Bid Submission End Date": page_close}), updated, updated,
+         updated))
 
 
 def test_a_moved_deadline_queues_a_reread(tmp_path):

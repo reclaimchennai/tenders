@@ -280,7 +280,7 @@ def record_row(conn, row: dict) -> tuple[str, dict]:
          "next_cap": next_cap, "ts": ts},
     )
     stored = conn.execute(
-        "SELECT published_date, closing_date, status, last_updated_at, detail_url,"
+        "SELECT published_date, closing_date, status, last_updated_at, detail_read_at, detail_url,"
         " json_extract(raw_json, '$.\"Bid Submission End Date\"') AS page_close_raw"
         " FROM tenders WHERE tender_id = ?", (row["tender_id"],)).fetchone()
     check_and_flag(conn, row["tender_id"], stored["published_date"],
@@ -458,7 +458,7 @@ def stale_pages(conn, *, days: int = 60, limit: int = 0) -> list[tuple[str, str]
         # A page that still disagrees right after a re-read is a standing
         # mismatch, not news; without this floor it would be re-read on every
         # sweep and spend the budget.
-        " AND (last_updated_at IS NULL OR last_updated_at < datetime('now', '-12 hours'))",
+        " AND (detail_read_at IS NULL OR detail_read_at < datetime('now', '-12 hours'))",
         (f"-{days} days",)).fetchall()
     out = []
     for tid, url, closing, page_raw in rows:
@@ -542,7 +542,7 @@ def poll_corrigendums(conn, client: HttpClient, cfg, *, max_pages: int | None = 
                 "SELECT corrigendum_count FROM tenders WHERE tender_id = ?",
                 (row["tender_id"],)).fetchone()
             undetailed = stored.get("status") != "detailed"
-            age = _hours_between(stored.get("last_updated_at"), now_iso())
+            age = _hours_between(stored.get("detail_read_at"), now_iso())
             if undetailed or stored.get("page_stale") or (
                     (not known or not known["corrigendum_count"])
                     and (age is None or age >= 24)):

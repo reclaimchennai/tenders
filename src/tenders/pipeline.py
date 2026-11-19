@@ -77,6 +77,8 @@ def _apply_fields(conn, tender_id: str, parsed: dict, html_path: str) -> None:
     cols["detail_html_path"] = html_path
     cols["status"] = "detailed"
     cols["last_updated_at"] = now_iso()
+    cols["detail_read_at"] = cols["last_updated_at"]
+    cols["doc_start_at"] = parse_date(fields.get("Document Download / Sale Start Date") or None)
 
     sets = ", ".join(f"{k} = :{k}" for k in cols if k != "tender_id")
     # A CSV row becomes scraped once its detail page is read. A central-portal
@@ -256,8 +258,9 @@ def fetch_and_store_detail(conn, client: HttpClient, cfg, tender_id: str, url: s
     )
     if resp.status_code != 200:
         conn.execute(
-            "UPDATE tenders SET status='failed', last_updated_at=? WHERE tender_id=?",
-            (now_iso(), tender_id),
+            "UPDATE tenders SET status='failed', last_updated_at=?, detail_read_at=?"
+            " WHERE tender_id=?",
+            (now_iso(), now_iso(), tender_id),
         )
         conn.commit()
         return {"tender_id": tender_id, "ok": False, "http": resp.status_code}
@@ -271,8 +274,9 @@ def fetch_and_store_detail(conn, client: HttpClient, cfg, tender_id: str, url: s
     bad = _rejection_reason(parsed["fields"], tender_id)
     if bad:
         conn.execute(
-            "UPDATE tenders SET status='failed', last_updated_at=? WHERE tender_id=?",
-            (now_iso(), tender_id),
+            "UPDATE tenders SET status='failed', last_updated_at=?, detail_read_at=?"
+            " WHERE tender_id=?",
+            (now_iso(), now_iso(), tender_id),
         )
         conn.commit()
         log.warning("detail page for %s rejected (%s); metadata left intact",

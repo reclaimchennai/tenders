@@ -39,28 +39,48 @@ SESSION_MAX_S = 30 * 60
 ERROR_COOLDOWN_S = 15 * 60
 DONE_COOLDOWN_S = 10 * 60
 
+# Files without a link are re-read this often while the tender is open: the
+# link can appear on any read (2026_RDTN_720723_1 listed four files unlinked
+# on its one read, a day after its download window opened, and was not read
+# again before close).
+UNLINKED_HOURS = 2
+
 _IS_OPEN = ("closing_date IS NOT NULL AND datetime(closing_date) >"
             " datetime('now', '+5 hours', '+30 minutes')")
+# Read before the portal's document-download start, which is when links appear
+# (portal dates are IST; detail_read_at is UTC).
+_WINDOW_OPENED = ("doc_start_at IS NOT NULL"
+                  " AND datetime(doc_start_at) <= datetime('now', '+5 hours', '+30 minutes')"
+                  " AND (detail_read_at IS NULL OR datetime(detail_read_at)"
+                  "      < datetime(doc_start_at, '-5 hours', '-30 minutes'))")
+_UNLINKED = ("EXISTS (SELECT 1 FROM documents d INDEXED BY idx_docs_tender"
+             " WHERE d.tender_id = tenders.tender_id AND d.status != 'captured'"
+             " AND d.link_first_seen_at IS NULL)")
 
 QUEUE_SQL = f"""
     SELECT tender_id, detail_url FROM tenders
     WHERE detail_url IS NOT NULL AND status != 'discovered'
       AND {_IS_OPEN}
-      AND (last_updated_at IS NULL
-           OR datetime(last_updated_at) < datetime('now', '-{REFRESH_HOURS} hours')
+      AND (detail_read_at IS NULL
+           OR datetime(detail_read_at) < datetime('now', '-{REFRESH_HOURS} hours')
            OR (status = 'failed'
-               AND datetime(last_updated_at) < datetime('now', '-{FAILED_RETRY_HOURS} hours')))
-    ORDER BY datetime(closing_date) > datetime('now', '+2 days', '+5 hours', '+30 minutes'),
-             datetime(last_updated_at)
+               AND datetime(detail_read_at) < datetime('now', '-{FAILED_RETRY_HOURS} hours'))
+           OR ({_WINDOW_OPENED})
+           OR (datetime(detail_read_at) < datetime('now', '-{UNLINKED_HOURS} hours')
+               AND {_UNLINKED}))
+    ORDER BY ({_WINDOW_OPENED}) DESC,
+             datetime(closing_date) > datetime('now', '+2 days', '+5 hours', '+30 minutes'),
+             datetime(detail_read_at)
     LIMIT ?
 """
 
 BACKLOG_SQL = f"""
     SELECT count(*) AS open,
-           sum(last_updated_at IS NULL
-               OR datetime(last_updated_at) < datetime('now', '-{REFRESH_HOURS} hours')) AS due,
-           sum(last_updated_at IS NULL
-               OR datetime(last_updated_at) < datetime('now', '-{2 * REFRESH_HOURS} hours')) AS late
+           sum(detail_read_at IS NULL
+               OR datetime(detail_read_at) < datetime('now', '-{REFRESH_HOURS} hours')) AS due,
+           sum(detail_read_at IS NULL
+               OR datetime(detail_read_at) < datetime('now', '-{2 * REFRESH_HOURS} hours')) AS late,
+           sum({_WINDOW_OPENED}) AS window_opened
     FROM tenders
     WHERE detail_url IS NOT NULL AND status != 'discovered' AND {_IS_OPEN}
 """
@@ -220,4 +240,5 @@ class OpenRefresher:
 
 def backlog(conn) -> dict:
     r = conn.execute(BACKLOG_SQL).fetchone()
-    return {"open": r[0], "due": r[1] or 0, "late": r[2] or 0}
+    return {"open": r[0], "due": r[1] or 0, "late": r[2] or 0,
+            "window_opened": r[3] or 0}

@@ -208,9 +208,9 @@ def test_forward_rereads_tenders_that_met_a_lock(monkeypatch):
 def test_just_read_skips_only_a_fresh_tender_with_nothing_due(conn):
     from tenders.forward_capture import _just_read
 
-    _tender(conn, "fresh", last_updated_at=_iso(NOW - timedelta(minutes=5)))
-    _tender(conn, "stale", last_updated_at=_iso(NOW - timedelta(hours=3)))
-    _tender(conn, "fresh_due", last_updated_at=_iso(NOW - timedelta(minutes=5)))
+    _tender(conn, "fresh", detail_read_at=_iso(NOW - timedelta(minutes=5)))
+    _tender(conn, "stale", detail_read_at=_iso(NOW - timedelta(hours=3)))
+    _tender(conn, "fresh_due", detail_read_at=_iso(NOW - timedelta(minutes=5)))
     conn.execute("INSERT INTO documents (tender_id, filename, status) VALUES"
                  " ('fresh_due', 'a.pdf', 'pending')")
     conn.commit()
@@ -365,12 +365,12 @@ def test_status_page_error_is_a_failure_not_an_empty_summary():
 # open tenders
 
 
-def _open_tender(conn, tid, *, read_h_ago, closes_in_days, status="detailed"):
+def _open_tender(conn, tid, *, read_h_ago, closes_in_days, status="detailed", **kw):
     closing = (NOW + timedelta(days=closes_in_days, hours=5, minutes=30)).strftime(
         "%Y-%m-%dT%H:%M:%S")
     _tender(conn, tid, detail_url=f"https://x/{tid}", status=status,
             closing_date=closing,
-            last_updated_at=_iso(NOW - timedelta(hours=read_h_ago)))
+            detail_read_at=_iso(NOW - timedelta(hours=read_h_ago)), **kw)
 
 
 def test_open_refresh_queue(conn):
@@ -389,6 +389,50 @@ def test_open_refresh_queue(conn):
     assert b["open"] == 4 and b["due"] == 2
 
 
+def test_a_write_by_another_job_does_not_make_a_tender_look_read(conn):
+    from tenders.open_refresh import QUEUE_SQL
+
+    # Read 10 hours ago; the stage sweep touched it a minute ago.
+    _open_tender(conn, "touched", read_h_ago=10, closes_in_days=5)
+    conn.execute("UPDATE tenders SET last_updated_at=? WHERE tender_id='touched'",
+                 (_iso(NOW - timedelta(minutes=1)),))
+    assert [r[0] for r in conn.execute(QUEUE_SQL, (50,))] == ["touched"]
+
+
+def _ist(dt):
+    return (dt + timedelta(hours=5, minutes=30)).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def test_a_tender_is_read_first_once_its_download_window_opens(conn):
+    from tenders.open_refresh import QUEUE_SQL, backlog
+
+    # Read 30 minutes ago, before the 20-minutes-ago download start: due now,
+    # ahead of an older tender closing tomorrow.
+    _open_tender(conn, "opened", read_h_ago=0.5, closes_in_days=20,
+                 doc_start_at=_ist(NOW - timedelta(minutes=20)))
+    _open_tender(conn, "soon", read_h_ago=7, closes_in_days=1)
+    # Window not open yet: not due on that account.
+    _open_tender(conn, "later", read_h_ago=0.5, closes_in_days=20,
+                 doc_start_at=_ist(NOW + timedelta(hours=2)))
+    # Read after the window opened: nothing to do.
+    _open_tender(conn, "read_after", read_h_ago=0.1, closes_in_days=20,
+                 doc_start_at=_ist(NOW - timedelta(minutes=20)))
+    assert [r[0] for r in conn.execute(QUEUE_SQL, (50,))] == ["opened", "soon"]
+    assert backlog(conn)["window_opened"] == 1
+
+
+def test_unlinked_files_are_re_read_every_two_hours(conn):
+    from tenders.open_refresh import QUEUE_SQL
+
+    _open_tender(conn, "unlinked", read_h_ago=3, closes_in_days=20)
+    _open_tender(conn, "unlinked_recent", read_h_ago=1, closes_in_days=20)
+    _open_tender(conn, "linked", read_h_ago=3, closes_in_days=20)
+    for tid, link in (("unlinked", None), ("unlinked_recent", None), ("linked", "2026-11-01")):
+        conn.execute("INSERT INTO documents (tender_id, filename, status, link_first_seen_at)"
+                     " VALUES (?, 'a.pdf', 'lost', ?)", (tid, link))
+    assert [r[0] for r in conn.execute(QUEUE_SQL, (50,))] == ["unlinked"]
+
+
 def test_open_refresher_reads_each_due_tender_once_and_survives_errors(dbpath):
     from tenders.open_refresh import OpenRefresher
 
@@ -403,7 +447,7 @@ def test_open_refresher_reads_each_due_tender_once_and_survives_errors(dbpath):
             seen.append(tid)
         if tid == "t3":
             raise sqlite3.OperationalError("database is locked")
-        conn.execute("UPDATE tenders SET last_updated_at=? WHERE tender_id=?",
+        conn.execute("UPDATE tenders SET detail_read_at=? WHERE tender_id=?",
                      (_iso(datetime.now(timezone.utc)), tid))
         conn.commit()
         return {"ok": True, "downloaded": {"captured": 1}}
@@ -420,3 +464,26 @@ def test_open_refresher_reads_each_due_tender_once_and_survives_errors(dbpath):
     assert r.totals["ok"] == 5 and r.totals["captured"] == 5
     # t3 failed once and cooled down instead of being retried back to back.
     assert seen.count("t3") == 1 and r.totals["failed"] == 1
+
+
+def test_a_new_tender_alert_waits_for_its_files(conn):
+    from tenders.watches import _files_not_open_yet
+
+    pub = _ist(NOW - timedelta(hours=1))
+    # Published an hour ago, downloads from 30 minutes ago, last read before that.
+    _tender(conn, "waiting", published_date=pub, doc_start_at=_ist(NOW - timedelta(minutes=30)),
+            detail_read_at=_iso(NOW - timedelta(minutes=50)))
+    # Read since the window opened: announce.
+    _tender(conn, "ready", published_date=pub, doc_start_at=_ist(NOW - timedelta(minutes=30)),
+            detail_read_at=_iso(NOW - timedelta(minutes=5)))
+    # Downloads only from three days after publication: not held for that.
+    _tender(conn, "far", published_date=pub, doc_start_at=_ist(NOW + timedelta(days=3)),
+            detail_read_at=_iso(NOW - timedelta(minutes=50)))
+    # Held, but never past HOLD_FOR_FILES_H after publication.
+    _tender(conn, "old", published_date=_ist(NOW - timedelta(hours=30)),
+            doc_start_at=_ist(NOW - timedelta(hours=29)),
+            detail_read_at=_iso(NOW - timedelta(hours=29, minutes=30)))
+    assert _files_not_open_yet(conn, "waiting")
+    assert not _files_not_open_yet(conn, "ready")
+    assert not _files_not_open_yet(conn, "far")
+    assert not _files_not_open_yet(conn, "old")

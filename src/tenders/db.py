@@ -667,6 +667,15 @@ _MIGRATIONS: dict[str, dict[str, str]] = {
         "stage_summary_json": "TEXT",
         "stage_summary_at": "TEXT",     # when the summary was last read
         "stage_probed_at": "TEXT",      # stamped hit or miss, so a sweep resumes
+        # When we last read the detail page, hit or miss (UTC). last_updated_at
+        # is not that: the stage sweep, award enrichment and the listing
+        # enumerators all write it, so a tender read once on 3 Nov looked
+        # read on 13 Nov and the open-tender refresh skipped it until close.
+        "detail_read_at": "TEXT",
+        # The portal's "Document Download / Sale Start Date" (IST, as the
+        # other portal dates). Files are listed by name from publication but
+        # carry no download link until this moment.
+        "doc_start_at": "TEXT",
         # Set on every probe, hit or miss, so a sweep is resumable and a tender
         # with no award document is not re-asked for one every run.
         "award_probed_at": "TEXT",

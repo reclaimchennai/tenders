@@ -44,7 +44,7 @@ def _just_read(conn, tender_id: str, minutes: int = 60) -> bool:
     """Read within ``minutes`` and nothing of it is due for another try."""
     r = conn.execute(
         "SELECT 1 FROM tenders t WHERE t.tender_id=? AND t.status='detailed'"
-        f" AND datetime(t.last_updated_at) >= datetime('now', '-{int(minutes)} minutes')"
+        f" AND datetime(t.detail_read_at) >= datetime('now', '-{int(minutes)} minutes')"
         " AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.tender_id=t.tender_id"
         "   AND d.status IN ('pending','failed','lost')"
         "   AND (d.next_attempt_at IS NULL OR datetime(d.next_attempt_at) <= datetime('now')))",
@@ -167,7 +167,8 @@ def run_forward(db_path=None, *, detail_limit: int = 0, watch=None,
                         AND (d.next_attempt_at IS NULL
                              OR datetime(d.next_attempt_at) <= datetime('now'))))
                 OR ({is_open}
-                    AND datetime(t.last_updated_at) < datetime('now', '-12 hours'))
+                    AND (t.detail_read_at IS NULL
+                         OR datetime(t.detail_read_at) < datetime('now', '-12 hours')))
               )
             ORDER BY
               -- Never captured beats already captured. Closing date alone put
