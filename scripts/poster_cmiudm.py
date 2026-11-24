@@ -50,9 +50,11 @@ PACKAGES = [
         ("4th Main Extn, Kottur Gardens", "4th Main Road Ext", [170], None),
         ("4th Main Rd, Kottur Gardens", "Kotturpuram 4th Main Road", [170], None),
         ("Elliamman Koil St", "Ellaiamman Koil Street", [170], None),
+        # OSM "Link Street": 1 m from a pin on Kottur Garden Link Rd (13.02033 N, 80.24231 E).
+        ("Kottur Garden Link Road", "Link Street", [170], (13.0203, 80.2423)),
         ("LDG Road", "LDG Road", [169], None),
         ("Srinagar Colony East Mada St", "East Mada Street", [169], (13.0132, 80.2311))],
-        junctions=[], missing=["Kottur Garden Link Road"]),
+        junctions=[], missing=[]),
     dict(n=4, tid="2026_CoC_730337_1", kind="Footpaths and junctions", streets=[
         ("Besant Nagar 2nd Avenue", "Besant Nagar 2nd Avenue", [174], None),
         ("Mahatma Gandhi Road", "Mahatma Gandhi Road", [174, 179], None),
@@ -79,8 +81,9 @@ PACKAGES = [
     dict(n=7, tid="2026_CoC_730384_1", kind="Junctions and footpaths", streets=[
         ("Dr Natesan Salai", "Dr Natesan Road", [116, 120, 121], None),
         ("Quaid-e-Millath Road", "Triplicane High Road", [116, 120, 121], None)],
-        junctions=[("Besant Road", "Triplicane High Road")],
-        missing=["Dr Natesan Rd / V.P. Raman Rd junction"]),
+        junctions=[("Besant Road", "Triplicane High Road"),
+                   ("Dr Natesan Road", "V.P. Raman Road")],
+        missing=[]),
 ]
 
 # One road carried by OSM under two names along its length.
@@ -88,7 +91,10 @@ ALIASES = {"Dr Muthulakshmi Salai": ["Dr Muthulakshmi Salai", "Dr. Muthulakshmi 
            # L.B. Road meets Indira Nagar 1st Avenue at 12.9995 N, 80.2561 E (a
            # public record); OSM names the road through that point Dr
            # Muthulakshmi Salai, so L.B. Road is drawn as that corridor.
-           "L.B. Road": ["Dr Muthulakshmi Salai", "Dr. Muthulakshmi Road"]}
+           "L.B. Road": ["Dr Muthulakshmi Salai", "Dr. Muthulakshmi Road"],
+           # A pin on the V.P. Raman Rd / Dr Natesan Rd junction (13.04698 N,
+           # 80.27454 E) is 4 m from the road OSM names Avvai Shanmugam Salai.
+           "V.P. Raman Road": ["Avvai Shanmugam Salai"]}
 
 # Map panels: (title, lon0, lat0, lon1, lat1, packages)
 PANELS = [
@@ -452,8 +458,7 @@ tfoot td{{border-top:3px solid #fbbf24;font-weight:800}}
 <tfoot><tr><td></td><td>7 packages · Class-I contractors · two-cover e-tender</td><td class="amt">{inr(total)}</td></tr></tfoot></table></div></div>
 <p class="foot"><b>Sources:</b> tntenders.gov.in tender records and GCC notice S.P.D.C.No.B1/02064 &amp; 02065/2026. Estimates include GST.
 <b>Map:</b> streets © OpenStreetMap contributors, clipped to the division the notice names for each street. The tender documents do not state where along a street the work begins or ends, so the full length inside that division is shown.
-Besant Nagar 7th Avenue is the road OpenStreetMap names Annai Velankanni Road, and L.B. Road is the road it names Dr Muthulakshmi Salai, matched by published coordinates.
-Not drawn because no exact location was found: Kottur Garden Link Road and the Dr Natesan Road / V.P. Raman Road junction.</p>
+Matched to OpenStreetMap by location pins: Besant Nagar 7th Avenue (OSM: Annai Velankanni Road), L.B. Road (OSM: Dr Muthulakshmi Salai), Kottur Garden Link Road (OSM: Link Street) and V.P. Raman Road (OSM: Avvai Shanmugam Salai).</p>
 <div class="brand"><span class="px">RECLAIM CHENNAI</span><span>tenders.reclaimchennai.city/tender/2026_CoC_729410_1</span></div>
 </div><script>{POSTER_JS}</script></body></html>"""
 
