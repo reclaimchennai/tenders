@@ -57,13 +57,17 @@ PACKAGES = [
         ("Besant Nagar 2nd Avenue", "Besant Nagar 2nd Avenue", [174], None),
         ("Mahatma Gandhi Road", "Mahatma Gandhi Road", [174, 179], None),
         ("Besant Nagar 4th Avenue", "Besant Nagar 4th Avenue", [174], None),
+        # OSM carries 7th Avenue as Annai Velankanni Road: a search record
+        # places 7th Avenue at 12.9955 N, 80.2698 E, 4 m from that road.
+        ("Besant Nagar 7th Avenue", "Annai Velankanni Road", [179], None),
         ("Indira Nagar 1st Avenue", "Indira Nagar 1st Avenue", [173], None),
         ("Kasthuribai Nagar 3rd Cross St", "Kasturibai Nagar 3rd Cross Street", [173], None),
         ("West Avenue Road", "West Avenue Road", [173], None)],
         junctions=[("Dr Muthulakshmi Salai", "Indira Nagar 2nd Avenue"),
+                   ("L.B. Road", "Indira Nagar 2nd Avenue"),
+                   ("L.B. Road", "Indira Nagar 1st Avenue"),
                    ("Dr Muthulakshmi Salai", "Indira Nagar 3rd Avenue")],
-        missing=["Besant Nagar 7th Avenue",
-                 "Junctions: Indira Nagar 2nd Avenue and 1st Avenue, L.B. Road"]),
+        missing=[]),
     dict(n=5, tid="2026_CoC_730359_1", kind="Smart street and footpath", streets=[
         ("Wallajah Road", "Wallajah Road", [59, 114], None),
         ("Victoria Hostel Road", "Victoria Hostel Road", [114], None)],
@@ -80,7 +84,11 @@ PACKAGES = [
 ]
 
 # One road carried by OSM under two names along its length.
-ALIASES = {"Dr Muthulakshmi Salai": ["Dr Muthulakshmi Salai", "Dr. Muthulakshmi Road"]}
+ALIASES = {"Dr Muthulakshmi Salai": ["Dr Muthulakshmi Salai", "Dr. Muthulakshmi Road"],
+           # L.B. Road meets Indira Nagar 1st Avenue at 12.9995 N, 80.2561 E (a
+           # public record); OSM names the road through that point Dr
+           # Muthulakshmi Salai, so L.B. Road is drawn as that corridor.
+           "L.B. Road": ["Dr Muthulakshmi Salai", "Dr. Muthulakshmi Road"]}
 
 # Map panels: (title, lon0, lat0, lon1, lat1, packages)
 PANELS = [
@@ -444,7 +452,8 @@ tfoot td{{border-top:3px solid #fbbf24;font-weight:800}}
 <tfoot><tr><td></td><td>7 packages · Class-I contractors · two-cover e-tender</td><td class="amt">{inr(total)}</td></tr></tfoot></table></div></div>
 <p class="foot"><b>Sources:</b> tntenders.gov.in tender records and GCC notice S.P.D.C.No.B1/02064 &amp; 02065/2026. Estimates include GST.
 <b>Map:</b> streets © OpenStreetMap contributors, clipped to the division the notice names for each street. The tender documents do not state where along a street the work begins or ends, so the full length inside that division is shown.
-Not drawn because OpenStreetMap does not carry them under these names: Kottur Garden Link Road, Besant Nagar 7th Avenue, the L.B. Road junctions with Indira Nagar 2nd and 1st Avenues, and the Dr Natesan Road / V.P. Raman Road junction.</p>
+Besant Nagar 7th Avenue is the road OpenStreetMap names Annai Velankanni Road, and L.B. Road is the road it names Dr Muthulakshmi Salai, matched by published coordinates.
+Not drawn because no exact location was found: Kottur Garden Link Road and the Dr Natesan Road / V.P. Raman Road junction.</p>
 <div class="brand"><span class="px">RECLAIM CHENNAI</span><span>tenders.reclaimchennai.city/tender/2026_CoC_729410_1</span></div>
 </div><script>{POSTER_JS}</script></body></html>"""
 
