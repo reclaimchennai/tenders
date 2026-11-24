@@ -80,6 +80,7 @@
         tmp.innerHTML = html.trim();
         var added = tmp.querySelectorAll('.card').length;
         while (tmp.firstChild) list.appendChild(tmp.firstChild);
+        foldPackages();
         next += 1;
         loading = false;
         if (loadmore) loadmore.classList.add('hidden');
@@ -89,7 +90,20 @@
       .catch(function () { loading = false; if (loadmore) loadmore.classList.add('hidden'); });
   }
 
+  // A notice split into packages shows as one card (packages.py). The server
+  // folds repeats within a page; a package arriving on a later page is hidden
+  // here, since its group's table is already on screen.
+  function foldPackages() {
+    var seen = {};
+    list.querySelectorAll('li.card[data-pkg]').forEach(function (li) {
+      var k = li.getAttribute('data-pkg');
+      if (li.hidden) return;
+      if (seen[k]) li.hidden = true; else seen[k] = true;
+    });
+  }
+
   restore();
+  foldPackages();
 
   if ('IntersectionObserver' in window && sentinel) {
     var io = new IntersectionObserver(function (entries) {

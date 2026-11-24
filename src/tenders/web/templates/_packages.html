@@ -1,0 +1,28 @@
+{# Tenders published together (packages.py): one notice the portal lists as
+   several tenders. A table, wrapped so a narrow screen scrolls it rather than
+   clipping a column. `here` marks the tender the table is shown with. #}
+{% macro package_table(pkg, here=None) %}
+<div class="pkg">
+  <div class="pkg-head"><b>{{ pkg.count }} tenders published together</b>
+    {% if pkg.total %}<span class="pkg-total">{{ pkg.total|inr }} total
+      {%- if pkg.valued < pkg.count %} <span class="pkg-note">({{ pkg.valued }} of {{ pkg.count }} state an estimate)</span>{% endif %}</span>{% endif %}
+  </div>
+  <div class="pkg-scroll">
+    <table class="pkg-table">
+      <thead><tr><th>#</th><th>Work</th><th class="num">Estimate</th><th>Status</th><th>Tender ID</th></tr></thead>
+      <tbody>
+      {% for m in pkg.members %}
+      {% set st = tender_state(m.closing_date, m.published_date, m.cancelled_at, m.awarded_at) %}
+      <tr{% if m.tender_id == here %} class="pkg-here"{% endif %}>
+        <td>{{ loop.index }}</td>
+        <td class="pkg-work"><a href="/tender/{{ m.tender_id }}">{{ m.short_name or headline(m) or m.title }}</a></td>
+        <td class="num">{% if m.tender_value_num %}{{ m.tender_value_num|inr }}{% else %}—{% endif %}</td>
+        <td><span class="card-state {{ st.css }}">{{ st.label }}</span></td>
+        <td class="tid">{{ m.tender_id }}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endmacro %}

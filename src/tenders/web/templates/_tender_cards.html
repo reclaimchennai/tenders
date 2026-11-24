@@ -1,8 +1,11 @@
 {% from "_macros.html" import org_chips %}
 {% from "_icons.html" import icon %}
+{% from "_packages.html" import package_table %}
 {% for r in tenders %}
 {% set st = tender_state(r.closing_date, r.published_date, r.cancelled_at, r.awarded_at) %}
-<li class="card">
+{# A package folded into its group's card earlier on this page stays in the
+   list, hidden: the infinite scroll counts .card to know when it is done. #}
+<li class="card{% if r.pkg %} card-pkg{% endif %}"{% if r.pkg %} data-pkg="{{ r.pkg.key }}"{% endif %}{% if r.pkg_fold %} hidden{% endif %}>
   <span class="card-state {{ st.css }}">{{ st.label }}</span>
   {% if r.tender_type %}<span class="orgchip">{{ r.tender_type }}</span>{% endif %}
   <a class="card-title" href="/tender/{{ r.tender_id }}">{{ r.short_name or headline(r) or r.tender_id }}</a>
@@ -26,5 +29,6 @@
     <span class="tid">{{ r.tender_id }}</span>
   </div>
   {% if r.snip %}<div class="snip">{{ r.snip|safe }}</div>{% endif %}
+  {% if r.pkg and not r.pkg_fold %}{{ package_table(r.pkg, r.tender_id) }}{% endif %}
 </li>
 {% endfor %}

@@ -386,6 +386,11 @@ def browse(request: Request, q: str = "", scope: str = "all",
         # only a keyword search can rank, so it has to fall back on its own.
         sort="" if sort == "relevance" else sort, **filt)
 
+    # One notice split into packages lists as one card with the packages as a
+    # table (packages.py); later packages on the same page fold into it.
+    from ..packages import attach as attach_packages
+    attach_packages(conn, tenders)
+
     if partial:
         return templates.TemplateResponse(
             request, "_tender_cards.html", {"tenders": tenders})
@@ -710,6 +715,8 @@ def tender_detail(request: Request, tender_id: str):
     statutory_findings = _statutory(conn, tender, bids, corr_history)
     from ..series import series_for
     series_id = series_for(conn, tender_id)
+    from ..packages import group_for, summary as pkg_summary
+    pkg_members = group_for(conn, tender_id)
     portal = _portal(conn, tender)
     award = award_panel(tender, docs)
     if portal["aoc"] and award:
@@ -728,6 +735,8 @@ def tender_detail(request: Request, tender_id: str):
          "place": _place(conn, tender_id),
          "bids": bids, "stages": _stages(tender),
          "statutory": statutory_findings, "series_id": series_id,
+         # The other tenders of the same notice (packages.py), as one table.
+         "pkg": pkg_summary(pkg_members) if pkg_members else None,
          # Computed here and not in the template: it reads raw_json, which this
          # handler has already parsed, and no list page may ever import it.
          "crit_dates": critical_dates(tender),

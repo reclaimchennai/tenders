@@ -2,6 +2,7 @@
 {% from "_macros.html" import org_chips %}
 {% from "_icons.html" import icon, missing_icon, file_icon %}
 {% from "_share.html" import share_row %}
+{% from "_packages.html" import package_table %}
 {% set site = "https://tenders.reclaimchennai.city" %}
 {% block title %}{{ t.short_name or t.title or t.tender_id }} — TN Tenders Mirror{% endblock %}
 {% block description %}{{ (t.title or t.tender_id) }}{% if t.organisation_chain %} · {{ t.organisation_chain.split('||')[0]|pretty }}{% endif %}{% if t.tender_value_raw %} · ₹{{ t.tender_value_raw }}{% endif %}. Archived on TN Tenders Mirror.{% endblock %}
@@ -217,6 +218,15 @@
       </li>
       {% endfor %}
     </ol>
+  </section>
+  {% endif %}
+
+  {# One notice the portal lists as several tenders (packages.py). #}
+  {% if pkg %}
+  <section class="pkg-section" aria-labelledby="pkg-h">
+    <h2 id="pkg-h">Part of one notice</h2>
+    <p class="muted">The department published these tenders on the same day, closing at the same time, under the same file number. Each is bid for separately.</p>
+    {{ package_table(pkg, t.tender_id) }}
   </section>
   {% endif %}
 
