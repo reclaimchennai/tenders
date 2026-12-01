@@ -63,6 +63,10 @@
   <meta name="twitter:image" content="{{ og_img }}">
   <meta name="twitter:image:alt" content="{{ og_alt }}">
   <meta name="theme-color" content="#0d0f14">
+  {# For agents and developers: the same data as JSON (api_v1.py). #}
+  <link rel="service-desc" type="application/openapi+json" href="/api/v1/openapi.json">
+  <link rel="help" type="text/markdown" href="/llms.txt" title="llms.txt">
+  {% if t is defined and t.tender_id %}<link rel="alternate" type="application/json" href="/api/v1/tenders/{{ t.tender_id }}">{% endif %}
   {% block head_extra %}{% endblock %}
   {# Privacy-respecting analytics: self-hosted Umami on raw, no cookies, no IPs stored,
      honours GPC/DNT. Loader + rationale: raw:~/projects/umami/ARCHITECTURE.md
@@ -162,7 +166,7 @@
     <p class="muted">Data sourced from tntenders.gov.in, and for Chennai Metro Rail
        from eprocure.gov.in and chennaimetrorail.org (public records). Original
        documents are reproduced as published.</p>
-    <p class="muted"><a href="/credits">Credits</a></p>
+    <p class="muted"><a href="/credits">Credits</a> · <a href="https://api.reclaim.city/docs/#tenders">API &amp; bulk data</a> · <a href="/llms.txt">llms.txt</a></p>
   </div>
 </footer>
 {% endif %}

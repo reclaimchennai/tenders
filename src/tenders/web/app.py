@@ -168,6 +168,26 @@ init_db(cfg.db_path)
 from .watch_api import _vapid as _push_identity, router as watch_router  # noqa: E402
 
 app.include_router(watch_router)
+
+# The public JSON API and the bulk files (api_v1.py).
+from . import api_v1  # noqa: E402
+
+api_v1.install(app, lambda: _reader())
+
+
+@app.middleware("http")
+async def _open_reads(request, call_next):
+    """The API and bulk files are for anyone, including a page on another
+    origin: reads carry CORS, and the API says which version answered."""
+    resp = await call_next(request)
+    path = request.url.path
+    if path.startswith(("/api/", "/bulk/", "/llms")) or path.endswith(".json"):
+        resp.headers["Access-Control-Allow-Origin"] = "*"
+        resp.headers["Access-Control-Expose-Headers"] = "Content-Length, Content-Range, ETag"
+    if path.startswith("/api/v1"):
+        resp.headers.setdefault("Cache-Control", "public, max-age=300")
+        resp.headers["X-API-Version"] = "1"
+    return resp
 # Drives whether the UI offers to notify at all: a mirror without a VAPID key
 # must not show a button that can only ever fail.
 templates.env.globals["push_enabled"] = _push_identity is not None
@@ -679,6 +699,10 @@ def _estimate_doc(tender: dict, docs: list[dict]) -> dict | None:
 
 @app.get("/tender/{tender_id}", response_class=HTMLResponse)
 def tender_detail(request: Request, tender_id: str):
+    # /tender/<id>.json is the same tender as the API gives it: the page's own
+    # address plus a suffix, which is the first thing an agent tries.
+    if tender_id.endswith(".json"):
+        return JSONResponse(api_v1.tender_full(tender_id[:-5]))
     conn = _reader()
     row = conn.execute("SELECT * FROM tenders WHERE tender_id=?", (tender_id,)).fetchone()
     if not row:
@@ -1113,7 +1137,56 @@ def robots_txt():
     worth indexing first."""
     from fastapi.responses import PlainTextResponse
     return PlainTextResponse("User-agent: *\nAllow: /\n\n"
+                             "# Machine-readable: /llms.txt, /api/v1 (JSON), /api/v1/bulk (whole archive)\n"
                              "Sitemap: https://tenders.reclaimchennai.city/sitemap.xml\n")
+
+
+@app.get("/llms.txt", include_in_schema=False)
+def llms_txt():
+    """For language-model agents (llmstxt.org): what the site is and how to
+    read it as data rather than by scraping pages."""
+    return PlainTextResponse(LLMS_TXT, media_type="text/markdown; charset=utf-8")
+
+
+LLMS_TXT = """# Tamil Nadu tenders archive (tenders.reclaimchennai.city)
+
+> Independent public-interest archive of every Tamil Nadu government e-procurement tender on
+> tntenders.gov.in since 2010 (plus Chennai Metro Rail from eprocure.gov.in): 756,000+ tenders,
+> their documents (captured before the portal deletes them at close), the documents' extracted
+> text, bids, bidders, awards and amendments. Read-only, no key, CORS open.
+
+Prefer the JSON API or the bulk files to scraping HTML. Every tender page has a JSON twin:
+append `.json` (https://tenders.reclaimchennai.city/tender/2026_CoC_729410_1.json).
+
+## API (JSON)
+
+- [API index](https://tenders.reclaimchennai.city/api/v1): endpoints and limits
+- [OpenAPI spec](https://tenders.reclaimchennai.city/api/v1/openapi.json) / [interactive](https://tenders.reclaimchennai.city/api/v1/docs)
+- [Search tenders](https://tenders.reclaimchennai.city/api/v1/tenders?q=storm+water+drain&status=live): q, org, status (live, upcoming, closed, awarded, cancelled, undated), published_from/to, value_min/max, category, pincode, bidder, sort, limit (<=100), offset (<=10000); follow `next`
+- [One tender in full](https://tenders.reclaimchennai.city/api/v1/tenders/2026_CoC_729410_1): details, award, bids, corrigenda, documents with download links, tenders of the same notice, place, every field the portal published (`portal_fields`)
+- [Search inside documents](https://tenders.reclaimchennai.city/api/v1/search/documents?q=bitumen): full text with excerpts
+- Document text: /api/v1/documents/{document_id}/text (plain text; `?format=json` for metadata)
+- [Organisations](https://tenders.reclaimchennai.city/api/v1/organisations): departments with tender counts
+
+## Bulk data (the whole archive)
+
+- [Manifest](https://tenders.reclaimchennai.city/api/v1/bulk): every file with rows, bytes, sha256, columns
+- Parquet for every table (tenders, documents, bids, corrigenda, item_rates, places, redflags, series, document_text, ...); CSV.gz for tenders, documents and bids
+- `document_urls.aria2.txt.gz`: every captured document; `aria2c -i` it to mirror the files as <tender_id>/<filename>
+- Range requests work everywhere, so downloads resume
+
+## Facts to keep straight
+
+- Values are rupees as the tender states them (`value_inr`); many tenders state none. `value_estimate` is derived by this archive, labelled as such.
+- `status` is computed in IST from the dates, except awarded and cancelled, which come from documents.
+- A document with status `lost` was deleted by the portal before capture; `released` means the archive kept its text but not the file.
+- Red flags are mechanical patterns, not findings.
+
+## Docs
+
+- [API guide](https://api.reclaim.city/docs/#tenders)
+- [Source code](https://github.com/reclaimchennai/tenders)
+"""
 
 
 @app.get("/sitemap.xml", include_in_schema=False)

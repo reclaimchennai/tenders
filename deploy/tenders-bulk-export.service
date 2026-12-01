@@ -1,0 +1,19 @@
+[Unit]
+Description=TN Tenders mirror — bulk data files (Parquet/CSV) to R2 bulk/v1/, served at /api/v1/bulk
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/projects/tender
+# Bounded (bulk_export.py): unchanged tables are skipped by fingerprint, at most
+# 3 document-text partitions (1M document ids each) are written per run, 150 min
+# budget, and it stops under the backfill disk floor. Each file is uploaded and
+# deleted before the next is written, so local use stays under ~1 GB.
+ExecStart=%h/projects/tender/.venv/bin/python -m tenders.bulk_export --max-text-parts 3 --budget-min 150
+TimeoutStartSec=180min
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=2500M
+
+[Install]
+WantedBy=default.target

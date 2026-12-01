@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily bulk data export of the tenders archive
+
+[Timer]
+# After geo (07:05, ~40 min), clear of the two-hourly :20/:25/:40/:50 jobs.
+OnCalendar=*-*-* 08:05:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

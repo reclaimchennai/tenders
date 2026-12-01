@@ -1,0 +1,145 @@
+<!-- ─────────── TENDERS ─────────── -->
+<h2 id="tenders">Government tenders (Tamil Nadu e-procurement)</h2>
+<p>Every tender published on <a href="https://tntenders.gov.in">tntenders.gov.in</a> since 2010, plus Chennai Metro
+Rail's from eprocure.gov.in: about 756,000 tenders with their departments, values, dates, bids, bidders, awards and
+amendments, the tender documents captured before the portal deletes them at close, and the text read out of 2.1 million
+documents (PDF text, OCR for scans, spreadsheets). The archive behind
+<a href="https://tenders.reclaimchennai.city">tenders.reclaimchennai.city</a>; source on
+<a href="https://github.com/reclaimchennai/tenders">GitHub</a>.</p>
+
+<div class="note">Three ways in, by how much you need: the <strong>JSON API</strong> for a question at a time, the
+<strong>bulk files</strong> for the whole archive, and for agents <code>/llms.txt</code> plus a JSON twin of every page
+(add <code>.json</code> to any <code>/tender/&lt;id&gt;</code> address). The OpenAPI spec is at
+<a href="https://tenders.reclaimchennai.city/api/v1/openapi.json"><code>/api/v1/openapi.json</code></a>, with an
+interactive explorer at <a href="https://tenders.reclaimchennai.city/api/v1/docs"><code>/api/v1/docs</code></a>.</div>
+
+<div class="card">
+  <h3>Search tenders</h3>
+  <div class="ep"><span class="m get">GET</span>
+    <span class="path">https://tenders.reclaimchennai.city/api/v1/tenders</span></div>
+  <p>Every filter is optional and they combine. Repeat a list parameter to mean either-of
+  (<code>?status=live&amp;status=upcoming</code>).</p>
+  <table>
+    <tr><th>Param</th><th>Type</th><th>Notes</th></tr>
+    <tr><td><code>q</code></td><td>string</td><td>Keywords over title, description, department and reference. A tender id or
+      reference number is looked up exactly</td></tr>
+    <tr><td><code>org</code></td><td>string, repeatable</td><td>Department, e.g. <code>Corporation of Chennai</code>
+      (names from <code>/organisations</code>)</td></tr>
+    <tr><td><code>status</code></td><td>repeatable</td><td><code>live</code>, <code>upcoming</code>, <code>closed</code>,
+      <code>awarded</code>, <code>cancelled</code>, <code>undated</code>. Each result's <code>status</code> uses the same words</td></tr>
+    <tr><td><code>published_from</code>, <code>published_to</code></td><td>YYYY-MM-DD</td><td>Inclusive</td></tr>
+    <tr><td><code>value_min</code>, <code>value_max</code></td><td>rupees</td><td>On the value the tender states</td></tr>
+    <tr><td><code>category</code></td><td>repeatable</td><td><code>Works</code>, <code>Goods</code>, <code>Services</code></td></tr>
+    <tr><td><code>pincode</code>, <code>bidder</code></td><td>string</td><td><code>bidder</code>: a firm among the bidders</td></tr>
+    <tr><td><code>sort</code></td><td>string</td><td><code>relevance</code> (with <code>q</code>), <code>closing_desc</code> (default),
+      <code>closing_asc</code>, <code>published_desc</code>, <code>published_asc</code>, <code>value_desc</code>,
+      <code>value_asc</code>, <code>name_asc</code>, <code>name_desc</code></td></tr>
+    <tr><td><code>limit</code>, <code>offset</code></td><td>int</td><td><code>limit</code> up to 100 (default 25);
+      <code>offset</code> up to 10,000. Follow <code>next</code> rather than building pages</td></tr>
+  </table>
+<pre><code>curl "https://tenders.reclaimchennai.city/api/v1/tenders?q=storm+water+drain&amp;status=live&amp;limit=1"</code></pre>
+<pre><code>{ "count": 92, "limit": 1, "offset": 0,
+  "next": "https://tenders.reclaimchennai.city/api/v1/tenders?q=storm+water+drain&amp;status=live&amp;limit=1&amp;offset=1",
+  "results": [ { "tender_id": "2026_MAWS_727920_1", "reference_number": "4220/2026/E1/6",
+    "title": "Construction of Storm water drain at Ramasamypuram in Aruppukottai Municiplaity.",
+    "short_name": "Storm water drain at Ramasamypuram in Aruppukottai Municiplaity",
+    "organisation": "MAWS", "organisation_path": ["MAWS", "Arruppukottai Municipality"],
+    "category": "Works", "tender_type": "Open Tender", "product_category": "Civil Works",
+    "location": "ARUPPUKOTTAI", "pincode": "626101", "value_inr": 410000.0, "value_raw": "4,10,000",
+    "published_at": "2026-11-19T09:00:00", "closing_at": "2026-12-08T15:00:00",
+    "opening_at": "2026-12-08T15:30:00", "status": "live", "cancelled_at": null, "awarded_at": null,
+    "awarded_to": null, "award_value_inr": null, "corrigendum_count": 0, "portal": "tntenders",
+    "page_url": "https://tenders.reclaimchennai.city/tender/2026_MAWS_727920_1",
+    "api_url": "https://tenders.reclaimchennai.city/api/v1/tenders/2026_MAWS_727920_1" } ] }</code></pre>
+  <p>Dates are the portal's own, Indian Standard Time, as <code>YYYY-MM-DDTHH:MM:SS</code>. <code>value_inr</code> is
+  what the tender states; many state none (<code>null</code>), so a sum over results covers only those that do.</p>
+
+  <h3>One tender, in full</h3>
+  <div class="ep"><span class="m get">GET</span>
+    <span class="path">https://tenders.reclaimchennai.city/api/v1/tenders/{tender_id}</span></div>
+  <p>The list fields plus <code>work_description</code>, EMD and fee, <code>award</code>, every <code>bid</code> (bidder,
+  status, the department's remark, quoted value, rank), <code>corrigenda</code>, <code>documents</code> with download
+  links, <code>published_together</code> (the other tenders of the same notice, with their total), <code>place</code>
+  (where the work is, only as precisely as the record says) and <code>portal_fields</code>: every field the portal
+  published, as published. Adding <code>.json</code> to a tender page's address gives the same object.</p>
+<pre><code>curl "https://tenders.reclaimchennai.city/api/v1/tenders/2026_CoC_729410_1"</code></pre>
+<pre><code>{ "tender_id": "2026_CoC_729410_1",
+  "reference_number": "S.P.D.C.No.B1/02064-1/2026 -Package -1",
+  "short_name": "Redevelopment of Smart Street along Sardar Patel Road",
+  "organisation": "Corporation of Chennai", "value_inr": 54713500.0, "status": "live",
+  "published_at": "2026-11-24T11:00:00", "closing_at": "2026-12-09T15:00:00",
+  "documents": [ { "document_id": 6987533, "filename": "NIT_Document.zip", "section": "NIT Document",
+      "status": "captured", "byte_size": 1819067, "sha256": "8bf9bc06…",
+      "download_url": "https://tenders.reclaimchennai.city/doc/6987533",
+      "text_url": "https://tenders.reclaimchennai.city/api/v1/documents/6987533/text" }, … ],
+  "published_together": { "count": 4, "total_value_inr": 186199300.0, "tenders": [ … ] },
+  "bids": [], "award": null, "portal_fields": { … }, … }</code></pre>
+  <p>A document's <code>status</code> is <code>captured</code> (downloadable), <code>lost</code> (the portal deleted it
+  before it could be captured) or <code>released</code> (the archive kept its text, not the file).</p>
+
+  <h3>Documents and their text</h3>
+  <div class="ep"><span class="m get">GET</span>
+    <span class="path">https://tenders.reclaimchennai.city/api/v1/tenders/{tender_id}/documents</span></div>
+  <div class="ep"><span class="m get">GET</span>
+    <span class="path">https://tenders.reclaimchennai.city/api/v1/documents/{document_id}</span></div>
+  <div class="ep"><span class="m get">GET</span>
+    <span class="path">https://tenders.reclaimchennai.city/api/v1/documents/{document_id}/text</span></div>
+  <p>The text as <code>text/plain</code>; <code>?format=json</code> adds how it was read (<code>pdf_layer</code>,
+  <code>ocr</code>, <code>xlsx</code>, …). The file itself is at <code>download_url</code>
+  (<code>/doc/{document_id}</code>), which honours <code>Range</code>.</p>
+
+  <h3>Search inside documents</h3>
+  <div class="ep"><span class="m get">GET</span>
+    <span class="path">https://tenders.reclaimchennai.city/api/v1/search/documents?q=…</span></div>
+  <p>Full text over every extracted document, best match first, each with an <code>excerpt</code> around the match.
+  Same <code>limit</code>/<code>offset</code>/<code>next</code> as tenders.</p>
+<pre><code>curl "https://tenders.reclaimchennai.city/api/v1/search/documents?q=bitumen&amp;limit=5"</code></pre>
+
+  <h3>Departments</h3>
+  <div class="ep"><span class="m get">GET</span>
+    <span class="path">https://tenders.reclaimchennai.city/api/v1/organisations</span></div>
+  <p>Every department with its tender count, how many state a value, the stated total, first and last publication,
+  and a <code>tenders_url</code> to list them.</p>
+</div>
+
+<div class="card">
+  <h3>Bulk data: the whole archive</h3>
+  <div class="ep"><span class="m get">GET</span>
+    <span class="path">https://tenders.reclaimchennai.city/api/v1/bulk</span></div>
+  <p>The manifest: every file with its <code>url</code>, row count, size, <code>sha256</code> and columns. Rebuilt daily;
+  a table is re-written only when it changed. The files are stored in Cloudflare R2 and served with <code>Range</code>,
+  so <code>curl -C -</code> and <code>wget -c</code> resume.</p>
+  <table>
+    <tr><th>Table</th><th>Format</th><th>What it holds</th></tr>
+    <tr><td><code>tenders</code></td><td>Parquet, CSV.gz</td><td>Every tender; <code>raw_json</code> (Parquet only) is every portal field</td></tr>
+    <tr><td><code>documents</code></td><td>Parquet, CSV.gz</td><td>Every listed document: status, size, sha256, <code>url</code>, <code>r2_key</code></td></tr>
+    <tr><td><code>bids</code></td><td>Parquet, CSV.gz</td><td>Every bid: bidder, status, remark, quoted and awarded value, rank</td></tr>
+    <tr><td><code>document_text</code></td><td>Parquet, by document id</td><td>The text of every read document, with how it was read</td></tr>
+    <tr><td><code>corrigenda</code>, <code>item_rates</code>, <code>places</code>, <code>redflags</code>,
+      <code>series</code>, <code>series_members</code>, <code>document_versions</code>,
+      <code>cmrl_notices</code>, <code>cmrl_awards</code></td><td>Parquet</td><td>Amendments, item-wise rates, where the
+      work is, mechanical flags, recurring purchases, replaced documents, Chennai Metro Rail lists</td></tr>
+    <tr><td><code>document_urls</code></td><td>aria2c input</td><td>Every downloadable document, saved as
+      <code>&lt;tender_id&gt;/&lt;filename&gt;</code></td></tr>
+  </table>
+<pre><code># the manifest, then everything in it
+curl -s https://tenders.reclaimchennai.city/api/v1/bulk \
+  | jq -r '.tables[].files[].url' | xargs -n1 -P4 wget -c -nv
+
+# every captured document (≈215,000 files), four at a time, resumable
+curl -sO https://tenders.reclaimchennai.city/bulk/v1/document_urls.aria2.txt.gz
+gunzip document_urls.aria2.txt.gz &amp;&amp; aria2c -i document_urls.aria2.txt -j4 -c
+
+# query without loading: DuckDB reads Parquet over HTTP
+duckdb -c "SELECT organisation, count(*) FROM
+  'https://tenders.reclaimchennai.city/bulk/v1/tenders.parquet' GROUP BY 1 ORDER BY 2 DESC LIMIT 10"</code></pre>
+  <p>Column names match the API's. Join on <code>tender_id</code>, and on <code>document_id</code> between
+  <code>documents</code> and <code>document_text</code>.</p>
+</div>
+
+<div class="note">These are public records reproduced as the portals published them; firm names and references are
+kept exactly as typed, so two spellings of one firm stay two rows. <code>status</code> is computed in IST from the
+dates, except <code>awarded</code> and <code>cancelled</code>, which come from the department's own documents.
+<code>value_estimate</code> and <code>redflags</code> are this archive's own readings, labelled as such: a flag is a
+pattern, not a finding. Please cite <a href="https://tenders.reclaimchennai.city">tenders.reclaimchennai.city</a>.</div>
+
