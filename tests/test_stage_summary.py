@@ -370,3 +370,27 @@ def test_a_tender_holding_both_chart_names_still_stores_its_bids(conn, summary, 
                            now="2026-11-13T00:00:00+00:00", progress=lambda m: None)
     assert counts["bids"] == 2 and counts["documents"] == 1
     assert conn.execute("SELECT count(*) FROM tender_bids WHERE tender_id=?", (tid,)).fetchone()[0] == 2
+
+
+def test_a_maintenance_page_is_a_failure_not_no_summary():
+    """2026-12-02: the portal answered every status page with a 200 maintenance
+    announcement, and 14,507 tenders were stamped as read with no summary."""
+    from types import SimpleNamespace
+
+    from tenders.stage_summary import fetch_summary
+    fixtures = Path(__file__).parent / "fixtures"
+    cfg = SimpleNamespace(host="https://tntenders.gov.in", app_path="/nicgep/app")
+
+    class Client:
+        def __init__(self, page):
+            self.page = page
+
+        def get(self, url):
+            return SimpleNamespace(status_code=200, url=url,
+                                   text=(fixtures / self.page).read_text(errors="replace"))
+
+    with pytest.raises(RuntimeError, match="not a status page"):
+        fetch_summary(Client("portal_maintenance.html"), cfg, "tok")
+    # A genuine status page with no summary link is still an answer.
+    html, status = fetch_summary(Client("detail_active.html"), cfg, "tok")
+    assert html is None and status

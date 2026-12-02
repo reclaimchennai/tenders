@@ -290,6 +290,12 @@ def fetch_summary(client, cfg, sp_token: str) -> tuple[str | None, str | None]:
         # and the tender stays due.
         raise RuntimeError(f"status page HTTP {resp.status_code}")
     status_html = resp.text
+    # During an outage the portal redirects every page to a 200 "Portal
+    # Maintenance" announcement. That has no summary link either, and taking
+    # it as "no summary yet" stamped 14,507 tenders as read on 2026-12-02.
+    # A genuine status page sits inside the portal's own app frame.
+    if cfg.app_path not in status_html or "Portal Maintenance" in status_html:
+        raise RuntimeError(f"not a status page (portal maintenance?) at {resp.url}")
     href = summary_link(status_html)
     if not href:
         return None, status_html
