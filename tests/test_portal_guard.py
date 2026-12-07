@@ -240,3 +240,20 @@ def test_not_found_is_not_a_read_anywhere(tmp_path, monkeypatch):
     conn.execute("UPDATE stage_errors SET failed_at = datetime('now', '-2 days')")
     conn.commit()
     assert conn.execute(stage_summary._QUEUE_SQL, (10,)).fetchall() == []
+
+
+def test_a_stop_cancels_a_long_read_but_never_a_write(tmp_path):
+    from tenders.db import connect
+    conn = connect(tmp_path / "data" / "t.db")
+    conn.execute("CREATE TABLE n (i)")
+    conn.commit()
+    slow = ("WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 5000000)"
+            " SELECT count(*) FROM c")
+    portal_guard.request_stop()
+    with pytest.raises(sqlite3.OperationalError, match="interrupted"):
+        conn.execute(slow).fetchone()
+    # Inside a write transaction the same work runs to the end.
+    conn.execute("INSERT INTO n VALUES (1)")
+    assert conn.in_transaction
+    assert conn.execute(slow).fetchone()[0] == 5000000
+    conn.commit()

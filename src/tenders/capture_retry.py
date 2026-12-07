@@ -66,8 +66,15 @@ def settings(cfg) -> dict:
 # string (not shared with forward_capture.run_forward's is_open) because that
 # one is already deployed and tested; duplicating a well-commented three-line
 # fragment is cheaper than coupling two modules over it.
-_IS_OPEN = ("(t.closing_date IS NOT NULL AND datetime(t.closing_date) >"
-           " datetime('now', '+5 hours', '+30 minutes'))")
+# The raw-string bound lets idx_tenders_closing find the ~8,000 open tenders;
+# datetime() around the column hides it from the index, and the scan of all
+# 750k rows took 2-5 s per call (more under load) on a query run every few
+# seconds — long enough that SIGTERM, which Python handles only between C
+# calls, waited behind it until systemd killed the scraper (2026-12-07, seen
+# with faulthandler). Every stored closing_date is YYYY-MM-DDTHH:MM:SS, so the
+# string comparison is the same test; the datetime() form stays as the check.
+_IS_OPEN = ("(t.closing_date > strftime('%Y-%m-%dT%H:%M:%S', 'now', '+5 hours', '+30 minutes')"
+           " AND datetime(t.closing_date) > datetime('now', '+5 hours', '+30 minutes'))")
 
 # A NULL next_capture_at means "never armed", and it must count as due now,
 # not as "not due". Arming happens in exactly one place — latest_active's

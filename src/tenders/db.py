@@ -588,7 +588,27 @@ def connect(db_path: Path, *, read_only: bool = False,
     if read_only:
         for pragma in _READ_PRAGMAS:
             conn.execute(pragma)
+    _cancel_reads_on_stop(conn)
     return conn
+
+
+def _cancel_reads_on_stop(conn) -> None:
+    """Once a stop is requested (portal_guard), cancel a long read in progress.
+
+    A query runs in C, and Python runs a signal handler only between C calls,
+    so a process inside a multi-second query cannot see SIGTERM until it ends;
+    on 2026-12-07 the scraper was killed by systemd's 20 s stop timeout with
+    every thread inside a table scan. The handler is called every 50k VM steps
+    (which also lets the pending signal handler run) and cancels the statement
+    only when no write transaction is open: a write is never cut in half. The
+    interrupted read raises OperationalError ("interrupted"), and the next
+    portal request raises portal_guard.Stopping."""
+    from . import portal_guard
+
+    def handler() -> int:
+        return 1 if portal_guard.stop_requested() and not conn.in_transaction else 0
+
+    conn.set_progress_handler(handler, 50_000)
 
 
 class ThreadLocalReader:

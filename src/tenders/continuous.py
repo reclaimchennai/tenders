@@ -101,6 +101,11 @@ def run_continuous(db_path=None, *, cycle_pause_s: int = 900,
 
     signal.signal(signal.SIGINT, _handle_signal)
     signal.signal(signal.SIGTERM, _handle_signal)
+    # `kill -USR1 <pid>` writes every thread's stack to the journal, from C,
+    # so it works even while the main thread is stuck in a C call (where a
+    # Python signal handler cannot run). py-spy needs root here; this does not.
+    import faulthandler
+    faulthandler.register(signal.SIGUSR1, all_threads=True)
 
     from .capture_retry import CaptureRetryWatch
     from .capture_retry import settings as retry_settings
