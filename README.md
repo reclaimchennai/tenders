@@ -147,6 +147,18 @@ the glyphs and they fuse with the letters — so the real solver is a small CNN
 trained locally. Measured against every captcha the portal itself confirmed an
 answer for, it reads **1,640 of 1,640**.
 
+**Skipping the cold start.** The trained model and every real captcha it was
+built from (22,070 images; 21,313 answers the portal itself accepted) are
+published as a release, [`captcha-model-2026-12-07`](https://github.com/reclaimchennai/tenders/releases/tag/captcha-model-2026-12-07):
+
+```bash
+gh release download captcha-model-2026-12-07 -R reclaimchennai/tenders
+tar -xzf tntenders-captcha-2026-12-07.tar.gz -C data/   # -> data/captcha/
+pip install -e ".[ml]"
+```
+
+Without it:
+
 **The cold start bootstraps itself, but it is not instant.** A fresh checkout
 has no model, so `solve_image` falls back to Tesseract. That is slow and mostly
 wrong, but the caller retries with a *fresh* captcha up to 15 times per tender,
