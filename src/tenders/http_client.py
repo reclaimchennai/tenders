@@ -18,6 +18,8 @@ import threading
 import time
 from dataclasses import dataclass
 
+from urllib.parse import urlsplit
+
 import requests
 from tenacity import (
     retry,
@@ -26,6 +28,7 @@ from tenacity import (
     wait_exponential,
 )
 
+from . import portal_guard
 from .config import Config
 
 log = logging.getLogger("http")
@@ -46,14 +49,19 @@ class _RateLimiter:
         elapsed = now - self._last
         delay = self.min_interval + random.uniform(0, self.jitter)
         if elapsed < delay:
-            time.sleep(delay - elapsed)
+            portal_guard.sleep(delay - elapsed)
         self._last = time.monotonic()
 
 
 class HttpClient:
     def __init__(self, cfg: Config, *, min_interval: float | None = None,
-                 jitter: float | None = None):
+                 jitter: float | None = None, backfill: bool = False):
         """``min_interval``/``jitter`` override config.toml's pacing.
+
+        ``backfill`` marks work whose material the portal keeps for years: the
+        client then holds one of the host's shared session slots and pauses
+        while the portal shows strain (portal_guard). Live capture leaves it
+        off and is never paused.
 
         Each client owns its own limiter, so a pool of N clients issues roughly
         N requests per interval rather than sharing one budget. That is the
@@ -84,6 +92,8 @@ class HttpClient:
                 "Accept-Language": "en-US,en;q=0.9",
             }
         )
+        self.backfill = backfill
+        self._slots: dict[str, portal_guard.Slot] = {}
         self._bootstrapped = False
         # Set once a document-download captcha has been solved this session; the
         # GePNIC server then serves every tender's document links without a
@@ -109,28 +119,61 @@ class HttpClient:
         from .db import warn_open_writes
 
         warn_open_writes()
+        host = urlsplit(url).netloc or self.cfg.host
         @retry(
             retry=retry_if_exception_type(
                 (requests.ConnectionError, requests.Timeout)
             ),
             stop=stop_after_attempt(self.max_retries),
             wait=wait_exponential(multiplier=2, min=2, max=30),
+            sleep=portal_guard.sleep,
             reraise=True,
         )
         def _do() -> requests.Response:
+            portal_guard.check()
+            if self.backfill:
+                portal_guard.wait_while_strained(self.cfg, host)
+                slot = self._slots.get(host)
+                if slot is None:
+                    slot = self._slots[host] = portal_guard.Slot(self.cfg, host)
+                slot.acquire()
             with self._lock:
                 self._check_cap()
                 self._limiter.wait()
                 self._count += 1
-            resp = self.session.request(
-                method, url, timeout=self.timeout, **kwargs
-            )
+            try:
+                with portal_guard.in_request():
+                    resp = self.session.request(
+                        method, url, timeout=self.timeout, **kwargs
+                    )
+            except (requests.ConnectionError, requests.Timeout) as exc:
+                portal_guard.note_strain(self.cfg, host, type(exc).__name__)
+                raise
+            # Time to the response headers, not to the end of the body: a
+            # large document legitimately takes a while to arrive.
+            took = resp.elapsed.total_seconds()
+            if resp.status_code >= 500 or resp.status_code == 429:
+                portal_guard.note_strain(self.cfg, host, f"HTTP {resp.status_code}")
+            elif took > float(portal_guard.settings(self.cfg)["slow_s"]):
+                portal_guard.note_strain(self.cfg, host, f"{took:.0f}s answer")
             # Retry on transient server errors.
             if resp.status_code in (502, 503, 504):
                 raise requests.ConnectionError(f"server {resp.status_code}")
             return resp
 
         return _do()
+
+    def close(self) -> None:
+        """Give back any backfill slots (also done when the client is freed)."""
+        for slot in self._slots.values():
+            slot.release()
+        self._slots.clear()
+
+    def __del__(self):  # pragma: no cover - interpreter-dependent timing
+        try:
+            self.close()
+        except Exception:  # noqa: BLE001
+            pass
 
     def get(self, url: str, **kwargs) -> requests.Response:
         if not self._bootstrapped:

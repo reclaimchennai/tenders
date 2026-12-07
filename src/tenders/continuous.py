@@ -37,6 +37,8 @@ import time
 from .config import load_config
 from .forward_capture import run_forward
 
+from . import portal_guard
+
 log = logging.getLogger("continuous")
 
 _stop = False
@@ -45,7 +47,12 @@ _stop = False
 def _handle_signal(signum, _frame):  # pragma: no cover - signal path
     global _stop
     _stop = True
-    log.info("received signal %s; finishing current cycle then stopping", signum)
+    log.info("received signal %s; stopping (no new portal requests)", signum)
+    # Every client now refuses its next request, and a request the main
+    # thread is blocked in is abandoned. The flag alone was read only between
+    # cycles, which run for hours, so systemd's 20 s stop timeout ended every
+    # restart in SIGKILL.
+    portal_guard.on_signal()
 
 
 def _pause(db_path, seconds: int, watch, retry) -> None:
@@ -128,6 +135,25 @@ def run_continuous(db_path=None, *, cycle_pause_s: int = 900,
 
     cycle = 0
     totals = {"cycles": 0, "docs_captured": 0}
+    try:
+        _cycles(db_path, cfg, totals, watch, retry, refresher, cycle_pause_s=cycle_pause_s,
+                cancelled_every=cancelled_every, once=once, verify_batch=verify_batch,
+                verify_max_age_h=verify_max_age_h)
+    except portal_guard.Stopping:
+        log.info("stop requested; leaving the cycle where it stands"
+                 " (every stored tender and document is already committed)")
+    finally:
+        if refresher is not None:
+            # Its workers stop at their next request; they are daemon threads,
+            # so a request in flight does not hold up the exit.
+            refresher.stop(timeout=3)
+    log.info("continuous capture stopped after %d cycle(s)", totals["cycles"])
+    return totals
+
+
+def _cycles(db_path, cfg, totals, watch, retry, refresher, *, cycle_pause_s,
+            cancelled_every, once, verify_batch, verify_max_age_h) -> None:
+    cycle = 0
     while not _stop:
         cycle += 1
         totals["cycles"] = cycle
@@ -194,8 +220,3 @@ def run_continuous(db_path=None, *, cycle_pause_s: int = 900,
 
         log.info("=== cycle %d done; sleeping %ds ===", cycle, cycle_pause_s)
         _pause(db_path, cycle_pause_s, watch, retry)
-
-    if refresher is not None:
-        refresher.stop()
-    log.info("continuous capture stopped after %d cycle(s)", cycle)
-    return totals

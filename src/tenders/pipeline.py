@@ -381,6 +381,7 @@ def run_detail_parallel(db_path=None, *, limit: int = 0, workers: int = 8,
     try:
         sql = ("SELECT tender_id, detail_url FROM tenders "
                "WHERE detail_url IS NOT NULL AND status='discovered' "
+               "AND (lookup_missed_at IS NULL OR datetime(lookup_missed_at) < datetime('now', '-7 days')) "
                "ORDER BY first_seen_at")
         if open_only:
             sql = ("SELECT t.tender_id, t.detail_url FROM tenders t"
@@ -417,7 +418,7 @@ def run_detail_parallel(db_path=None, *, limit: int = 0, workers: int = 8,
         # each one a wasted portal fetch that has to be made again. Waiting is
         # always cheaper than re-fetching.
         conn = connect(db_path, busy_timeout_ms=120_000)
-        client = HttpClient(cfg, min_interval=interval, jitter=jitter)
+        client = HttpClient(cfg, min_interval=interval, jitter=jitter, backfill=True)
         try:
             while not stop.is_set():
                 # This is a backfill of material the portal keeps for years, so
@@ -480,6 +481,7 @@ def run_detail_parallel(db_path=None, *, limit: int = 0, workers: int = 8,
                     wait_until_healthy(progress=_p)
                     checkpoint_if_large(db_path, progress=_p)
         finally:
+            client.close()   # the shared backfill slot (portal_guard)
             conn.close()
 
     threads = [threading.Thread(target=walk, daemon=True, name=f"detail-{i}")
@@ -502,7 +504,7 @@ def run_detail(db_path=None, *, limit: int = 50, tender_id: str | None = None,
     cfg.ensure_dirs()
     init_db(db_path)
     conn = connect(db_path)
-    client = HttpClient(cfg)
+    client = HttpClient(cfg, backfill=True)
     processed: list[dict] = []
     try:
         if tender_id:
@@ -514,6 +516,7 @@ def run_detail(db_path=None, *, limit: int = 50, tender_id: str | None = None,
             # limit <= 0 means "process every discovered tender".
             sql = ("SELECT tender_id, detail_url FROM tenders "
                    "WHERE detail_url IS NOT NULL AND status='discovered' "
+                   "AND (lookup_missed_at IS NULL OR datetime(lookup_missed_at) < datetime('now', '-7 days')) "
                    "ORDER BY first_seen_at")
             rows = (conn.execute(sql + " LIMIT ?", (limit,)).fetchall()
                     if limit and limit > 0 else conn.execute(sql).fetchall())
@@ -588,7 +591,8 @@ def _fetch_and_store_api(conn, client: HttpClient, cfg, tender_id: str, url: str
     except PortalError as exc:
         return unanswered(f"lookup: {exc}")
     if not wid:
-        return failed("not found by the portal's tender search")
+        # Not an answer about the tender (gepnic.resolve); held back a week.
+        return unanswered("not found by the portal's tender search")
     try:
         data = api.details(wid)
     except PortalError as exc:

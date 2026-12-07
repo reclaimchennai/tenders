@@ -321,7 +321,7 @@ def run_status(db_path=None, *, statuses: list[str] | None = None,
     # passing scraper commit killed a whole month's walk after the rows had
     # already been fetched (5,051 AOC records for June 2025, discarded).
     conn = open_writer(db_path)
-    client = HttpClient(cfg)
+    client = HttpClient(cfg, backfill=True)
     statuses = statuses or list(STATUSES)
     today = date.today()
     start = start or f"{today.year - 1}-{today.month:02d}"
@@ -410,7 +410,7 @@ def run_status_parallel(db_path=None, *, statuses: list[str] | None = None,
         from .site_guard import BACKFILL_MIN_FREE_MB, disk_ok
 
         conn = open_writer(db_path)
-        client = HttpClient(cfg, min_interval=interval, jitter=jitter)
+        client = HttpClient(cfg, min_interval=interval, jitter=jitter, backfill=True)
         try:
             while not stop.is_set():
                 if not disk_ok(min_free_mb=BACKFILL_MIN_FREE_MB):

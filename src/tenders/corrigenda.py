@@ -439,7 +439,7 @@ def backfill(limit: int = 6000, days: int = 60, progress=None) -> dict:
         " AND tender_id NOT IN (SELECT tender_id FROM tender_corrigenda_fetch)"
         " ORDER BY closing_date DESC LIMIT ?", (f"-{days} days", limit)).fetchall()
     _p(f"corrigendum backfill: {len(todo)} tender(s)")
-    client = HttpClient(cfg)
+    client = HttpClient(cfg, backfill=True)
     done = stored = failed = 0
     for i, (tid, url) in enumerate(todo, 1):
         if not disk_ok(cfg.db_path, min_free_mb=BACKFILL_MIN_FREE_MB):

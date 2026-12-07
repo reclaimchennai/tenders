@@ -31,6 +31,20 @@ captcha_attempts = 15
 # Set true to be prompted to type captchas manually instead of OCR (useful for backfill).
 captcha_manual = false
 
+[portal]
+# Shared across every process on this host (portal_guard.py). Backfill jobs —
+# stage, award and detail backfills, whose material the portal keeps for years —
+# hold one of these session slots per portal host; more workers than slots wait.
+# The live scraper and its refresh workers take no slot and are never paused.
+backfill_sessions = 6
+# Any client that sees a reset, timeout, 5xx/429, or headers slower than slow_s
+# marks the portal strained; every backfill then pauses until strain_pause_s has
+# passed since the last such sign. Added after 2026-12-07, when a six-session
+# catch-up kept pressing a portal whose reads had fallen from 385 to 59 per ten
+# minutes until a person stopped it.
+strain_pause_s = 600
+slow_s = 10
+
 [forward]
 # Tenders closing within this many days get same-day priority capture.
 priority_window_days = 3

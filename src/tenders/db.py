@@ -679,6 +679,9 @@ _MIGRATIONS: dict[str, dict[str, str]] = {
         # The portal's own key for the tender since its 2026-12-06 rebuild
         # (gepnic.py). Stable and cookie-free; the old sp_token is not it.
         "work_item_id": "TEXT",
+        # When the portal's search last failed to find the tender (gepnic.resolve);
+        # queues hold it back a week rather than search again every pass.
+        "lookup_missed_at": "TEXT",
         # Set on every probe, hit or miss, so a sweep is resumable and a tender
         # with no award document is not re-asked for one every run.
         "award_probed_at": "TEXT",

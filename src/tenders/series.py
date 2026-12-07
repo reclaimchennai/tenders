@@ -953,7 +953,7 @@ def run(db_path=None, *, refetch: int = 600, progress=None) -> dict:
         from .http_client import HttpClient
         missing = _refetch_candidates(conn, refetch)
         # One request a second, beside the stage sweep's sixteen.
-        client = HttpClient(cfg, min_interval=1.0, jitter=0.3)
+        client = HttpClient(cfg, min_interval=1.0, jitter=0.3, backfill=True)
         deadline = _time.monotonic() + REFETCH_MINUTES * 60
         fetched = got = 0
         for tid in missing:

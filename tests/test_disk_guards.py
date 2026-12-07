@@ -611,7 +611,8 @@ def test_the_award_sweep_stops_at_the_disk_floor(tmp_path, monkeypatch):
                         lambda conn, limit: [{"tender_id": f"T{i}",
                                               "sp_token": "tok"} for i in range(5)])
     monkeypatch.setattr(enrich_awards, "HttpClient",
-                        lambda cfg: type("C", (), {"request_count": 0})())
+                        lambda cfg, **kw: type("C", (), {"request_count": 0,
+                                                         "close": lambda self: None})())
 
     from tenders.config import Config
     db = tmp_path / "a.db"

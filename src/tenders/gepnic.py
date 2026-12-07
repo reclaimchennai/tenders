@@ -47,6 +47,7 @@ import logging
 from urllib.parse import parse_qs, urlencode, urlparse
 
 from .captcha import save_verified_label, solve_image
+from .util import now_iso
 
 log = logging.getLogger("gepnic")
 
@@ -306,21 +307,41 @@ def remember(conn, tender_id: str, work_item_id: str | None) -> None:
                      " AND work_item_id IS NOT ?", (work_item_id, tender_id, work_item_id))
 
 
+LOOKUP_MISS_DAYS = 7
+
+
 def resolve(conn, api: Api, tender_id: str, url: str | None = None) -> str | None:
-    """The tender's workItemId: stored, carried in its URL, or searched for."""
-    row = conn.execute("SELECT work_item_id, source FROM tenders WHERE tender_id=?",
-                       (tender_id,)).fetchone()
+    """The tender's workItemId: stored, carried in its URL, or searched for.
+
+    None when the search does not find it. That is recorded
+    (``lookup_missed_at``) and not searched again for LOOKUP_MISS_DAYS: the
+    search is captcha-gated, and a tender it cannot find would otherwise cost
+    captchas on every pass of every queue it sits in. A miss is not taken as
+    the portal saying the tender has no summary, award or page — the status
+    search was seen omitting an open tender — so callers leave it unstamped."""
+    row = conn.execute(
+        "SELECT work_item_id, source,"
+        f" lookup_missed_at IS NOT NULL AND datetime(lookup_missed_at)"
+        f" > datetime('now', '-{LOOKUP_MISS_DAYS} days')"
+        " FROM tenders WHERE tender_id=?", (tender_id,)).fetchone()
     if row is not None and row[0]:
         return row[0]
     if row is not None and row[1] == "cppp":   # never the state portal's
         return None
     wid = work_item_from_url(url)
     if not wid:
+        if row is not None and row[2]:
+            return None
         found = api.find(tender_id)
         wid = (found or {}).get("id")
     if wid:
         remember(conn, tender_id, wid)
-        conn.commit()
+        conn.execute("UPDATE tenders SET lookup_missed_at=NULL WHERE tender_id=?"
+                     " AND lookup_missed_at IS NOT NULL", (tender_id,))
+    else:
+        conn.execute("UPDATE tenders SET lookup_missed_at=? WHERE tender_id=?",
+                     (now_iso(), tender_id))
+    conn.commit()
     return wid
 
 

@@ -69,7 +69,7 @@ def main() -> int:
     log.info("%d tender(s) with award gaps, %d with stage-summary gaps",
              len(awards), len(stages))
     conn = connect(cfg.db_path, busy_timeout_ms=120_000)
-    client = HttpClient(cfg)
+    client = HttpClient(cfg, backfill=True)
     found = missed = failed = 0
     try:
         for i, r in enumerate(awards, 1):

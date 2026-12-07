@@ -159,7 +159,7 @@ def run_forward(db_path=None, *, detail_limit: int = 0, watch=None,
             FROM tenders t
             WHERE t.detail_url IS NOT NULL
               AND (
-                t.status = 'discovered'
+                (t.status = 'discovered' AND (t.lookup_missed_at IS NULL OR datetime(t.lookup_missed_at) < datetime('now', '-7 days')))
                 OR ({is_open} AND EXISTS (
                       SELECT 1 FROM documents d
                       WHERE d.tender_id = t.tender_id

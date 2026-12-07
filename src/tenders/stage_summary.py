@@ -414,6 +414,37 @@ def store_summary(conn, tender_id: str, summary: dict, *, now: str) -> int:
     return n
 
 
+# A read that failed (network, portal error) is not a read: stage_probed_at
+# used to be stamped on errors too, so a tender that failed counted as checked
+# for its whole interval. A failure is noted here instead and the tender is
+# left due, held back only for ERROR_BACKOFF_H so that one that always fails
+# cannot take the head of every pass.
+#
+# A tender the portal's search cannot find (only possible for one known by an
+# old sp token: the 2026-12-06 rebuild's ids cannot be derived from those) is
+# held back NOT_FOUND_BACKOFF_DAYS. It is not stamped as read with no summary:
+# the status search was seen omitting an open tender, so a miss says nothing
+# certain about the tender. Every queue honours the backoff; the never-read
+# queue did not, and a failing tender sat at its head on every pass.
+ERROR_BACKOFF_H = 6
+NOT_FOUND_BACKOFF_DAYS = 7
+NOT_FOUND_ERROR = "not found by the portal's tender search"
+_ERRORS_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS stage_errors (
+        tender_id TEXT PRIMARY KEY,
+        failed_at TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 1,
+        error TEXT
+    )
+"""
+
+_NOT_BACKING_OFF = f"""
+      AND tender_id NOT IN (SELECT tender_id FROM stage_errors
+                            WHERE datetime(failed_at) > CASE WHEN error = '{NOT_FOUND_ERROR.replace("'", "''")}'
+                                THEN datetime('now', '-{NOT_FOUND_BACKOFF_DAYS} days')
+                                ELSE datetime('now', '-{ERROR_BACKOFF_H} hours') END)
+"""
+
 # Already-awarded tenders first, then the rest by how recently they closed.
 #
 # This is not the award sweep's ordering, and the difference is measured. That
@@ -428,12 +459,13 @@ def store_summary(conn, tender_id: str, summary: dict, *, now: str) -> int:
 # bid, both evaluation committees, the contract — and there are 78,964 of them
 # waiting. Highest information per request, and they are also what people come
 # here to research: who got the contract, and who lost.
-_QUEUE_SQL = """
+_QUEUE_SQL = f"""
     SELECT tender_id, COALESCE(work_item_id, sp_token) AS sp_token FROM tenders
     WHERE stage_probed_at IS NULL
       AND sp_token IS NOT NULL
       AND (closing_date IS NULL
            OR datetime(closing_date) < datetime('now', '+5 hours', '+30 minutes'))
+      {_NOT_BACKING_OFF}
     ORDER BY (awarded_at IS NULL),
              (closing_date IS NULL), closing_date DESC, tender_id
     LIMIT ?
@@ -453,6 +485,7 @@ _RESWEEP_SQL = f"""
       AND datetime(stage_probed_at) < datetime('now', '-{RESTALE_DAYS} days')
       AND closing_date IS NOT NULL
       AND datetime(closing_date) < datetime('now', '+5 hours', '+30 minutes')
+      {_NOT_BACKING_OFF}
     ORDER BY stage_probed_at ASC
     LIMIT ?
 """
@@ -466,13 +499,14 @@ _RESWEEP_SQL = f"""
 # days had no read since opening, among them 2026_MTC_668581_1, probed on
 # 21 September before thirteen deadline extensions moved its opening to
 # 7 October. Times are IST on the portal and UTC here, hence the offsets.
-_OPENED_SQL = """
+_OPENED_SQL = f"""
     SELECT tender_id, COALESCE(work_item_id, sp_token) AS sp_token FROM tenders INDEXED BY idx_tenders_stage_inflight
     WHERE sp_token IS NOT NULL AND awarded_at IS NULL AND cancelled_at IS NULL
       AND opening_date IS NOT NULL
       AND datetime(opening_date) < datetime('now', '+5 hours', '+30 minutes')
       AND stage_probed_at IS NOT NULL
       AND datetime(stage_probed_at) < datetime(opening_date, '-5 hours', '-30 minutes')
+      {_NOT_BACKING_OFF}
     ORDER BY opening_date DESC
     LIMIT ?
 """
@@ -513,26 +547,6 @@ def _tier_case() -> str:
             parts.append(f"WHEN opening_date >= date('now', '-{within} days') THEN {every}")
     return "CASE " + " ".join(parts)
 
-
-# A read that failed (network, portal error) is not a read: stage_probed_at
-# used to be stamped on errors too, so a tender that failed counted as checked
-# for its whole interval. A failure is noted here instead and the tender is
-# left due, held back only for ERROR_BACKOFF_H so that one that always fails
-# cannot take the head of every pass.
-ERROR_BACKOFF_H = 6
-_ERRORS_SCHEMA = """
-    CREATE TABLE IF NOT EXISTS stage_errors (
-        tender_id TEXT PRIMARY KEY,
-        failed_at TEXT NOT NULL,
-        attempts INTEGER NOT NULL DEFAULT 1,
-        error TEXT
-    )
-"""
-
-_NOT_BACKING_OFF = f"""
-      AND tender_id NOT IN (SELECT tender_id FROM stage_errors
-                            WHERE datetime(failed_at) > datetime('now', '-{ERROR_BACKOFF_H} hours'))
-"""
 
 _INFLIGHT_SQL = f"""
     SELECT tender_id, COALESCE(work_item_id, sp_token) AS sp_token,
@@ -738,7 +752,7 @@ def run_stage_sweep(db_path=None, *, limit: int = 50, tender_id: str | None = No
     db_path = db_path or cfg.db_path
     init_db(db_path)
     conn = open_writer(db_path)
-    client = HttpClient(cfg)
+    client = HttpClient(cfg, backfill=True)
     stats = {"probed": 0, "summaries": 0, "bids": 0, "documents": 0,
              "no_summary": 0, "errors": 0}
     try:
@@ -1060,7 +1074,7 @@ def _fetch_one_api(client, cfg, tender_id: str, handle: str | None, *,
     try:
         wid = work_item_for(api, tender_id, handle)
         if not wid:
-            return {"tender_id": tender_id, "summary": None}
+            return {"tender_id": tender_id, "error": NOT_FOUND_ERROR, "not_found": True}
         data = api.summary(wid)
     except Exception as exc:  # noqa: BLE001 - never raises into the pool
         return {"tender_id": tender_id, "error": str(exc)[:200]}
@@ -1236,14 +1250,17 @@ def run_stage_sweep_parallel(db_path=None, *, limit: int = 5000, workers: int = 
     window: list[bool] = []
 
     def fetcher() -> None:
-        client = HttpClient(cfg, min_interval=interval, jitter=jitter)
-        while not stop.is_set():
-            try:
-                tid, sp = work.get_nowait()
-            except queue.Empty:
-                return
-            results.put(_fetch_one(client, cfg, tid, sp, documents=documents,
-                                   held=held.get(tid)))
+        client = HttpClient(cfg, min_interval=interval, jitter=jitter, backfill=True)
+        try:
+            while not stop.is_set():
+                try:
+                    tid, sp = work.get_nowait()
+                except queue.Empty:
+                    return
+                results.put(_fetch_one(client, cfg, tid, sp, documents=documents,
+                                       held=held.get(tid)))
+        finally:
+            client.close()   # the shared backfill slot (portal_guard)
 
     threads = [threading.Thread(target=fetcher, daemon=True, name=f"stage-{i}")
                for i in range(workers)]
@@ -1270,7 +1287,9 @@ def run_stage_sweep_parallel(db_path=None, *, limit: int = 5000, workers: int = 
                 break
             done += 1
             stats["probed"] += 1
-            window.append(bool(res.get("error")))
+            # A tender the search does not know is the portal answering, not
+            # the portal refusing us; it must not count toward the abort.
+            window.append(bool(res.get("error")) and not res.get("not_found"))
             if len(window) > ERROR_WINDOW:
                 window.pop(0)
             if (len(window) == ERROR_WINDOW

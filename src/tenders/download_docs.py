@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import io
 import logging
+import os
 import re
 import shutil
 import zipfile
@@ -608,7 +609,12 @@ def store_document(conn, cfg, doc_id: int, target: Path, content: bytes,
         return outcome
 
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(content)
+    # Written aside and renamed: a process stopped mid-write (a shutdown ends
+    # worker threads where they stand) must not leave a truncated file under
+    # a row that says the document is held.
+    part = target.with_name(target.name + ".part")
+    part.write_bytes(content)
+    os.replace(part, target)
     rel = str(target.relative_to(cfg.db_path.parent.parent))
     conn.execute(
         # discarded_at is cleared because holding the bytes is exactly what it

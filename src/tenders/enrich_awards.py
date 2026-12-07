@@ -330,7 +330,7 @@ def probe_tender_api(conn, client: HttpClient, cfg, tender_id: str,
     path stamped every failed request and dropped 2,850 tenders from the queue
     during the outage of 2026-12-02..06.
     """
-    from .gepnic import Api, PortalError, fetch_document, parse_doc_url, work_item_for
+    from .gepnic import Api, PortalError, fetch_document, is_work_item_id, resolve
     from .gepnic import doc_url as gepnic_doc_url
     from .util import parse_date
 
@@ -343,9 +343,10 @@ def probe_tender_api(conn, client: HttpClient, cfg, tender_id: str,
         return {"tender_id": tender_id, "award": award, **extra}
 
     try:
-        wid = work_item_for(api, tender_id, handle)
+        wid = handle if is_work_item_id(handle) else resolve(conn, api, tender_id, None)
         if not wid:
-            return stamp(False, reason="not found by the portal's tender search")
+            # Not an answer about the award (gepnic.resolve); held back a week.
+            return {"tender_id": tender_id, "award": False, "not_found": True}
         data = api.aoc(wid)
     except PortalError as exc:
         return {"tender_id": tender_id, "award": False, "error": str(exc)[:200]}
@@ -440,6 +441,7 @@ _QUEUE_SQL = """
     WHERE award_probed_at IS NULL
       AND sp_token IS NOT NULL
       AND cancelled_at IS NULL
+      AND (lookup_missed_at IS NULL OR datetime(lookup_missed_at) < datetime('now', '-7 days'))
       AND (closing_date IS NULL
            OR datetime(closing_date) < datetime('now', '+5 hours', '+30 minutes'))
     -- Recently closed first, then the undated backfill rows.
@@ -532,7 +534,7 @@ def run_enrich(db_path=None, *, limit: int = 50, tender_id: str | None = None,
     cfg.ensure_dirs()
     init_db(db_path)
     conn = connect(db_path)
-    client = HttpClient(cfg)
+    client = HttpClient(cfg, backfill=True)
     found = missed = errors = 0
     consecutive = 0
     structured = 0
@@ -599,6 +601,7 @@ def run_enrich(db_path=None, *, limit: int = 50, tender_id: str | None = None,
             else:
                 missed += 1
     finally:
+        client.close()   # the shared backfill slot (portal_guard)
         conn.close()
     out = {"probed": found + missed, "awards": found, "structured": structured,
            "no_award": missed, "errors": errors, "requests": client.request_count}
