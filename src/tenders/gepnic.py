@@ -202,11 +202,21 @@ class Api:
                     "fromDate": None, "toDate": None}
 
     def find(self, tender_id: str) -> dict | None:
-        """The status-search row for one tender (any stage), or None."""
+        """The portal's row for one tender, or None: the status search, then
+        the active list. The status search does not return every open tender
+        (2026_TCMPF_730904_1, open until 2026-12-10, was missing from it on
+        2026-12-07 while the active list had it), so a miss there is not yet
+        "the portal does not know this tender"."""
         d = self.post("/rightmenu/tender-status-list",
                       dict(self._STATUS_BODY, tenderId=tender_id,
                            isCountRequest=True, limit=10, offset=0), captcha=True)
         for row in d.get("tenderDetailsDto") or []:
+            if row.get("tenderId") == tender_id:
+                return row
+        d = self.post("/activesearch/active-tender-list",
+                      {"tenderId": tender_id, "tenderTitle": None, "sortingOptionValue": None,
+                       "limit": 10, "offset": 0, "isCountRequest": True}, captcha=True)
+        for row in d.get("tenderDetailListDto") or []:
             if row.get("tenderId") == tender_id:
                 return row
         return None

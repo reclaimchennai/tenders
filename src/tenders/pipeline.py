@@ -243,6 +243,11 @@ def fetch_and_store_detail(conn, client: HttpClient, cfg, tender_id: str, url: s
                            recheck_budget: int = 0) -> dict:
     _p = progress or (lambda *_: None)
     if is_tntenders(cfg):
+        # Never hold a caller's pending write across the portal: a tender
+        # search costs a captcha and several seconds, and the live poll lost
+        # its turn to "database is locked" behind one on 2026-12-07.
+        if conn.in_transaction:
+            conn.commit()
         return _fetch_and_store_api(conn, client, cfg, tender_id, url, download,
                                     _p, recheck_budget)
     fixed = normalise_detail_url(url)

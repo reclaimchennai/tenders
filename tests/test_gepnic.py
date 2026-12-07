@@ -150,3 +150,15 @@ def test_a_failed_award_probe_leaves_the_tender_queued(tmp_path):
                                          "3rsqgBInQUevUrmnkoseTw")
     assert res == {"tender_id": "2024_CoC_515312_1", "award": False}
     assert conn.execute("SELECT award_probed_at FROM tenders").fetchone()[0] is not None
+
+
+def test_find_falls_back_to_the_active_list():
+    # The status search does not list every open tender; the active list does.
+    def answer(url, body):
+        if url.endswith("/rightmenu/tender-status-list"):
+            return _Resp(200, {"tenderDetailsDto": [], "tendersCount": 0})
+        return _Resp(200, {"tenderDetailListDto": [
+            {"id": "o90c1AIrd4CWARPxHIs32w", "tenderId": "2026_TCMPF_730904_1"}]})
+    api = gepnic.Api(_Client(answer))
+    api._captcha = lambda: ("data:", "abcdef")
+    assert api.find("2026_TCMPF_730904_1")["id"] == "o90c1AIrd4CWARPxHIs32w"
