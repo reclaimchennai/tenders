@@ -293,9 +293,13 @@ def fetch_summary(client, cfg, sp_token: str) -> tuple[str | None, str | None]:
     # During an outage the portal redirects every page to a 200 "Portal
     # Maintenance" announcement. That has no summary link either, and taking
     # it as "no summary yet" stamped 14,507 tenders as read on 2026-12-02.
-    # A genuine status page sits inside the portal's own app frame.
-    if cfg.app_path not in status_html or "Portal Maintenance" in status_html:
-        raise RuntimeError(f"not a status page (portal maintenance?) at {resp.url}")
+    # On 2026-12-06 the portal's new UI answered with a 200 "session has
+    # expired" page, which passed a check for the app frame and stamped
+    # 118,964 more. So the test is positive: a genuine status page shows the
+    # tender in its status table, and anything else is a failure, never "no
+    # summary yet". (A page that only links to the status page is not one.)
+    if 'id="tabList"' not in status_html or "Portal Maintenance" in status_html:
+        raise RuntimeError(f"not a status page (maintenance or expired session?) at {resp.url}")
     href = summary_link(status_html)
     if not href:
         return None, status_html

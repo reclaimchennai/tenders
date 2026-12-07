@@ -372,7 +372,7 @@ def test_a_tender_holding_both_chart_names_still_stores_its_bids(conn, summary, 
     assert conn.execute("SELECT count(*) FROM tender_bids WHERE tender_id=?", (tid,)).fetchone()[0] == 2
 
 
-def test_a_maintenance_page_is_a_failure_not_no_summary():
+def test_only_a_genuine_status_page_can_say_no_summary():
     """2026-12-02: the portal answered every status page with a 200 maintenance
     announcement, and 14,507 tenders were stamped as read with no summary."""
     from types import SimpleNamespace
@@ -389,8 +389,9 @@ def test_a_maintenance_page_is_a_failure_not_no_summary():
             return SimpleNamespace(status_code=200, url=url,
                                    text=(fixtures / self.page).read_text(errors="replace"))
 
-    with pytest.raises(RuntimeError, match="not a status page"):
-        fetch_summary(Client("portal_maintenance.html"), cfg, "tok")
+    for page in ("portal_maintenance.html", "portal_session_expired.html", "detail_active.html"):
+        with pytest.raises(RuntimeError, match="not a status page"):
+            fetch_summary(Client(page), cfg, "tok")
     # A genuine status page with no summary link is still an answer.
-    html, status = fetch_summary(Client("detail_active.html"), cfg, "tok")
+    html, status = fetch_summary(Client("status_list_cancelled.html"), cfg, "tok")
     assert html is None and status
