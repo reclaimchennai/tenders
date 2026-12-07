@@ -54,7 +54,10 @@ def main() -> int:
         res = run_enrich(limit=BATCH, progress=lambda m: log.info("%s", m))
         probed = res.get("probed", 0)
         if not probed:
-            log.info("queue empty; sweep complete")
+            # Errors leave tenders queued (they are not answers), so a batch
+            # of nothing but errors would otherwise loop here forever.
+            log.info("nothing answered in this batch (errors=%s); stopping",
+                     res.get("errors", 0))
             break
         totals["probed"] += probed
         totals["awards"] += res.get("awards", 0)

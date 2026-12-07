@@ -850,19 +850,41 @@ def fetch_chart_rates(conn, cfg, client, tender_id: str, *, now: str) -> int | N
     The documents row for the chart is the citation (source_doc_id)."""
     import tempfile
 
+    from .gepnic import is_tntenders
     from .stage_summary import fetch_summary, parse_summary
-    sp = conn.execute("SELECT sp_token FROM tenders WHERE tender_id=?", (tender_id,)).fetchone()
+    sp = conn.execute("SELECT COALESCE(work_item_id, sp_token) FROM tenders WHERE tender_id=?",
+                      (tender_id,)).fetchone()
     if not sp or not sp[0]:
         return None
-    summary_html, _ = fetch_summary(client, cfg, sp[0])
-    if not summary_html:
-        return None
-    doc = next((d for d in parse_summary(summary_html).get("documents") or []
-                if d["name"].lower().startswith("boq comparative chart")), None)
-    if doc is None:
-        return None
-    href = doc["href"]
-    content = client.get(href if href.startswith("http") else cfg.host + href).content
+    if is_tntenders(cfg):
+        # The JSON service (since 2026-12-06): summary, then the chart by its
+        # document code.
+        from .gepnic import (Api, PortalError, fetch_document, parsed_summary,
+                             work_item_for)
+        api = Api(client)
+        try:
+            wid = work_item_for(api, tender_id, sp[0])
+            summary = parsed_summary(api.summary(wid), cfg.host) if wid else None
+        except PortalError:
+            return None
+        doc = next((d for d in (summary or {}).get("documents") or []
+                    if d["name"].lower().startswith("boq comparative chart")), None)
+        if doc is None:
+            return None
+        try:
+            content, _ctype = fetch_document(api, doc["href"])
+        except PortalError:
+            return None
+    else:
+        summary_html, _ = fetch_summary(client, cfg, sp[0])
+        if not summary_html:
+            return None
+        doc = next((d for d in parse_summary(summary_html).get("documents") or []
+                    if d["name"].lower().startswith("boq comparative chart")), None)
+        if doc is None:
+            return None
+        href = doc["href"]
+        content = client.get(href if href.startswith("http") else cfg.host + href).content
     if not content or not content.startswith(b"PK"):
         return None
     doc_row = conn.execute(

@@ -778,6 +778,7 @@ def _place(conn, tender_id: str) -> dict | None:
 
 
 CPPP = "https://eprocure.gov.in"
+TN_STATUS_SEARCH = "https://tntenders.gov.in/#/TenderStatus"
 
 
 def _portal(conn, tender: dict) -> dict:
@@ -797,7 +798,12 @@ def _portal(conn, tender: dict) -> dict:
         return {"name": "eprocure.gov.in", "url": row["detail_url"] if row else None,
                 "aoc": (f"{CPPP}/eprocure/app?component=%24DirectLink_1&page=ResultOfTenders"
                         f"&service=direct&sp={quote(sp, safe='')}") if sp else None}
-    return {"name": "tntenders.gov.in", "url": tender.get("detail_url"), "aoc": None}
+    # Since its 2026-12-06 rebuild the state portal has no public address for
+    # one tender (its deep link answers "Unauthorized access"), and every old
+    # /nicgep/app link now says the session has expired. The reader is sent to
+    # its Tender Status search, told which ID to enter.
+    return {"name": "tntenders.gov.in", "url": TN_STATUS_SEARCH, "aoc": None,
+            "search_id": tender.get("tender_id")}
 
 
 def _cmrl_site(conn, tender_id: str) -> dict | None:

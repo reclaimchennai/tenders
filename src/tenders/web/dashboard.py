@@ -305,12 +305,10 @@ def award_panel(tender: dict, docs: list[dict] | None = None) -> dict | None:
     # Built literally rather than importing enrich_awards.aoc_url, for the same
     # reason aoc_docs is filtered on a literal above: the web package does not
     # depend on the scraper modules. It must stay in step with that function.
-    sp = tender.get("sp_token")
-    portal_url = None
-    if sp:
-        from urllib.parse import quote
-        portal_url = (f"{_PORTAL_HOST}/nicgep/app?component=%24DirectLink_1"
-                      f"&page=ResultOfTenders&service=direct&sp={quote(sp, safe='')}")
+    # Since the portal's 2026-12-06 rebuild there is no per-tender address:
+    # the old ResultOfTenders link answers "session has expired". Its Tender
+    # Status search finds the tender by ID and shows the award document.
+    portal_url = f"{_PORTAL_HOST}/#/TenderStatus" if tender.get("sp_token") else None
     return {
         "winner": tender.get("awarded_to"),
         "value": _fmt_inr(won) if won else None,

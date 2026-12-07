@@ -56,6 +56,7 @@ from .captcha import save_verified_label, solve_image
 from .config import load_config
 from .db import connect, init_db
 from .doc_lifecycle import next_attempt_after
+from .gepnic import Api, PortalError, is_tntenders, list_row, remember
 from .http_client import HttpClient, RequestCapExceeded
 from .jsf import extract_form
 from .parse_listing import parse_result_rows, sp_token
@@ -210,6 +211,57 @@ def _search(client: HttpClient, cfg, surface: dict, *, sort: str | None = None,
     return None
 
 
+def _row_pages(client: HttpClient, cfg, surface: dict, *, sort: str | None = None,
+               attempts: int = 4, progress=None):
+    """Iterator over a listing's pages as lists of listing rows, newest first,
+    or None if the search could not be run.
+
+    tntenders.gov.in is read through its JSON service since 2026-12-06
+    (gepnic.py); the Tapestry form below is what it replaced, and what any
+    other GePNIC portal still serves.
+    """
+    _p = progress or (lambda m: log.debug(m))
+    if is_tntenders(cfg):
+        path = _API_LISTS[surface["page"]]
+        api = Api(client)
+        try:
+            first = api.pages(path, sort="Published Date" if sort is not None else None)
+            rows, total = next(first)
+        except (PortalError, StopIteration) as exc:
+            _p(f"  {surface['page']}: portal API search failed: {exc}")
+            return None
+
+        def gen():
+            yield [list_row(i, cfg.host) for i in rows if i.get("tenderId")]
+            try:
+                for more, _total in first:
+                    yield [list_row(i, cfg.host) for i in more if i.get("tenderId")]
+            except PortalError as exc:
+                _p(f"  {surface['page']}: paging stopped: {exc}")
+        return gen()
+
+    html_text = _search(client, cfg, surface, sort=sort, attempts=attempts, progress=_p)
+    if html_text is None:
+        return None
+
+    def gen_html():
+        page = html_text
+        while True:
+            yield parse_latest_rows(page, cfg.host)
+            nxt = _LOAD_NEXT.search(page)
+            if not nxt:
+                return
+            resp = client.get(cfg.host + htmllib.unescape(nxt.group(1)))
+            if resp.status_code != 200:
+                return
+            page = resp.text
+    return gen_html()
+
+
+_API_LISTS = {"FrontEndLatestActiveTenders": "/activesearch/active-tender-list",
+              "FrontEndLatestActiveCorrigendums": "/activesearch/active-corrigendum-list"}
+
+
 def record_row(conn, row: dict) -> tuple[str, dict]:
     """Upsert one listing row; return (outcome, stored row).
 
@@ -276,7 +328,10 @@ def record_row(conn, row: dict) -> tuple[str, dict]:
          "close": close, "close_raw": row["closing_raw"],
          "open": opening, "open_raw": row["opening_raw"],
          "val_raw": row["value_raw"], "val_num": parse_money(row["value_raw"]),
-         "url": row["detail_url"], "sp": sp_token(row["detail_url"]),
+         # A row from the JSON service carries its workItemId instead of an sp
+         # token; it is the handle the stage and award queues select on.
+         "url": row["detail_url"],
+         "sp": sp_token(row["detail_url"]) or row.get("work_item_id"),
          "next_cap": next_cap, "ts": ts},
     )
     stored = conn.execute(
@@ -355,21 +410,21 @@ def poll_latest(conn, client: HttpClient, cfg, *, max_pages: int | None = None,
     max_pages = opts["max_pages"] if max_pages is None else max_pages
     start_requests = client.request_count
 
-    html_text = _search(client, cfg, LATEST_TENDERS, sort=_SORT_PUBLISHED,
-                        attempts=int(opts["captcha_attempts"]), progress=_p)
-    if html_text is None:
+    pager = _row_pages(client, cfg, LATEST_TENDERS, sort=_SORT_PUBLISHED,
+                       attempts=int(opts["captcha_attempts"]), progress=_p)
+    if pager is None:
         return {"ok": False, "rows": 0, "new": 0, "pages": 0,
                 "requests": client.request_count - start_requests}
 
     rows_seen = new_total = enriched_total = pages = 0
     urgent: list[tuple[float, str, dict]] = []
-    while True:
-        rows = parse_latest_rows(html_text, cfg.host)
+    for rows in pager:
         pages += 1
         rows_seen += len(rows)
         learned = 0
         for row in rows:
             outcome, stored = record_row(conn, row)
+            remember(conn, row["tender_id"], row.get("work_item_id"))
             new_total += outcome == "new"
             enriched_total += outcome == "enriched"
             learned += outcome != "known"
@@ -388,13 +443,6 @@ def poll_latest(conn, client: HttpClient, cfg, *, max_pages: int | None = None,
         if max_pages and pages >= max_pages:
             _p(f"  latest: page cap ({max_pages}) reached with new rows still coming")
             break
-        nxt = _LOAD_NEXT.search(html_text)
-        if not nxt:
-            break
-        resp = client.get(cfg.host + htmllib.unescape(nxt.group(1)))
-        if resp.status_code != 200:
-            break
-        html_text = resp.text
 
     summary = {"ok": True, "rows": rows_seen, "new": new_total, "pages": pages,
                "enriched": enriched_total, "urgent": len(urgent),
@@ -513,21 +561,21 @@ def poll_corrigendums(conn, client: HttpClient, cfg, *, max_pages: int | None = 
     max_pages = opts["corrigendum_max_pages"] if max_pages is None else max_pages
     start_requests = client.request_count
 
-    html_text = _search(client, cfg, LATEST_CORRIGENDA,
-                        attempts=int(opts["captcha_attempts"]), progress=_p)
-    if html_text is None:
+    pager = _row_pages(client, cfg, LATEST_CORRIGENDA,
+                       attempts=int(opts["captcha_attempts"]), progress=_p)
+    if pager is None:
         return {"ok": False, "rows": 0, "new": 0, "pages": 0,
                 "requests": client.request_count - start_requests}
 
     rows_seen = new_total = pages = 0
     # (priority, tender_id, stored) — never-detailed tenders go first.
     stale: list[tuple[int, str, dict]] = []
-    while True:
-        rows = parse_latest_rows(html_text, cfg.host)
+    for rows in pager:
         pages += 1
         rows_seen += len(rows)
         for row in rows:
             outcome, stored = record_row(conn, row)
+            remember(conn, row["tender_id"], row.get("work_item_id"))
             new_total += outcome == "new"
             # The listing names the tender but not the amendment, so "do we
             # already hold a corrigendum for this tender" is the only available
@@ -553,13 +601,6 @@ def poll_corrigendums(conn, client: HttpClient, cfg, *, max_pages: int | None = 
         conn.commit()
         if max_pages and pages >= max_pages:
             break
-        nxt = _LOAD_NEXT.search(html_text)
-        if not nxt:
-            break
-        resp = client.get(cfg.host + htmllib.unescape(nxt.group(1)))
-        if resp.status_code != 200:
-            break
-        html_text = resp.text
 
     summary = {"ok": True, "rows": rows_seen, "new": new_total, "pages": pages,
                "amended": len(stale), "refreshed": 0, "docs_captured": 0}

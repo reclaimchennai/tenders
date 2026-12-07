@@ -1,0 +1,263 @@
+{
+ "tenderDetails": {
+  "id": "aHe05zpSfDiE42oahRNCJA",
+  "tenderId": "2026_TNADH_732896_1",
+  "tenderRefNo": "02/2026-2027/SNO-070",
+  "tenderTitle": "CONSTRUCTION OF TOILET BLOCK TO ADW PRIMARY SCHOOL AT MARIYAMPATTI IN DHARMAPURI DISTRICT.",
+  "orgChain": "Tamil Nadu Adi Dravider Housing and Development Corporation||Constrcution||Salem",
+  "tenderBasicId": "rH0U863t6iE7oHyIdCIcOw",
+  "tenderStage": "To_be_Opened",
+  "formOfContract": "Item Rate",
+  "packetNumber": 2,
+  "boTypeId": 4,
+  "tenderStatus": "Published",
+  "enableTemplateDetail": "Yes",
+  "twoStageTender": false
+ },
+ "tenderOtherInfo": {
+  "tenderBasicDetails": {
+   "tenderType": "Open Tender",
+   "tenderCategory": "Works",
+   "isAllowGte": "No",
+   "paymentMode": "Online",
+   "isAllowMultiCurrencyForFee": "No",
+   "isAllowWithdrawl": "No",
+   "formOfContract": "Item Rate",
+   "noOfCovers": 2,
+   "isAllowItemwiseTechEval": "No",
+   "isAllowMultiCurrencyForBOQ": "No",
+   "isAllowTwoStageBidding": "No",
+   "forceGTECompliance": false,
+   "mclAllowed": false,
+   "publishDate": "07-Dec-2026 10:00 AM"
+  },
+  "tenderCoverDocuments": [
+   {
+    "coverType": "Fee/PreQual/Technical",
+    "documentDTOList": [
+     {
+      "coverNo": "w-GqK4FCOzJM6_Xm3wl7JA",
+      "coverType": "Fee/PreQual/Technical",
+      "coverDesc": "Community certificate issued by competent authority  and Tender Signed Document",
+      "docType": ".pdf"
+     },
+     {
+      "coverNo": "5rJCf5-MEXfnnY_sTDe3yw",
+      "coverType": "Fee/PreQual/Technical",
+      "coverDesc": "Existence in civil engineering field certificate",
+      "docType": ".pdf"
+     },
+     {
+      "coverNo": "qkayiAhCuQXT2AkdnWIT-w",
+      "coverType": "Fee/PreQual/Technical",
+      "coverDesc": "Building Experience certificate",
+      "docType": ".pdf"
+     },
+     {
+      "coverNo": "hhsp26In-NLMOzoxgRJNVQ",
+      "coverType": "Fee/PreQual/Technical",
+      "coverDesc": "Average annual turnover certificate",
+      "docType": ".pdf"
+     },
+     {
+      "coverNo": "Evektg0DW5_G2a7MsBZTCg",
+      "coverType": "Fee/PreQual/Technical",
+      "coverDesc": "Bankers solvency certificate",
+      "docType": ".pdf"
+     },
+     {
+      "coverNo": "pWy4PNS9pbJhJXiyCRODKA",
+      "coverType": "Fee/PreQual/Technical",
+      "coverDesc": "GST Registration certificate",
+      "docType": ".pdf"
+     },
+     {
+      "coverNo": "8anawo8LuY99I8JeKg_MCw",
+      "coverType": "Fee/PreQual/Technical",
+      "coverDesc": "Non blacklisted declaration certificate",
+      "docType": ".pdf"
+     }
+    ],
+    "sno": 1
+   },
+   {
+    "coverType": "Finance",
+    "documentDTOList": [
+     {
+      "coverNo": "NyuGHBRQiolv5Xyb-znoDA",
+      "coverType": "Finance",
+      "coverDesc": "Price Bid",
+      "docType": ".xls"
+     }
+    ],
+    "sno": 2
+   }
+  ],
+  "offlinePayments": [],
+  "onlineBankers": [
+   {
+    "id": 1,
+    "paymentInstrument": "SBI Bank"
+   }
+  ],
+  "tenderFeeDetails": {
+   "tenderFee": "0.00",
+   "tenderFeeGST": null,
+   "processingFee": "0.00",
+   "processingFeeGST": null,
+   "totalTenderFee": "0.00",
+   "feePayableTo": "Nil",
+   "feePayableAt": "Nil",
+   "exemptionAllowed": "No",
+   "vatFee": "0.00",
+   "surchargeGST": null,
+   "otherFee": "0.00",
+   "otherChargesGST": null
+  },
+  "feeHeaderDetails": [
+   "Tender Fee",
+   "EMD Amount"
+  ],
+  "tenderWorkItemDetails": {
+   "tenderTitle": "CONSTRUCTION OF TOILET BLOCK TO ADW PRIMARY SCHOOL AT MARIYAMPATTI IN DHARMAPURI DISTRICT.",
+   "workDescription": "CONSTRUCTION OF TOILET BLOCK TO ADW PRIMARY SCHOOL AT MARIYAMPATTI IN DHARMAPURI DISTRICT.",
+   "preQualDetails": "Please refer Tender documents.",
+   "remarks": "NA",
+   "showTenderValue": "true",
+   "currencyName": null,
+   "tenderValue": "9,18,579",
+   "productCategory": "Civil Works - Buildings",
+   "productSubCategory": null,
+   "contractType": "Tender",
+   "bidValidity": 90,
+   "periodOfWork": "NA",
+   "location": "Mariyampatti",
+   "pincode": 636803,
+   "prebidMeetingPlace": "EE TAHDCO Office, Salem Division, Salem",
+   "prebidMeetingAddress": "Erumapalayam Main Road, Seelanayakanpatti, Salem-636201",
+   "preBidMeetingDate": "15-Dec-2026 03:00 PM",
+   "bidOpeningPlace": "EE TAHDCO Salem Division",
+   "allowNDATender": "No",
+   "allowPrefBidder": "No",
+   "allowtqualifytendercritiria": "No",
+   "enableMediaPublishDate": "Yes",
+   "enableBulletinDate": "Yes",
+   "allowEagreement": "No",
+   "showBidderConsent": "false",
+   "allowBidderConsent": "No",
+   "allowLoaLevel": "No",
+   "shortTender": "No",
+   "showTenderValueAllowable": "No",
+   "tenderValueAllowableReason": null,
+   "shortTenderReason": null,
+   "isPrivilegeBidder": null,
+   "isMediaPublishAllowed": true,
+   "isTenderBulletinAllowed": true,
+   "iseAggrementAllowed": false,
+   "isEnableShortTender": true,
+   "tenderStatus": null,
+   "isFtaEnabled": false,
+   "allowFtaBidder": "No",
+   "tenderClass": "OTHERS"
+  },
+  "tenderCriticalDates": {
+   "mediaPublishDate": "15-Nov-2026 09:00 AM",
+   "tenderBulletinDate": "19-Nov-2026 09:00 AM",
+   "publishDate": "07-Dec-2026 10:00 AM",
+   "docSaleStartDate": "07-Dec-2026 10:00 AM",
+   "docSaleEndDate": "17-Dec-2026 03:00 PM",
+   "clarificationStartDate": "07-Dec-2026 10:00 AM",
+   "clarificationEndDate": "15-Dec-2026 06:00 PM",
+   "bidSubStartDate": "07-Dec-2026 10:00 AM",
+   "bidSubEndDate": "17-Dec-2026 03:00 PM",
+   "bidOpeningDate": "18-Dec-2026 12:00 PM",
+   "finBidOpeningDate": null,
+   "ndaBidSubClosingDate": "NA",
+   "ndaBidSubApprovalDate": "NA",
+   "isNdaTender": false,
+   "tenderStatus": null,
+   "preBidMeetingDate": "15-Dec-2026 03:00 PM",
+   "finPublishDate": null,
+   "finBidsubOpeningDate": null,
+   "finBidsubClosingDate": null,
+   "finPreBidMeetingDate": null,
+   "publishedDate": null
+  },
+  "nitDocuments": [
+   {
+    "id": 1,
+    "documentName": "Tendernotice_1.pdf",
+    "description": "NIT",
+    "docSize": 95.04,
+    "docCode": "XqSAVOmbut3FHSINpfFsbw",
+    "signedBy": "NATARAJAN N",
+    "signedDate": "06-Dec-2026 09:42 PM"
+   }
+  ],
+  "workItemDocuments": [
+   {
+    "id": 1,
+    "documentType": "Tender Documents",
+    "documentName": "70Mariyampatti.pdf",
+    "description": "Tender Document",
+    "docSize": 435.6,
+    "docCode": "_kPSWizI4dLfB3hmZchQ6Q",
+    "signedBy": "NATARAJAN N",
+    "signedDate": "06-Dec-2026 09:53 PM",
+    "zipDocumentName": "work_879396.zip"
+   },
+   {
+    "id": 2,
+    "documentType": "BOQ",
+    "documentName": "BOQ_879396.xls",
+    "description": "BOQ",
+    "docSize": 392.0,
+    "docCode": "_kPSWizI4dLfB3hmZchQ6Q",
+    "signedBy": "NATARAJAN N",
+    "signedDate": "06-Dec-2026 09:58 PM",
+    "zipDocumentName": "work_879396.zip"
+   },
+   {
+    "id": 3,
+    "documentType": "Additional Documents",
+    "documentName": "TBPLAN.pdf",
+    "description": "TB PLAN",
+    "docSize": 247.17,
+    "docCode": "_kPSWizI4dLfB3hmZchQ6Q",
+    "signedBy": "NATARAJAN N",
+    "signedDate": "06-Dec-2026 09:59 PM",
+    "zipDocumentName": "work_879396.zip"
+   }
+  ],
+  "ndaDocuments": [],
+  "preBidMeetingDocuments": [],
+  "foreignCurrency": [],
+  "foreignCurrencyBOQ": [],
+  "preferentialCategory": [],
+  "tenderInvitingAuthority": {
+   "invitingOfficer": "The Chief engineer",
+   "invitingOfficerAddress": "No 31, Cenotaph Road, 2nd Lane, Teynampet, Chennai, Tamil Nadu 600018"
+  },
+  "showAlertMsg": null,
+  "docDownBlock": false,
+  "oiddocuments": [],
+  "tenderFtaDetails": [],
+  "emdfeeDetails": {
+   "emdAmount": "9,186",
+   "emdFeeGST": null,
+   "emdExemptionAllowed": "No",
+   "emdFeeType": "fixed",
+   "emdPercentage": "NA",
+   "emdPayableTo": "Nil",
+   "emdPayableAt": "Nil",
+   "bgRequired": "No",
+   "ebgRequired": "Yes",
+   "minDirectEmdAmount": "0",
+   "swiftTransRequired": "No",
+   "orgBgRequired": false,
+   "orgEbgRequired": true,
+   "orgSwiftTransRequired": false
+  },
+  "tenderCorrigendums": []
+ }
+}

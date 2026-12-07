@@ -47,6 +47,9 @@ def detail_cmd() -> None:
     p.add_argument("--interval", type=float, default=0.5,
                    help="seconds between requests per worker (workers > 1)")
     p.add_argument("--jitter", type=float, default=0.3)
+    p.add_argument("--open", action="store_true",
+                   help="open tenders not yet read or with documents outstanding,"
+                        " closing soonest first (a catch-up after an outage)")
     args = p.parse_args()
     setup_logging(logging.DEBUG if args.verbose else logging.INFO)
 
@@ -58,7 +61,7 @@ def detail_cmd() -> None:
         print(json.dumps(run_detail_parallel(
             args.db, limit=args.limit, workers=args.workers,
             interval=args.interval, jitter=args.jitter,
-            download=args.download, progress=print), indent=2))
+            download=args.download, open_only=args.open, progress=print), indent=2))
         return
 
     from .pipeline import run_detail

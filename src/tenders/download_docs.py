@@ -352,8 +352,19 @@ def download_for_tender(conn, client: HttpClient, cfg, tender_id: str,
     dest_dir.mkdir(parents=True, exist_ok=True)
     captured = failed = rechecked = modified = 0
 
+    # Since 2026-12-06 tntenders serves documents through its JSON service:
+    # one captcha per document, no session-wide unlock, and no page links to
+    # refresh. Rows still holding an old page link are left for the detail
+    # re-read to replace (it rewrites download_url for every listed file).
+    from .gepnic import Api, is_doc_url, is_tntenders
+    api = None
+    if is_tntenders(cfg):
+        api = Api(client)
+        rows = [r for r in rows if is_doc_url(r["download_url"])]
+        if not rows:
+            return {"captured": 0, "failed": 0, "rechecked": 0, "modified": 0}
     # Solve the captcha once for the whole session, then fetch fresh links.
-    if not _verify_session(client, cfg, rows[0]["download_url"], progress=_p):
+    if api is None and not _verify_session(client, cfg, rows[0]["download_url"], progress=_p):
         for row in rows:
             _fail(conn, row, tender_id, "captcha_unsolved")
         conn.commit()
@@ -361,7 +372,7 @@ def download_for_tender(conn, client: HttpClient, cfg, tender_id: str,
                 "modified": 0, "reason": "captcha_unsolved"}
 
     link_map: dict[str, str] = {}
-    if detail_url:
+    if detail_url and api is None:
         try:
             link_map = _fresh_links(client, cfg, detail_url)
         except Exception as exc:  # noqa: BLE001
@@ -372,7 +383,7 @@ def download_for_tender(conn, client: HttpClient, cfg, tender_id: str,
 
     for row in rows:
         is_recheck = row["status"] == "captured"
-        url = link_map.get(row["filename"])
+        url = row["download_url"] if api is not None else link_map.get(row["filename"])
         if not url:
             _fail(conn, row, tender_id, "no_download_link")
             conn.commit()   # not left open across the next document's request
@@ -382,7 +393,7 @@ def download_for_tender(conn, client: HttpClient, cfg, tender_id: str,
             continue
         try:
             _p(f"    {row['filename']}  {'re-checking' if is_recheck else 'downloading'}…")
-            resp = client.get(url)
+            resp = api.download(url) if api is not None else client.get(url)
             content = resp.content
             ctype = resp.headers.get("Content-Type", "")
             # Each write below is its own short transaction, retried when the

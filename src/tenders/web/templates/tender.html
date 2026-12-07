@@ -337,7 +337,8 @@
       award document and are held here permanently. The file itself stays with
       the portal, which publishes these for years —
       <a href="{{ award.portal_url }}" rel="nofollow noopener" target="_blank">open it on
-      {{ portal.name }}</a>. You may need to complete the portal's captcha.
+      {{ portal.name }}</a> by searching Tender Status for <code>{{ t.tender_id }}</code>.
+      You may need to complete the portal's captcha.
     </p>
     {% endif %}
   </div>
@@ -681,7 +682,8 @@
   </table>
 
   {% if portal.url %}
-  <p class="muted"><a href="{{ portal.url }}" rel="nofollow noopener" target="_blank">View original on {{ portal.name }} {{ icon('arrow') }}</a></p>
+  <p class="muted"><a href="{{ portal.url }}" rel="nofollow noopener" target="_blank">View original on {{ portal.name }} {{ icon('arrow') }}</a>{% if portal.search_id %}
+    — the portal has no link to one tender; search Tender Status for <code>{{ portal.search_id }}</code>{% endif %}</p>
   {% endif %}
 </article>
 {% endblock %}

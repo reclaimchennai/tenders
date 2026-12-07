@@ -1,0 +1,35 @@
+{
+ "tenderDetails": {
+  "id": "3rsqgBInQUevUrmnkoseTw",
+  "tenderId": "2024_CoC_515312_1",
+  "tenderRefNo": "B.R.R.C.No.B3 / 4920 / 2024-1",
+  "tenderTitle": "Attending emergency patch work at Bus Route Roads and Interior roads in Zone-1,2 and 4",
+  "orgChain": "Corporation of Chennai||Head Quarters,CoC",
+  "packetNumber": 1,
+  "boTypeId": 3,
+  "twoStageTender": false
+ },
+ "bidsAocList": {
+  "contractDate": "28-Mar-2025",
+  "contractValue": "4,900,000",
+  "currencyName": "INR",
+  "description": "CONTRACTOR FINAL AMOUNT",
+  "fileName": "1.pdf",
+  "fileSize": "610",
+  "completionPeriod": 30,
+  "docCode": "nPneUCGQv-RdExRALIwtcw",
+  "signedDate": "28-Mar-2025 11:22 AM",
+  "signedBy": "LOGANATHAN MUNUSAMY",
+  "letterOfAward": "Manual"
+ },
+ "bidsList": [
+  {
+   "bidNumber": 1226248,
+   "contractValue": "4,899,510",
+   "currencyName": "INR",
+   "fileName": "4,899,510",
+   "tendererName": "K DURVASALU",
+   "sno": 1
+  }
+ ]
+}

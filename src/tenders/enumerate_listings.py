@@ -67,6 +67,9 @@ def _walk(conn, client: HttpClient, cfg, start_url: str, *, tick=None) -> dict:
     closed inside it, so the newest-first poll needs a chance to run in here
     rather than waiting for the walk to end (see latest_active.LatestWatch).
     """
+    from .gepnic import is_tntenders
+    if is_tntenders(cfg):
+        return _walk_api(conn, client, cfg, tick=tick)
     from tqdm import tqdm
 
     host = cfg.host
@@ -134,6 +137,51 @@ def _walk(conn, client: HttpClient, cfg, start_url: str, *, tick=None) -> dict:
 
     return {"orgs_visited": orgs_seen, "tenders_discovered": tenders_seen,
             "requests": client.request_count}
+
+
+def _walk_api(conn, client: HttpClient, cfg, *, tick=None) -> dict:
+    """The full active listing from tntenders' JSON service (since 2026-12-06).
+
+    The organisation tree was the old portal's only captcha-free full listing;
+    the new one has no tree, but its active-tender search pages through every
+    open tender, 50 a page, after one captcha. Rows are recorded exactly as the
+    newest-first poll records them (latest_active.record_row), so a tender's
+    work_item_id and dates come from whichever surface saw it last.
+    """
+    from .gepnic import Api, PortalError, list_row, remember
+    from .latest_active import record_row
+
+    api = Api(client)
+    seen = pages = 0
+    total = None
+    try:
+        for items, total in api.pages("/activesearch/active-tender-list"):
+            rows = [list_row(i, cfg.host) for i in items if i.get("tenderId")]
+
+            def _save(rows=rows):
+                conn.execute("INSERT INTO fetch_log (url, http_status, kind, fetched_at)"
+                             " VALUES (?, 200, 'listing', ?)",
+                             (cfg.host + "/nggepnic_home_service/activesearch/active-tender-list",
+                              now_iso()))
+                for r in rows:
+                    record_row(conn, r)
+                    remember(conn, r["tender_id"], r.get("work_item_id"))
+            try:
+                retry_locked(conn, _save, what=f"listing page {pages + 1}")
+            except Exception as exc:  # noqa: BLE001
+                log.warning("listing page not recorded (%s)", exc)
+                conn.rollback()
+            pages += 1
+            seen += len(rows)
+            if tick is not None:
+                safe_tick(tick, conn, client)
+    except RequestCapExceeded:
+        log.warning("request cap reached; stopping walk")
+    except PortalError as exc:
+        log.warning("active listing stopped after %d pages: %s", pages, exc)
+    log.info("active listing: %d tenders over %d pages (portal count %s)", seen, pages, total)
+    return {"orgs_visited": 0, "tenders_discovered": seen, "pages": pages,
+            "portal_count": total, "requests": client.request_count}
 
 
 def run_backfill(db_path=None, *, listing: str = "both", max_pages: int = 0) -> dict:

@@ -234,6 +234,9 @@ def probe_tender(conn, client: HttpClient, cfg, tender_id: str,
     Always stamps ``award_probed_at``, hit or miss — that is what makes a sweep
     resumable and stops a tender with no award being asked for one every run.
     """
+    from .gepnic import is_tntenders
+    if is_tntenders(cfg):
+        return probe_tender_api(conn, client, cfg, tender_id, sp_token)
     url = aoc_url(cfg.host, sp_token, cfg.app_path)
     now = now_iso()
     resp = client.get(url)
@@ -315,12 +318,125 @@ def probe_tender(conn, client: HttpClient, cfg, tender_id: str,
             "awarded_at": signed_at, "ref": ref}
 
 
+def probe_tender_api(conn, client: HttpClient, cfg, tender_id: str,
+                     handle: str | None) -> dict:
+    """probe_tender for tntenders' JSON service (since 2026-12-06).
+
+    The award is the portal's own structured record (``get-aoc-summary``):
+    contract value and date, the awarded bid(s), and the department's AOC
+    document, which is archived as before. ``award_probed_at`` is stamped only
+    on an answer about this tender — an award, or the portal saying it has
+    none. An error leaves it unstamped and the tender stays queued; the HTML
+    path stamped every failed request and dropped 2,850 tenders from the queue
+    during the outage of 2026-12-02..06.
+    """
+    from .gepnic import Api, PortalError, fetch_document, parse_doc_url, work_item_for
+    from .gepnic import doc_url as gepnic_doc_url
+    from .util import parse_date
+
+    api = Api(client)
+    now = now_iso()
+
+    def stamp(award: bool, **extra) -> dict:
+        conn.execute("UPDATE tenders SET award_probed_at=? WHERE tender_id=?", (now, tender_id))
+        conn.commit()
+        return {"tender_id": tender_id, "award": award, **extra}
+
+    try:
+        wid = work_item_for(api, tender_id, handle)
+        if not wid:
+            return stamp(False, reason="not found by the portal's tender search")
+        data = api.aoc(wid)
+    except PortalError as exc:
+        return {"tender_id": tender_id, "award": False, "error": str(exc)[:200]}
+    got = (data.get("tenderDetails") or {}).get("tenderId")
+    if got != tender_id:
+        log.warning("AOC summary for %s names %s; not storing award fields", tender_id, got)
+        return {"tender_id": tender_id, "award": False, "error": "tender_id_mismatch"}
+    # Every request first, every write after: a write transaction must not be
+    # held open across the portal's latency (db.warn_open_writes).
+    aoc = data.get("bidsAocList") or {}
+    awarded = [b for b in data.get("bidsList") or [] if isinstance(b, dict)]
+    if not aoc and not awarded:
+        conn.execute("UPDATE tenders SET work_item_id=COALESCE(work_item_id, ?) WHERE tender_id=?",
+                     (wid, tender_id))
+        return stamp(False)
+
+    # The comparative statement: every financially evaluated bid, from the
+    # same tender's summary (one more request; the award stands without it).
+    bidders = []
+    try:
+        summ = api.summary(wid)
+        for b in (summ.get("tenderSummaryOtherDetails") or {}).get("finEvalBidsList") or []:
+            bidders.append({"bidder": b.get("tendererName") or b.get("bidder"),
+                            "amount": parse_money(b.get("evaluatorValue")),
+                            "rank": b.get("bidRank"),
+                            "bid_number": str(b.get("bidNumber") or "") or None})
+    except PortalError as exc:
+        log.debug("summary for %s: %s", tender_id, exc)
+
+    # One awarded bid names the winner. Several (multi-lot) do not: as with the
+    # old statements, no single company is named rather than the first one.
+    who = value = None
+    if len(awarded) == 1:
+        who = (awarded[0].get("tendererName") or "").strip() or None
+        value = parse_money(awarded[0].get("contractValue"))
+    signed_at = parse_date(aoc.get("signedDate")) or parse_date(aoc.get("contractDate"))
+
+    outcome = None
+    fname = aoc.get("fileName")
+    letter = None
+    if fname and aoc.get("docCode"):
+        url = gepnic_doc_url(cfg.host, wid, aoc["docCode"], fname)
+        try:
+            letter = (url, *fetch_document(api, url))
+        except Exception as exc:  # noqa: BLE001 - the award stands without its letter
+            log.warning("AOC document for %s not fetched: %s", tender_id, exc)
+
+    conn.execute("UPDATE tenders SET work_item_id=COALESCE(work_item_id, ?) WHERE tender_id=?",
+                 (wid, tender_id))
+    conn.execute("INSERT INTO fetch_log (url, tender_id, http_status, kind, fetched_at)"
+                 " VALUES (?, ?, 200, 'award', ?)",
+                 (cfg.host + "/nggepnic_home_service/home/get-aoc-summary", tender_id, now))
+    if letter is not None:
+        url, body, ctype = letter
+        fname_safe = safe_filename(fname)
+        doc_id = _document_row(conn, tender_id, fname_safe, url)
+        if doc_id is not None:
+            target = Path(cfg.docs_dir) / tender_id / "aoc" / fname_safe
+            outcome = store_document(conn, cfg, doc_id, target, body, ctype)
+
+    conn.execute(
+        """
+        UPDATE tenders SET
+            award_stage = 'AOC',
+            awarded_at = COALESCE(:signed, awarded_at),
+            awarded_to = COALESCE(:who, awarded_to),
+            award_value_num = COALESCE(:num, award_value_num),
+            award_value_raw = COALESCE(:raw, award_value_raw),
+            award_signatory = COALESCE(:signer, award_signatory),
+            award_bidders_json = COALESCE(:bidders, award_bidders_json),
+            award_probed_at = :now,
+            last_updated_at = :now
+        WHERE tender_id = :tid
+        """,
+        {"signed": signed_at, "who": who, "num": value,
+         "raw": f"{value:,.2f}" if value is not None else None,
+         "signer": aoc.get("signedBy"),
+         "bidders": json.dumps(bidders, ensure_ascii=False) if bidders else None,
+         "now": now, "tid": tender_id})
+    conn.commit()
+    return {"tender_id": tender_id, "award": True, "outcome": outcome,
+            "bidders": len(bidders), "awarded_to": who, "award_value": value,
+            "awarded_at": signed_at, "ref": None}
+
+
 # A tender that has not closed cannot have been awarded, so the queue is closed
 # tenders only. Dateless ones stay in: they come from the status-list backfills,
 # which is precisely the set the AOC surface exists to describe, and excluding
 # them would drop the highest-yield candidates the archive has.
 _QUEUE_SQL = """
-    SELECT tender_id, sp_token FROM tenders
+    SELECT tender_id, COALESCE(work_item_id, sp_token) AS sp_token FROM tenders
     WHERE award_probed_at IS NULL
       AND sp_token IS NOT NULL
       AND cancelled_at IS NULL
@@ -402,6 +518,9 @@ def reparse_stored(db_path=None, *, progress=None) -> dict:
     return out
 
 
+MAX_CONSECUTIVE_ERRORS = 10
+
+
 def run_enrich(db_path=None, *, limit: int = 50, tender_id: str | None = None,
                progress=None) -> dict:
     """Probe ``limit`` un-probed tenders for an award. Resumable and idempotent."""
@@ -415,11 +534,12 @@ def run_enrich(db_path=None, *, limit: int = 50, tender_id: str | None = None,
     conn = connect(db_path)
     client = HttpClient(cfg)
     found = missed = errors = 0
+    consecutive = 0
     structured = 0
     try:
         if tender_id:
             row = conn.execute(
-                "SELECT tender_id, sp_token FROM tenders WHERE tender_id=?",
+                "SELECT tender_id, COALESCE(work_item_id, sp_token) AS sp_token FROM tenders WHERE tender_id=?",
                 (tender_id,)).fetchone()
             queue = [dict(row)] if row and row["sp_token"] else []
         else:
@@ -451,12 +571,24 @@ def run_enrich(db_path=None, *, limit: int = 50, tender_id: str | None = None,
                 errors += 1
                 log.warning("award probe failed for %s: %s", row["tender_id"], exc)
                 continue
+            if res.get("error") and not res.get("award"):
+                # Not an answer: the tender stays queued. Many in a row means
+                # the portal is refusing us, and the batch stops rather than
+                # walking its whole queue into the same wall.
+                errors += 1
+                consecutive += 1
+                if consecutive >= MAX_CONSECUTIVE_ERRORS:
+                    _p(f"  {consecutive} probes in a row failed ({res['error']});"
+                       " stopping this batch")
+                    break
+                continue
+            consecutive = 0
             if res.get("award"):
                 found += 1
                 if res.get("awarded_to"):
                     structured += 1
                     _p(f"  {res['tender_id']}  ✓ {res['awarded_to']}"
-                       f"  ₹{res['award_value']:,.2f}  {res['ref']}")
+                       f"  ₹{res['award_value'] or 0:,.2f}  {res['ref'] or ''}")
                 else:
                     _p(f"  {res['tender_id']}  ✓ {res['ref']} "
                        f"({res.get('bidders', 0)} bidders parsed)")

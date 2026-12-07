@@ -429,7 +429,7 @@ def store_summary(conn, tender_id: str, summary: dict, *, now: str) -> int:
 # waiting. Highest information per request, and they are also what people come
 # here to research: who got the contract, and who lost.
 _QUEUE_SQL = """
-    SELECT tender_id, sp_token FROM tenders
+    SELECT tender_id, COALESCE(work_item_id, sp_token) AS sp_token FROM tenders
     WHERE stage_probed_at IS NULL
       AND sp_token IS NOT NULL
       AND (closing_date IS NULL
@@ -445,7 +445,7 @@ _QUEUE_SQL = """
 RESTALE_DAYS = 30
 
 _RESWEEP_SQL = f"""
-    SELECT tender_id, sp_token FROM tenders
+    SELECT tender_id, COALESCE(work_item_id, sp_token) AS sp_token FROM tenders
     WHERE sp_token IS NOT NULL
       AND stage_probed_at IS NOT NULL
       AND awarded_at IS NULL
@@ -467,7 +467,7 @@ _RESWEEP_SQL = f"""
 # 21 September before thirteen deadline extensions moved its opening to
 # 7 October. Times are IST on the portal and UTC here, hence the offsets.
 _OPENED_SQL = """
-    SELECT tender_id, sp_token FROM tenders INDEXED BY idx_tenders_stage_inflight
+    SELECT tender_id, COALESCE(work_item_id, sp_token) AS sp_token FROM tenders INDEXED BY idx_tenders_stage_inflight
     WHERE sp_token IS NOT NULL AND awarded_at IS NULL AND cancelled_at IS NULL
       AND opening_date IS NOT NULL
       AND datetime(opening_date) < datetime('now', '+5 hours', '+30 minutes')
@@ -535,7 +535,7 @@ _NOT_BACKING_OFF = f"""
 """
 
 _INFLIGHT_SQL = f"""
-    SELECT tender_id, sp_token,
+    SELECT tender_id, COALESCE(work_item_id, sp_token) AS sp_token,
            (julianday('now') - julianday(stage_probed_at)) / ({_tier_case()}) AS overdue
     FROM tenders INDEXED BY idx_tenders_stage_inflight
     WHERE sp_token IS NOT NULL AND awarded_at IS NULL AND cancelled_at IS NULL
@@ -552,7 +552,7 @@ _INFLIGHT_SQL = f"""
 # Bounded to awards of the last year: all 370 waiting on 2026-11-13 were
 # from the last three months, and the unbounded scan took 19 s against 1 s.
 _CONFIRM_SQL = f"""
-    SELECT tender_id, sp_token FROM tenders INDEXED BY idx_tenders_awarded
+    SELECT tender_id, COALESCE(work_item_id, sp_token) AS sp_token FROM tenders INDEXED BY idx_tenders_awarded
     WHERE awarded_at >= date('now', '-365 days') AND sp_token IS NOT NULL
       AND stage_probed_at IS NOT NULL
       AND datetime(stage_probed_at) < datetime(awarded_at)
@@ -744,12 +744,30 @@ def run_stage_sweep(db_path=None, *, limit: int = 50, tender_id: str | None = No
     try:
         if tender_id:
             rows = conn.execute(
-                "SELECT tender_id, sp_token FROM tenders WHERE tender_id=?"
+                "SELECT tender_id, COALESCE(work_item_id, sp_token) AS sp_token FROM tenders WHERE tender_id=?"
                 " AND sp_token IS NOT NULL", (tender_id,)).fetchall()
         else:
             rows = conn.execute(_RESWEEP_SQL if resweep else _QUEUE_SQL,
                                 (limit,)).fetchall()
         _p(f"stage sweep: {len(rows)} tender(s)")
+        from .gepnic import is_tntenders
+        if is_tntenders(cfg):
+            # The JSON service's chain (summary and its documents) is one
+            # call; store it through the same writer the parallel sweep uses.
+            for row in rows:
+                res = _fetch_one(client, cfg, row["tender_id"], row["sp_token"],
+                                 documents=True)
+                counts = _store_result(conn, cfg, res, now=now_iso(), progress=_p)
+                stats["probed"] += 1
+                if res.get("error"):
+                    stats["errors"] += 1
+                elif res.get("summary") is None:
+                    stats["no_summary"] += 1
+                else:
+                    stats["summaries"] += 1
+                stats["bids"] += counts["bids"]
+                stats["documents"] += counts["documents"]
+            return stats
         for row in rows:
             tid = row["tender_id"]
             try:
@@ -993,6 +1011,10 @@ def _fetch_one(client, cfg, tender_id: str, sp_token: str, *, documents: bool,
     links that produced them die with the session — the writer thread cannot go
     back for them later.
     """
+    from .gepnic import is_tntenders
+    if is_tntenders(cfg):
+        return _fetch_one_api(client, cfg, tender_id, sp_token,
+                              documents=documents, held=held)
     try:
         html, _status = fetch_summary(client, cfg, sp_token)
     except Exception as exc:  # noqa: BLE001
@@ -1022,6 +1044,50 @@ def _fetch_one(client, cfg, tender_id: str, sp_token: str, *, documents: bool,
             "skipped_docs": skipped}
 
 
+def _fetch_one_api(client, cfg, tender_id: str, handle: str | None, *,
+                   documents: bool, held: dict | None = None) -> dict:
+    """_fetch_one for tntenders' JSON service (since 2026-12-06). Never raises.
+
+    "No summary" is only ever the portal's own answer: a summary JSON for this
+    very tender with nothing in it, or a tender search that positively returns
+    no such tender. Anything else — an error page, a lapsed session, a
+    different tender — is an error, and the tender stays due. (The HTML path
+    took a maintenance page and then a session-expired page as "no summary"
+    and stamped 133,471 tenders read; see fetch_summary.)
+    """
+    from .gepnic import Api, PortalError, fetch_document, parsed_summary, work_item_for
+    api = Api(client)
+    try:
+        wid = work_item_for(api, tender_id, handle)
+        if not wid:
+            return {"tender_id": tender_id, "summary": None}
+        data = api.summary(wid)
+    except Exception as exc:  # noqa: BLE001 - never raises into the pool
+        return {"tender_id": tender_id, "error": str(exc)[:200]}
+    got = (data.get("tenderDetailListDTO") or {}).get("tenderId")
+    if got != tender_id:
+        return {"tender_id": tender_id, "error": f"summary names {got!r}"}
+    summary = parsed_summary(data, cfg.host)
+    if summary is None:
+        return {"tender_id": tender_id, "summary": None, "work_item_id": wid}
+    blobs: list[tuple[str, bytes, str | None]] = []
+    skipped = 0
+    if documents:
+        for doc in summary.get("documents") or []:
+            if doc_unchanged(doc, held):
+                skipped += 1
+                continue
+            try:
+                content, ctype = fetch_document(api, doc["href"])
+            except Exception as exc:  # noqa: BLE001
+                log.warning("stage doc %s for %s failed: %s", doc["name"], tender_id, exc)
+                continue
+            if len(content) >= 64:
+                blobs.append((doc["name"], content, ctype))
+    return {"tender_id": tender_id, "summary": summary, "blobs": blobs,
+            "skipped_docs": skipped, "work_item_id": wid}
+
+
 def _store_result(conn, cfg, result: dict, *, now: str, progress) -> dict:
     """Write one fetched tender. Runs only on the writer thread."""
     from .download_docs import safe_filename, store_document
@@ -1041,6 +1107,9 @@ def _store_result(conn, cfg, result: dict, *, now: str, progress) -> dict:
             commit(conn)
             return counts
         conn.execute("DELETE FROM stage_errors WHERE tender_id=?", (tid,))
+        if result.get("work_item_id"):
+            conn.execute("UPDATE tenders SET work_item_id=? WHERE tender_id=?"
+                         " AND work_item_id IS NULL", (result["work_item_id"], tid))
         if result.get("summary") is None:
             conn.execute("UPDATE tenders SET stage_probed_at=? WHERE tender_id=?",
                          (now, tid))

@@ -1,0 +1,62 @@
+{
+ "tenderDetailListDTO": {
+  "id": "aHe05zpSfDiE42oahRNCJA",
+  "tenderId": "2026_TNADH_732896_1",
+  "tenderRefNo": "02/2026-2027/SNO-070",
+  "tenderTitle": "CONSTRUCTION OF TOILET BLOCK TO ADW PRIMARY SCHOOL AT MARIYAMPATTI IN DHARMAPURI DISTRICT.",
+  "orgChain": "Tamil Nadu Adi Dravider Housing and Development Corporation||Constrcution||Salem",
+  "tenderBasicId": "rH0U863t6iE7oHyIdCIcOw",
+  "tenderStage": "To_be_Opened",
+  "formOfContract": "Item Rate",
+  "packetNumber": 2,
+  "boTypeId": 4,
+  "tenderStatus": "Published",
+  "enableTemplateDetail": "Yes",
+  "twoStageTender": false
+ },
+ "tenderProcessList": {
+  "process_1": [
+   {
+    "objectOne": "Technical Opening",
+    "objectTwo": null
+   },
+   {
+    "objectOne": "Technical Evaluation",
+    "objectTwo": null
+   }
+  ],
+  "process_2": [
+   {
+    "objectOne": "Financial Opening",
+    "objectTwo": null
+   },
+   {
+    "objectOne": "Financial Evaluation",
+    "objectTwo": null
+   },
+   {
+    "objectOne": "AOC",
+    "objectTwo": null
+   }
+  ],
+  "process_3": []
+ },
+ "isSingleCover": false,
+ "isEnableDocuments": false,
+ "tenderSummaryOtherDetails": {
+  "tenderRevocationSummaryList": [],
+  "bidsList": null,
+  "tenderCancellationMsg": null,
+  "technicalOpeningSummary": null,
+  "technicalEvalSummary": null,
+  "financialOpeningSummary": null,
+  "finEvalBidsList": null,
+  "financialEvalSummary": null,
+  "tenderCumAuctionDetails": null,
+  "auctionConcludeDocuments": null,
+  "aocDetails": null,
+  "aocBidsList": null,
+  "corrDetailsList": null,
+  "showBidList": null
+ }
+}

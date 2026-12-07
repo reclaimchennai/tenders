@@ -676,6 +676,9 @@ _MIGRATIONS: dict[str, dict[str, str]] = {
         # other portal dates). Files are listed by name from publication but
         # carry no download link until this moment.
         "doc_start_at": "TEXT",
+        # The portal's own key for the tender since its 2026-12-06 rebuild
+        # (gepnic.py). Stable and cookie-free; the old sp_token is not it.
+        "work_item_id": "TEXT",
         # Set on every probe, hit or miss, so a sweep is resumable and a tender
         # with no award document is not re-asked for one every run.
         "award_probed_at": "TEXT",

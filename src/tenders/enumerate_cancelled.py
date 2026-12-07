@@ -27,6 +27,7 @@ import re
 from .captcha import solve_image
 from .config import load_config
 from .db import connect, init_db
+from .gepnic import is_tntenders
 from .http_client import HttpClient, RequestCapExceeded
 from .jsf import extract_form
 from .util import now_iso, parse_date
@@ -176,13 +177,16 @@ def enumerate_cancelled(conn, client: HttpClient, cfg, *, download: bool = True,
                          ("Retender", _STATUS["retender"])):
         _p(f"  enumerating {label} tenders…")
         try:
-            html_text = _search(client, cfg, value, progress=_p)
+            if is_tntenders(cfg):
+                rows = _api_rows(conn, client, cfg, label, _p)
+            else:
+                html_text = _search(client, cfg, value, progress=_p)
+                rows = parse_cancelled_rows(html_text, cfg.host) if html_text else []
         except RequestCapExceeded:
             _p("  request cap hit during cancelled search")
             break
-        if not html_text:
+        if not rows:
             continue
-        rows = parse_cancelled_rows(html_text, cfg.host)
         summary["found"] += len(rows)
         _p(f"  {label}: {len(rows)} tenders")
         for row in rows:
@@ -209,6 +213,42 @@ def enumerate_cancelled(conn, client: HttpClient, cfg, *, download: bool = True,
                 log.warning("cancelled detail failed for %s: %s",
                             row["tender_id"], exc)
     return summary
+
+
+API_WINDOW_DAYS = 45
+
+
+def _api_rows(conn, client, cfg, label: str, _p) -> list[dict]:
+    """The status search's {label} tenders over the last API_WINDOW_DAYS, in
+    parse_cancelled_rows' shape (tntenders' JSON service, since 2026-12-06).
+
+    The old page listed the latest few hundred; the new search holds every
+    cancellation since 2010 (49,535 on 2026-12-07) in an order that is not by
+    date, so a recent window is the bounded equivalent.
+    """
+    from datetime import date, timedelta
+    from .gepnic import Api, PortalError, remember, tender_url
+    api = Api(client)
+    today = date.today()
+    rows: list[dict] = []
+    try:
+        for items, _total in api.status_pages(
+                label, (today - timedelta(days=API_WINDOW_DAYS)).isoformat(),
+                today.isoformat(), max_pages=40):
+            for i in items:
+                if not i.get("tenderId"):
+                    continue
+                rows.append({"tender_id": i["tenderId"], "title": i.get("tenderTitle"),
+                             "detail_url": tender_url(cfg.host, i["id"]) if i.get("id") else None,
+                             "published_date": None, "closing_date": None,
+                             "opening_date": None, "organisation_chain": i.get("orgChain"),
+                             "work_item_id": i.get("id")})
+    except PortalError as exc:
+        _p(f"  {label}: status search failed: {exc}")
+    for r in rows:
+        remember(conn, r["tender_id"], r["work_item_id"])
+    conn.commit()
+    return rows
 
 
 def run_cancelled(db_path=None, *, download: bool = True) -> dict:

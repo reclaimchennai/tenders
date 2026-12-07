@@ -15,6 +15,7 @@ import sqlite3
 from .config import load_config
 from .db import connect, init_db
 from .doc_lifecycle import note_link_appeared, note_missing, record_event
+from .gepnic import Api, PortalError, is_tntenders, parsed_detail, remember, resolve, tender_url
 from .http_client import HttpClient
 from .parse_detail import FIELD_MAP, cancellation, cancellation_revoked, parse_detail
 from .redflags import check_and_flag, check_limited_and_flag
@@ -43,11 +44,11 @@ def normalise_detail_url(url: str | None) -> str | None:
     return url.replace("component=view&", "component=%24DirectLink&")
 
 
-def archive_html(cfg, tender_id: str, html: str) -> str:
+def archive_html(cfg, tender_id: str, html: str, suffix: str = "html") -> str:
     ts = now_iso().replace(":", "").replace("-", "")
     d = cfg.html_dir / tender_id
     d.mkdir(parents=True, exist_ok=True)
-    path = d / f"{ts}.html.gz"
+    path = d / f"{ts}.{suffix}.gz"
     with gzip.open(path, "wt", encoding="utf-8") as f:
         f.write(html)
     return str(path.relative_to(cfg.db_path.parent.parent))
@@ -241,6 +242,9 @@ def fetch_and_store_detail(conn, client: HttpClient, cfg, tender_id: str, url: s
                            download: bool = False, progress=None,
                            recheck_budget: int = 0) -> dict:
     _p = progress or (lambda *_: None)
+    if is_tntenders(cfg):
+        return _fetch_and_store_api(conn, client, cfg, tender_id, url, download,
+                                    _p, recheck_budget)
     fixed = normalise_detail_url(url)
     if fixed != url:
         conn.execute(
@@ -332,8 +336,14 @@ def fetch_and_store_detail(conn, client: HttpClient, cfg, tender_id: str, url: s
 
 def run_detail_parallel(db_path=None, *, limit: int = 0, workers: int = 8,
                         interval: float = 0.5, jitter: float = 0.3,
-                        download: bool = False, progress=None) -> dict:
+                        download: bool = False, open_only: bool = False,
+                        progress=None) -> dict:
     """Detail-fetch the ``discovered`` backlog with several workers at once.
+
+    ``open_only`` selects instead the tenders still open (by IST closing date)
+    that were never read or still have documents outstanding, closing soonest
+    first: the catch-up after an outage, when the portal deletes documents at
+    close and the live scraper's single session cannot reach them all in time.
 
     The status-list enumeration recovers a tender's *existence* but carries no
     dates — the surface simply does not return them — so 657,450 tenders sit
@@ -367,6 +377,14 @@ def run_detail_parallel(db_path=None, *, limit: int = 0, workers: int = 8,
         sql = ("SELECT tender_id, detail_url FROM tenders "
                "WHERE detail_url IS NOT NULL AND status='discovered' "
                "ORDER BY first_seen_at")
+        if open_only:
+            sql = ("SELECT t.tender_id, t.detail_url FROM tenders t"
+                   " WHERE t.detail_url IS NOT NULL AND t.source IS NOT 'cppp'"
+                   "   AND t.closing_date IS NOT NULL"
+                   "   AND datetime(t.closing_date) > datetime('now', '+5 hours', '+30 minutes')"
+                   "   AND (t.status != 'detailed' OR EXISTS (SELECT 1 FROM documents d"
+                   "        WHERE d.tender_id = t.tender_id AND d.status IN ('pending', 'failed')))"
+                   " ORDER BY t.closing_date ASC")
         rows = (reader.execute(sql + " LIMIT ?", (limit,)).fetchall()
                 if limit and limit > 0 else reader.execute(sql).fetchall())
     finally:
@@ -526,3 +544,88 @@ def run_detail(db_path=None, *, limit: int = 50, tender_id: str | None = None,
     tqdm.write(f"\nDone: {ok}/{len(processed)} ok, {client.request_count} requests")
     return {"processed": len(processed), "ok": ok,
             "results": processed[:20], "requests": client.request_count}
+
+
+def _fetch_and_store_api(conn, client: HttpClient, cfg, tender_id: str, url: str | None,
+                         download: bool, _p, recheck_budget: int) -> dict:
+    """fetch_and_store_detail for tntenders.gov.in since its 2026-12-06 rebuild.
+
+    The tender is read from the portal's JSON service (gepnic.py) and adapted
+    to the old page's labels, so everything from _apply_fields on is the same
+    code the HTML path runs. A failure leaves a detailed tender detailed: the
+    stored page is still the last one the portal gave us, and flipping 6,596
+    of them to 'failed' over an outage (2026-12-06) said otherwise.
+    """
+    api = Api(client)
+
+    def failed(why: str, http: int | None = None) -> dict:
+        conn.execute(
+            "UPDATE tenders SET status = CASE WHEN status='detailed' THEN status ELSE 'failed' END,"
+            " last_updated_at=?, detail_read_at=? WHERE tender_id=?",
+            (now_iso(), now_iso(), tender_id))
+        conn.commit()
+        log.warning("tender %s not read from the portal API: %s", tender_id, why)
+        out = {"tender_id": tender_id, "ok": False, "rejected": why}
+        if http is not None:
+            out["http"] = http
+        return out
+
+    try:
+        wid = resolve(conn, api, tender_id, url)
+    except PortalError as exc:
+        return failed(f"lookup: {exc}")
+    if not wid:
+        return failed("not found by the portal's tender search")
+    try:
+        data = api.details(wid)
+    except PortalError as exc:
+        return failed(str(exc))
+    text = json.dumps(data, ensure_ascii=False)
+    html_path = archive_html(cfg, tender_id, text, suffix="json")
+    conn.execute(
+        "INSERT INTO fetch_log (url, tender_id, http_status, kind, html_path, fetched_at)"
+        " VALUES (?, ?, 200, 'detail', ?, ?)",
+        (tender_url(cfg.host, wid), tender_id, html_path, now_iso()))
+    parsed = parsed_detail(data, cfg.host)
+    bad = _rejection_reason(parsed["fields"], tender_id)
+    if bad:
+        conn.commit()
+        return failed(bad)
+    # A section's zip is only worth fetching while one of its files is not yet
+    # held: tenders captured before the rebuild got these files out of the old
+    # page's bundle, and re-downloading every such zip would be ~4,700 wasted
+    # fetches with nothing new in them.
+    docs = []
+    for d in parsed["documents"]:
+        if d.get("document_type") == "zip-bundle":
+            members = [m["filename"] for m in parsed["documents"]
+                       if m["section"] == d["section"] and m is not d]
+            held = {r[0] for r in conn.execute(
+                "SELECT filename FROM documents WHERE tender_id=? AND status='captured'",
+                (tender_id,))}
+            prior = conn.execute(
+                "SELECT status FROM documents WHERE tender_id=? AND filename=? AND section=?",
+                (tender_id, d["filename"], d["section"])).fetchone()
+            if members and all(m in held for m in members) and prior is None:
+                continue
+        docs.append(d)
+    parsed["documents"] = docs
+    _apply_fields(conn, tender_id, parsed, html_path)
+    _apply_documents(conn, tender_id, parsed["documents"])
+    remember(conn, tender_id, wid)
+    # A tender first seen through the API has no page address; give it its
+    # identifier one so the queues that require detail_url carry it.
+    conn.execute("UPDATE tenders SET detail_url = COALESCE(detail_url, ?),"
+                 " sp_token = COALESCE(sp_token, ?) WHERE tender_id = ?",
+                 (tender_url(cfg.host, wid), wid, tender_id))
+    conn.commit()
+
+    n_live = sum(1 for d in parsed["documents"] if d.get("download_url"))
+    result = {"tender_id": tender_id, "ok": True, "documents": len(parsed["documents"]),
+              "live_documents": n_live, "corrigenda": len(parsed["corrigenda"])}
+    if download and n_live:
+        from .download_docs import download_for_tender
+        result["downloaded"] = download_for_tender(
+            conn, client, cfg, tender_id, detail_url=url, progress=_p,
+            recheck_budget=recheck_budget)
+    return result

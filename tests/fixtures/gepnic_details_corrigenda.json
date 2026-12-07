@@ -1,0 +1,229 @@
+{
+ "tenderDetails": {
+  "id": "mGO2sp-AtYjfIUVue-gLmQ",
+  "tenderId": "2026_CoC_729410_1",
+  "tenderRefNo": "S.P.D.C.No.B1/02064-1/2026 -Package -1",
+  "tenderTitle": "redevelopment of Smart Street along Sardar Patel Road Zone 13 Division 173 Package 1 under  Integrated Neighborhood Development in Chennai Programme  CMIUDM Scheme ",
+  "orgChain": "Corporation of Chennai||Head Quarters,CoC",
+  "tenderBasicId": "mY9S4OZtKTpCR4iPjeQ2_g",
+  "tenderStage": "To_be_Opened",
+  "formOfContract": "Percentage",
+  "packetNumber": 2,
+  "boTypeId": 3,
+  "tenderStatus": "Published",
+  "enableTemplateDetail": "Yes",
+  "twoStageTender": false
+ },
+ "tenderOtherInfo": {
+  "tenderBasicDetails": {
+   "tenderType": "Open Tender",
+   "tenderCategory": "Works",
+   "isAllowGte": "No",
+   "paymentMode": "Online",
+   "isAllowMultiCurrencyForFee": "No",
+   "isAllowWithdrawl": "No",
+   "formOfContract": "Percentage",
+   "noOfCovers": 2,
+   "isAllowItemwiseTechEval": "No",
+   "isAllowMultiCurrencyForBOQ": "No",
+   "isAllowTwoStageBidding": "No",
+   "forceGTECompliance": false,
+   "mclAllowed": false,
+   "publishDate": "24-Nov-2026 11:00 AM"
+  },
+  "tenderCoverDocuments": [
+   {
+    "coverType": "Fee/PreQual/Technical",
+    "documentDTOList": [
+     {
+      "coverNo": "_q8RI_XmwjDV8_ifIONU7A",
+      "coverType": "Fee/PreQual/Technical",
+      "coverDesc": "RFP",
+      "docType": ".pdf"
+     }
+    ],
+    "sno": 1
+   },
+   {
+    "coverType": "Finance",
+    "documentDTOList": [
+     {
+      "coverNo": "wjOWOjtxmCtMeZQOJr2NEg",
+      "coverType": "Finance",
+      "coverDesc": "PRICE BID",
+      "docType": ".xls"
+     }
+    ],
+    "sno": 2
+   }
+  ],
+  "offlinePayments": [],
+  "onlineBankers": [
+   {
+    "id": 1,
+    "paymentInstrument": "SBI Bank"
+   }
+  ],
+  "tenderFeeDetails": {
+   "tenderFee": "0.00",
+   "tenderFeeGST": null,
+   "processingFee": "0.00",
+   "processingFeeGST": null,
+   "totalTenderFee": "0.00",
+   "feePayableTo": "Nil",
+   "feePayableAt": "Nil",
+   "exemptionAllowed": "No",
+   "vatFee": "0.00",
+   "surchargeGST": null,
+   "otherFee": "0.00",
+   "otherChargesGST": null
+  },
+  "feeHeaderDetails": [
+   "Tender Fee",
+   "EMD Amount"
+  ],
+  "tenderWorkItemDetails": {
+   "tenderTitle": "redevelopment of Smart Street along Sardar Patel Road Zone 13 Division 173 Package 1 under  Integrated Neighborhood Development in Chennai Programme  CMIUDM Scheme ",
+   "workDescription": "redevelopment of Smart Street along Sardar Patel Road Zone 13 Division 173 Package 1 under  Integrated Neighborhood Development in Chennai Programme  CMIUDM Scheme ",
+   "preQualDetails": "REFER RFP",
+   "remarks": "NA",
+   "showTenderValue": "true",
+   "currencyName": null,
+   "tenderValue": "5,47,13,500",
+   "productCategory": "Civil Works",
+   "productSubCategory": "Footpath Works ",
+   "contractType": "Tender",
+   "bidValidity": 90,
+   "periodOfWork": "180",
+   "location": "Kalaignar Maaligai, Ripon Building, Chennai",
+   "pincode": 600003,
+   "prebidMeetingPlace": "NA",
+   "prebidMeetingAddress": "NA",
+   "preBidMeetingDate": "NA",
+   "bidOpeningPlace": "Special Projects, 4th floor, Kalaignar Maaligai.",
+   "allowNDATender": "No",
+   "allowPrefBidder": "No",
+   "allowtqualifytendercritiria": "No",
+   "enableMediaPublishDate": "Yes",
+   "enableBulletinDate": "Yes",
+   "allowEagreement": "No",
+   "showBidderConsent": "false",
+   "allowBidderConsent": "No",
+   "allowLoaLevel": "No",
+   "shortTender": "No",
+   "showTenderValueAllowable": "No",
+   "tenderValueAllowableReason": null,
+   "shortTenderReason": null,
+   "isPrivilegeBidder": null,
+   "isMediaPublishAllowed": true,
+   "isTenderBulletinAllowed": true,
+   "iseAggrementAllowed": false,
+   "isEnableShortTender": true,
+   "tenderStatus": null,
+   "isFtaEnabled": false,
+   "allowFtaBidder": "No",
+   "tenderClass": "I"
+  },
+  "tenderCriticalDates": {
+   "mediaPublishDate": "24-Nov-2026 11:00 AM",
+   "tenderBulletinDate": "24-Nov-2026 11:00 AM",
+   "publishDate": "24-Nov-2026 11:00 AM",
+   "docSaleStartDate": "24-Nov-2026 11:00 AM",
+   "docSaleEndDate": "16-Dec-2026 03:00 PM",
+   "clarificationStartDate": "24-Nov-2026 11:15 AM",
+   "clarificationEndDate": "26-Nov-2026 03:00 PM",
+   "bidSubStartDate": "27-Nov-2026 03:00 PM",
+   "bidSubEndDate": "16-Dec-2026 03:00 PM",
+   "bidOpeningDate": "17-Dec-2026 03:00 PM",
+   "finBidOpeningDate": null,
+   "ndaBidSubClosingDate": "NA",
+   "ndaBidSubApprovalDate": "NA",
+   "isNdaTender": false,
+   "tenderStatus": null,
+   "preBidMeetingDate": null,
+   "finPublishDate": null,
+   "finBidsubOpeningDate": null,
+   "finBidsubClosingDate": null,
+   "finPreBidMeetingDate": null,
+   "publishedDate": null
+  },
+  "nitDocuments": [
+   {
+    "id": 1,
+    "documentName": "Tendernotice_1.pdf",
+    "description": "NIT",
+    "docSize": 980.2,
+    "docCode": "XqSAVOmbut3FHSINpfFsbw",
+    "signedBy": "JAYASUDHA KRISHNAKUMAR",
+    "signedDate": "21-Nov-2026 10:40 AM"
+   }
+  ],
+  "workItemDocuments": [
+   {
+    "id": 1,
+    "documentType": "Tender Documents",
+    "documentName": "1RFPNeighn.pdf",
+    "description": "RFP",
+    "docSize": 2680.76,
+    "docCode": "_kPSWizI4dLfB3hmZchQ6Q",
+    "signedBy": "JAYASUDHA KRISHNAKUMAR",
+    "signedDate": "24-Nov-2026 09:20 AM",
+    "zipDocumentName": "work_875391.zip"
+   },
+   {
+    "id": 2,
+    "documentType": "BOQ",
+    "documentName": "BOQ_875391.xls",
+    "description": "pricebid",
+    "docSize": 319.5,
+    "docCode": "_kPSWizI4dLfB3hmZchQ6Q",
+    "signedBy": "JAYASUDHA KRISHNAKUMAR",
+    "signedDate": "24-Nov-2026 09:27 AM",
+    "zipDocumentName": "work_875391.zip"
+   }
+  ],
+  "ndaDocuments": [],
+  "preBidMeetingDocuments": [],
+  "foreignCurrency": [],
+  "foreignCurrencyBOQ": [],
+  "preferentialCategory": [],
+  "tenderInvitingAuthority": {
+   "invitingOfficer": "THE SUPERINTENDING ENGINEER Special Projects Depar",
+   "invitingOfficerAddress": "Superintending Engineer,\r\n Special Projects Department,\r\n Greater Chennai Corporation, \r\n  Muthamizharignar Kalaignar Mu.Karunanidhi Maaligai,          cHENNAI -600003"
+  },
+  "showAlertMsg": null,
+  "docDownBlock": false,
+  "oiddocuments": [],
+  "tenderFtaDetails": [],
+  "emdfeeDetails": {
+   "emdAmount": "5,47,200",
+   "emdFeeGST": null,
+   "emdExemptionAllowed": "No",
+   "emdFeeType": "fixed",
+   "emdPercentage": "NA",
+   "emdPayableTo": "Nil",
+   "emdPayableAt": "Nil",
+   "bgRequired": "No",
+   "ebgRequired": "Yes",
+   "minDirectEmdAmount": "0",
+   "swiftTransRequired": "No",
+   "orgBgRequired": false,
+   "orgEbgRequired": true,
+   "orgSwiftTransRequired": false
+  },
+  "tenderCorrigendums": [
+   {
+    "id": 1,
+    "corrigendumTitle": "CORRIGENDUM -II Time Extension",
+    "corrigendumType": "Date",
+    "workItemArcId": "0Gc9BkOkf3fftDwPtDvQvg"
+   },
+   {
+    "id": 2,
+    "corrigendumTitle": "CORRIGENDUM -I Technical Bid",
+    "corrigendumType": "Technical Bid",
+    "workItemArcId": "OwX5Ll6qGdjbGRY7bYDgdA"
+   }
+  ]
+ }
+}
