@@ -563,6 +563,14 @@ def _fetch_and_store_api(conn, client: HttpClient, cfg, tender_id: str, url: str
     """
     api = Api(client)
 
+    def unanswered(why: str) -> dict:
+        # The portal did not answer (error page, maintenance, refused
+        # session): that says nothing about the tender, so it is left exactly
+        # as it was and stays in every queue. Marking it read would hold a new
+        # tender back 12 hours, and a tender can close in less.
+        log.warning("tender %s: portal did not answer: %s", tender_id, why)
+        return {"tender_id": tender_id, "ok": False, "error": why}
+
     def failed(why: str, http: int | None = None) -> dict:
         conn.execute(
             "UPDATE tenders SET status = CASE WHEN status='detailed' THEN status ELSE 'failed' END,"
@@ -578,13 +586,15 @@ def _fetch_and_store_api(conn, client: HttpClient, cfg, tender_id: str, url: str
     try:
         wid = resolve(conn, api, tender_id, url)
     except PortalError as exc:
-        return failed(f"lookup: {exc}")
+        return unanswered(f"lookup: {exc}")
     if not wid:
         return failed("not found by the portal's tender search")
     try:
         data = api.details(wid)
     except PortalError as exc:
-        return failed(str(exc))
+        if "no tender in the answer" in str(exc):
+            return failed(str(exc))
+        return unanswered(str(exc))
     text = json.dumps(data, ensure_ascii=False)
     html_path = archive_html(cfg, tender_id, text, suffix="json")
     conn.execute(

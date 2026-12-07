@@ -569,7 +569,11 @@ def run_enrich(db_path=None, *, limit: int = 50, tender_id: str | None = None,
                 break
             except Exception as exc:  # noqa: BLE001
                 errors += 1
+                consecutive += 1
                 log.warning("award probe failed for %s: %s", row["tender_id"], exc)
+                if consecutive >= MAX_CONSECUTIVE_ERRORS:
+                    _p(f"  {consecutive} probes in a row failed ({exc}); stopping this batch")
+                    break
                 continue
             if res.get("error") and not res.get("award"):
                 # Not an answer: the tender stays queued. Many in a row means

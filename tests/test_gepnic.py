@@ -162,3 +162,20 @@ def test_find_falls_back_to_the_active_list():
     api = gepnic.Api(_Client(answer))
     api._captcha = lambda: ("data:", "abcdef")
     assert api.find("2026_TCMPF_730904_1")["id"] == "o90c1AIrd4CWARPxHIs32w"
+
+
+def test_a_portal_error_leaves_a_new_tender_queued(tmp_path):
+    from tenders import pipeline
+    db = tmp_path / "t.db"
+    init_db(db)
+    conn = sqlite3.connect(db)
+    conn.row_factory = sqlite3.Row
+    conn.execute("INSERT INTO tenders (tender_id, first_seen_at, last_updated_at, status, work_item_id)"
+                 " VALUES ('2026_TNADH_732896_1', 'x', 'x', 'discovered', 'aHe05zpSfDiE42oahRNCJA')")
+    conn.commit()
+    cfg = SimpleNamespace(host=HOST)
+    client = _Client(lambda url, body: _Resp(503, {"error": "Service Unavailable"}))
+    res = pipeline.fetch_and_store_detail(conn, client, cfg, "2026_TNADH_732896_1", None)
+    assert res["ok"] is False
+    row = conn.execute("SELECT status, detail_read_at FROM tenders").fetchone()
+    assert tuple(row) == ("discovered", None)
