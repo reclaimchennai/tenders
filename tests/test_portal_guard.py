@@ -257,3 +257,26 @@ def test_a_stop_cancels_a_long_read_but_never_a_write(tmp_path):
     assert conn.in_transaction
     assert conn.execute(slow).fetchone()[0] == 5000000
     conn.commit()
+
+
+def test_concurrent_verified_labels_keep_every_image_with_its_own_answer(tmp_path):
+    # Four processes saving at once, as the scraper's workers do.
+    code = (
+        "import base64, sys\n"
+        "from types import SimpleNamespace\n"
+        "from tenders.captcha import save_verified_label\n"
+        f"cfg = SimpleNamespace(captcha_dir={str(tmp_path)!r})\n"
+        "w = sys.argv[1]\n"
+        "for i in range(40):\n"
+        "    text = f'{w}{i:05d}'\n"
+        "    uri = 'data:image/png;base64,' + base64.b64encode(text.encode()).decode()\n"
+        "    assert save_verified_label(uri, text, cfg)\n")
+    procs = [subprocess.Popen([sys.executable, "-c", code, w]) for w in "ABCD"]
+    assert all(p.wait(timeout=120) == 0 for p in procs)
+    import json
+    labels = json.loads((tmp_path / "labels.json").read_text())
+    verified = json.loads((tmp_path / "verified.json").read_text())
+    assert len(labels) == 160 and len(verified) == 160 == len(set(verified))
+    for fname, text in labels.items():
+        # The image bytes are the answer here, so a mismatch is a mix-up.
+        assert (tmp_path / "raw" / fname).read_bytes().decode() == text

@@ -167,6 +167,13 @@ _CNN_STREAK_LIMIT = 15
 _unverified_streak = 0
 
 
+def _write_atomic(path, text: str) -> None:
+    import os
+    part = path.with_name(path.name + ".part")
+    part.write_text(text)
+    os.replace(part, path)
+
+
 def save_verified_label(data_uri: str, text: str, cfg) -> str | None:
     """Save a server-confirmed captcha solution as a verified training label.
 
@@ -188,22 +195,38 @@ def save_verified_label(data_uri: str, text: str, cfg) -> str | None:
         raw_bytes = base64.b64decode(re.sub(r"\s+", "", m.group(1))) if m else base64.b64decode(
             re.sub(r"\s+", "", data_uri.split(",", 1)[-1])
         )
+        import fcntl
+
         out_dir = raw_dir(cfg)
         out_dir.mkdir(parents=True, exist_ok=True)
         lp = labels_path(cfg)
-        labels = json.loads(lp.read_text()) if lp.exists() else {}
-        existing = sorted(out_dir.glob("cap_*.png"))
-        seq = int(existing[-1].stem.split("_")[1]) + 1 if existing else 1
-        fname = f"cap_{seq:05d}.png"
-        (out_dir / fname).write_bytes(raw_bytes)
-        labels[fname] = text
-        lp.write_text(json.dumps(labels, indent=2, ensure_ascii=False))
-        # Record provenance: unlike the hand labels, this one was checked by the
-        # portal, so the trainer can eventually validate on these alone.
         vp = verified_path(cfg)
-        seen = json.loads(vp.read_text()) if vp.exists() else []
-        seen.append(fname)
-        vp.write_text(json.dumps(seen, indent=0))
+        # One writer at a time, across every process and thread. Without this
+        # the scraper, its refresh workers and the backfills (all solving
+        # captchas since 2026-12-07) read-modified-wrote these files at once:
+        # 30 verified captchas lost their label, and 31 file numbers were
+        # claimed twice, so an image could sit beside another captcha's answer
+        # in what the trainer treats as ground truth.
+        with open(lp.parent / ".labels.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            labels = json.loads(lp.read_text()) if lp.exists() else {}
+            existing = sorted(out_dir.glob("cap_*.png"))
+            seq = int(existing[-1].stem.split("_")[1]) + 1 if existing else 1
+            while True:
+                fname = f"cap_{seq:05d}.png"
+                try:   # exclusive create: never overwrite another captcha
+                    with open(out_dir / fname, "xb") as fh:
+                        fh.write(raw_bytes)
+                    break
+                except FileExistsError:
+                    seq += 1
+            labels[fname] = text
+            _write_atomic(lp, json.dumps(labels, indent=2, ensure_ascii=False))
+            # Record provenance: unlike the hand labels, this one was checked by
+            # the portal, so the trainer can validate on these alone.
+            seen = json.loads(vp.read_text()) if vp.exists() else []
+            seen.append(fname)
+            _write_atomic(vp, json.dumps(seen, indent=0))
         log.debug("auto-labelled captcha %s = %r", fname, text)
         return fname
     except Exception as exc:  # noqa: BLE001
