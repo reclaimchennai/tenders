@@ -196,7 +196,14 @@ def run_backfill(db_path=None, *, listing: str = "both", max_pages: int = 0) -> 
         if listing in ("active", "both"):
             log.info("enumerating ACTIVE tenders via organisation tree")
             results["active"] = _walk(conn, client, cfg, cfg.active_org_url)
-        if listing in ("archive", "both"):
+        from .gepnic import is_tntenders
+        if listing in ("archive", "both") and is_tntenders(cfg):
+            # The rebuilt portal (2026-12-06) has no archive listing; _walk
+            # would walk the active list again under the wrong name. Closed
+            # tenders come from the status search: tenders-status-backfill.
+            log.info("no archive listing on the rebuilt portal; use tenders-status-backfill")
+            results["archive"] = {"skipped": "use tenders-status-backfill"}
+        elif listing in ("archive", "both"):
             log.info("enumerating ARCHIVE tenders")
             results["archive"] = _walk(conn, client, cfg, cfg.archive_page)
         # Mark crawl state.

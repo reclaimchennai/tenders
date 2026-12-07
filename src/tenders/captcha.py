@@ -167,6 +167,33 @@ _CNN_STREAK_LIMIT = 15
 _unverified_streak = 0
 
 
+def _claim_raw_file(out_dir, raw_bytes: bytes) -> str:
+    """Write one captcha image under the next free cap_NNNNN.png and return
+    its name. Call with the labels lock held."""
+    existing = sorted(out_dir.glob("cap_*.png"))
+    seq = int(existing[-1].stem.split("_")[1]) + 1 if existing else 1
+    while True:
+        fname = f"cap_{seq:05d}.png"
+        try:   # exclusive create: never overwrite another captcha
+            with open(out_dir / fname, "xb") as fh:
+                fh.write(raw_bytes)
+            return fname
+        except FileExistsError:
+            seq += 1
+
+
+def save_raw_captcha(raw_bytes: bytes, cfg) -> str:
+    """Store an unlabelled captcha (tenders-captcha-collect), under the same
+    lock as save_verified_label so the two never claim one file number."""
+    import fcntl
+
+    from .captcha_model import labels_path, raw_dir
+    out_dir = raw_dir(cfg)
+    with open(labels_path(cfg).parent / ".labels.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _claim_raw_file(out_dir, raw_bytes)
+
+
 def _write_atomic(path, text: str) -> None:
     import os
     part = path.with_name(path.name + ".part")
@@ -210,16 +237,7 @@ def save_verified_label(data_uri: str, text: str, cfg) -> str | None:
         with open(lp.parent / ".labels.lock", "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             labels = json.loads(lp.read_text()) if lp.exists() else {}
-            existing = sorted(out_dir.glob("cap_*.png"))
-            seq = int(existing[-1].stem.split("_")[1]) + 1 if existing else 1
-            while True:
-                fname = f"cap_{seq:05d}.png"
-                try:   # exclusive create: never overwrite another captcha
-                    with open(out_dir / fname, "xb") as fh:
-                        fh.write(raw_bytes)
-                    break
-                except FileExistsError:
-                    seq += 1
+            fname = _claim_raw_file(out_dir, raw_bytes)
             labels[fname] = text
             _write_atomic(lp, json.dumps(labels, indent=2, ensure_ascii=False))
             # Record provenance: unlike the hand labels, this one was checked by

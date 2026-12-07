@@ -1,5 +1,11 @@
 """Collect raw captcha images for labelling/training.
 
+tntenders.gov.in (since its 2026-12-06 rebuild) serves captchas from
+``/captcha/generate`` in any session, with no tender involved, so collection
+is just that, paced as a backfill (portal_guard). The description below is the
+old Tapestry portal's, which the central portal (cppp.py) still runs.
+
+
 Captchas only appear on the document-download (DocDownCaptcha) page, so we visit
 active tenders that have a live document, open the download gate, and save the
 inline captcha image. Load is spread across many tenders (a few captchas each)
@@ -32,6 +38,9 @@ def collect(db_path=None, *, target: int = 400, per_tender: int = 6) -> dict:
 
     out_dir = raw_dir(cfg)
     existing = len(list(out_dir.glob("*.png")))
+    from .gepnic import is_tntenders
+    if is_tntenders(cfg):
+        return _collect_api(cfg, target=target, existing=existing)
     conn = connect(db_path)
     client = HttpClient(cfg)
     saved = 0
@@ -86,4 +95,35 @@ def collect(db_path=None, *, target: int = 400, per_tender: int = 6) -> dict:
                              saved, target, existing + saved)
     finally:
         conn.close()
+    return {"saved": saved, "total": existing + saved}
+
+
+def _collect_api(cfg, *, target: int, existing: int) -> dict:
+    from .captcha import save_raw_captcha
+    from .gepnic import Api, PortalError
+
+    client = HttpClient(cfg, backfill=True)
+    api = Api(client)
+    saved = 0
+    try:
+        while saved < target:
+            try:
+                api._session()
+                resp = client.get(api.base + "/captcha/generate")
+                if resp.status_code == 401:       # session lapsed: open another
+                    client._gepnic_session = False
+                    continue
+            except (PortalError, RequestCapExceeded) as exc:
+                log.warning("captcha collection stopped: %s", exc)
+                break
+            if resp.status_code != 200 or not resp.content.startswith(b"\x89PNG"):
+                log.warning("captcha/generate answered HTTP %s; stopping", resp.status_code)
+                break
+            save_raw_captcha(resp.content, cfg)
+            saved += 1
+            if saved % 10 == 0:
+                log.info("collected %d/%d captchas (total on disk %d)",
+                         saved, target, existing + saved)
+    finally:
+        client.close()
     return {"saved": saved, "total": existing + saved}

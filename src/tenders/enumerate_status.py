@@ -209,7 +209,10 @@ def _record(conn, rows: list[dict], stage_label: str) -> int:
             {"tid": r["tender_id"], "title": r["title"], "ref": r["reference_number"],
              "org": r["organisation_chain"], "cancelled": cancelled,
              "note": stage if cancelled else None,
-             "url": r.get("detail_url"), "sp": sp_token(r.get("detail_url")),
+             "url": r.get("detail_url"),
+             # A tender found through the JSON service carries its workItemId
+             # as its handle, as gepnic-discovered tenders do everywhere.
+             "sp": r.get("work_item_id") or sp_token(r.get("detail_url")),
              "ts": ts},
         )
     return new
@@ -231,6 +234,11 @@ def enumerate_window(conn, client: HttpClient, cfg, status: str,
         "SELECT complete FROM crawl_state WHERE listing = ?", (key,)).fetchone()
     if done and done["complete"]:
         return {"status": label, "skipped": True, "rows": 0, "new": 0, "pages": 0}
+
+    from .gepnic import is_tntenders
+    if is_tntenders(cfg):
+        return _enumerate_window_api(conn, client, cfg, label, key, from_date, to_date,
+                                     max_pages=max_pages, progress=_p)
 
     html_text = _search(client, cfg, status, from_date, to_date, progress=_p)
     if html_text is None:
@@ -283,6 +291,80 @@ def enumerate_window(conn, client: HttpClient, cfg, status: str,
         )
         commit(conn)
     _p(f"    {label} {from_date}: {rows_seen} rows over {pages} pages, {new_total} new")
+    return {"status": label, "rows": rows_seen, "new": new_total, "pages": pages,
+            "total": total, "complete": complete}
+
+
+def _iso(d: str) -> str:
+    """dd/MM/yyyy -> yyyy-MM-dd."""
+    day, month, year = d.split("/")
+    return f"{year}-{month}-{day}"
+
+
+def _enumerate_window_api(conn, client: HttpClient, cfg, label: str, key: str,
+                          from_date: str, to_date: str, *, max_pages: int = 0,
+                          progress=None) -> dict:
+    """enumerate_window for tntenders' JSON service (since 2026-12-06).
+
+    A window is marked complete only when the rows collected reach the total
+    the portal itself reported for it. The HTML walk ended a window wherever
+    the "next" link stopped, so a session-expired page (no rows, no link) would
+    have marked the window searched and empty — and the window this tool is
+    for, a month the archive was offline, would have been skipped for good.
+    """
+    from .gepnic import Api, PortalError, remember, tender_url
+    _p = progress or (lambda m: log.info(m))
+    api = Api(client)
+    try:
+        offered = api.status_labels()
+    except PortalError as exc:
+        _p(f"  {label} {from_date}: status list unavailable ({exc}); window left open")
+        return {"status": label, "rows": 0, "new": 0, "pages": 0, "complete": False}
+    # Our labels are the old page's; the rebuilt portal's may be spelled
+    # differently. An unmatched status is skipped, never guessed at.
+    norm = {" ".join(o.lower().replace("_", " ").split()): o for o in offered}
+    portal_label = norm.get(" ".join(label.lower().split()))
+    if portal_label is None:
+        _p(f"  {label}: not among the portal's statuses {offered}; window left open")
+        return {"status": label, "rows": 0, "new": 0, "pages": 0, "complete": False,
+                "unmatched": True}
+
+    rows_seen = new_total = pages = 0
+    total = None
+    complete = False
+    try:
+        for items, total in api.status_pages(portal_label, _iso(from_date), _iso(to_date),
+                                             max_pages=max_pages or None):
+            pages += 1
+            rows = [{"tender_id": i["tenderId"], "title": i.get("tenderTitle"),
+                     "reference_number": i.get("tenderRefNo"),
+                     "organisation_chain": i.get("orgChain"),
+                     "detail_url": tender_url(cfg.host, i["id"]) if i.get("id") else None,
+                     "work_item_id": i.get("id")}
+                    for i in items if i.get("tenderId")]
+            rows_seen += len(rows)
+            begin_immediate(conn)
+            new_total += _record(conn, rows, label)
+            for r in rows:
+                remember(conn, r["tender_id"], r["work_item_id"])
+            conn.execute(
+                "INSERT INTO crawl_state (listing, page, complete, updated_at) "
+                "VALUES (?, ?, 0, ?) ON CONFLICT(listing) DO UPDATE SET "
+                "page = excluded.page, updated_at = excluded.updated_at",
+                (key, pages, now_iso()))
+            commit(conn)
+        complete = total is not None and rows_seen >= total
+    except PortalError as exc:
+        _p(f"    {label} {from_date}: status search failed after {pages} pages: {exc}")
+    except RequestCapExceeded:
+        _p("    request cap reached mid-window")
+    if complete:
+        begin_immediate(conn)
+        conn.execute("UPDATE crawl_state SET complete = 1, updated_at = ? WHERE listing = ?",
+                     (now_iso(), key))
+        commit(conn)
+    _p(f"    {label} {from_date}: {rows_seen} of {total} rows over {pages} pages,"
+       f" {new_total} new{'' if complete else ' — window left open'}")
     return {"status": label, "rows": rows_seen, "new": new_total, "pages": pages,
             "total": total, "complete": complete}
 

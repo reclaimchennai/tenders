@@ -13,7 +13,8 @@ requirements of past procurement. This project:
    documents are already lost.
 3. **Full-text indexes the contents of every captured document** (PDF text +
    OCR for scans, XLS/XLSX), so you can search inside the requirements.
-4. Serves a simple **searchable mirror website** with downloads.
+4. Serves a simple **searchable mirror website** with downloads, and a
+   **public JSON API and bulk data files** — see below.
 
 ## The mirror
 
@@ -60,15 +61,27 @@ third-party viewer.
 
 ## How the portal works (what the scraper relies on)
 
-Hands-on findings that shape the design:
+On **2026-12-06** `tntenders.gov.in` replaced its old Tapestry pages with a Vue
+app backed by a JSON service at `/nggepnic_home_service`. Every old
+`/nicgep/app?…` link now answers "session has expired". The scraper reads the
+JSON service (`gepnic.py`) and turns its answers into the same records the old
+page parsers produced, so nothing downstream had to change.
 
 | Aspect | Finding |
 | --- | --- |
-| Tender detail permalinks | `…&page=FrontEndViewTender&…&sp=<token>` are **stable** over time (verified 10 months later). A `session=T` variant is session-bound; we strip it. |
-| Document deletion | After close, filenames render as plain text — **the files are gone**. |
-| Listing search | The keyword search is **captcha-gated**. |
-| Enumeration | **"Tenders by Organisation"** is an org tree whose drill-down links are plain GET links — **no captcha**. Walking it yields every active tender. |
-| Document download | Gated by a **per-tender image captcha** (`DocDownCaptcha`). After a correct captcha the page re-renders each document as a tokenised `DirectLink` that streams the file. Solved by a locally-trained CNN — see below. |
+| Tender identity | Each tender has a **workItemId**, a 22-character id that is stable and needs no session. Tenders first seen on the old site are known by its `sp=` token, which does not convert; they are looked up by Tender ID through the portal's search. |
+| Tender details, bids, award | `tender-details`, `get-tender-summary-list` (bids, evaluations, award) and `get-aoc-summary` are plain POSTs of the workItemId — **no captcha**. |
+| Listings | The active-tender list, the corrigendum list and the tender-status search are **captcha-gated on the first page only**; later pages follow without one. The status search reaches back to 2010. |
+| Documents | **One captcha per file.** Work-item and NDA files come only as their section's zip. Solved by a locally-trained CNN — see below. |
+| Document deletion | On the old site a closed tender's files were simply gone. The archive assumes the rebuilt one behaves the same and **captures every document while the tender is open**. |
+| Linking to a tender | The new portal has **no public address for a single tender**. Tender pages on the mirror send readers to its Tender Status search with the ID to enter. |
+
+The search can miss a tender (it once omitted an open one), so a tender it does
+not find is retried a week later rather than recorded as having nothing.
+
+Chennai Metro Rail's tenders come from the central portal, `eprocure.gov.in`,
+which still runs the old software; `cppp.py` reads it the old way
+([docs/CMRL.md](docs/CMRL.md)).
 
 ## Install
 
@@ -87,8 +100,9 @@ Or run the whole thing in a container — see
 [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md).
 
 Everything runs locally. There is no API key to obtain, no hosted model, and no
-account to create: the only host this software talks to is the tender portal
-itself (plus your browser's push service, if you turn notifications on).
+account to create: the only hosts this software talks to are the tender portals
+themselves — `tntenders.gov.in`, and `eprocure.gov.in` for Chennai Metro Rail —
+plus your browser's push service, if you turn notifications on.
 
 ## Usage
 
@@ -96,11 +110,15 @@ itself (plus your browser's push service, if you turn notifications on).
 # 1. Seed metadata from your existing CSV export (one-time).
 tenders-import "/path/to/all_detailed_tenders.csv"
 
-# 2. Discover active tenders (captcha-free org-tree walk).
+# 2. Discover every active tender (the portal's full active list).
 tenders-backfill --listing active
 
-# 3. Fetch detail pages + download live documents (solves captchas).
+# 3. Fetch tender details + download live documents (solves captchas).
 tenders-detail --download --limit 200
+
+#    Recover tenders that opened and closed while you were not running
+#    (the status search, month by month by closing date).
+tenders-status-backfill --statuses 1,2,3,4,5,6,7,8,9 --start 2026-11 --end 2026-12
 
 # 4. Extract text (+OCR) from captured documents and refresh the index.
 tenders-extract
@@ -136,7 +154,7 @@ and already lives in `award_value_num`.
 
 ### Document-download captcha — a solver you train yourself
 
-Document downloads are gated by a per-tender image captcha. **Nothing in this
+Every document download is gated by an image captcha, one per file. **Nothing in this
 project sends a captcha to an outside service to be read.** That is a hard
 constraint, not a preference: an archive that depends on somebody else's API to
 function can be switched off by that somebody, and this one exists precisely
@@ -144,8 +162,8 @@ because the material it preserves is inconvenient to powerful people.
 
 Tesseract manages only ~15% here — the portal stamps solid black squares over
 the glyphs and they fuse with the letters — so the real solver is a small CNN
-trained locally. Measured against every captcha the portal itself confirmed an
-answer for, it reads **1,640 of 1,640**.
+trained locally. On 2,000 captchas drawn at random from the 21,313 the portal
+itself accepted, it reads **2,000 of 2,000** (whole answer, case-sensitive).
 
 **Skipping the cold start.** The trained model and every real captcha it was
 built from (22,070 images; 21,313 answers the portal itself accepted) are
@@ -161,9 +179,10 @@ Without it:
 
 **The cold start bootstraps itself, but it is not instant.** A fresh checkout
 has no model, so `solve_image` falls back to Tesseract. That is slow and mostly
-wrong, but the caller retries with a *fresh* captcha up to 15 times per tender,
-so downloads do succeed — and every solve the portal **accepts** is written back
-as a server-verified training label (`save_verified_label`). The training set
+wrong, but the portal says plainly when an answer is wrong and each request
+retries with a *fresh* captcha up to 8 times, so downloads do succeed — and
+every solve the portal **accepts** is written back as a server-verified
+training label (`save_verified_label`). The training set
 therefore grows on its own while the mirror runs, with no labelling work at all.
 
 Once 30 verified labels exist, train:
@@ -184,9 +203,9 @@ fewer. Synthetic-only training is not currently supported.
 To go faster than the automatic path, label some by hand:
 
 ```bash
-tenders-captcha-collect --target 500   # gather raw captchas (polite, rate-limited;
-                                       # only visits tenders that already have a
-                                       # live download gate)
+tenders-captcha-collect --target 500   # gather raw captchas straight from the
+                                       # portal's generator (rate-limited, and it
+                                       # pauses while the portal is struggling)
 tenders-captcha-label                  # http://127.0.0.1:8001 — each is pre-filled
                                        # with a Tesseract guess; glance, fix, Enter
 tenders-captcha-train
@@ -237,6 +256,21 @@ Prefer containers? See [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md).
 scripts/backup.sh /Volumes/Backup/tenders   # DB snapshot + docs + raw HTML
 ```
 
+## Public API and bulk data
+
+The mirror's data is open to read programmatically, with no key:
+
+- **`/api/v1/`** — read-only JSON: tenders (with their bids and award),
+  documents and their extracted text, organisations, and full-text search.
+  CORS open, OpenAPI at `/api/v1/openapi.json`.
+- **`/tender/<id>.json`** — the same record as the API, from any tender page.
+- **Bulk files** — every public table as Parquet (CSV.gz for the large ones),
+  rebuilt daily and listed at `/api/v1/bulk`.
+- **`/llms.txt`** — how an AI agent finds all of the above.
+
+Guide: [api.reclaim.city/docs](https://api.reclaim.city/docs/#tenders).
+Maintainer notes: [docs/API.md](docs/API.md).
+
 ## Architecture
 
 ```
@@ -245,42 +279,64 @@ src/tenders/
   db.py                SQLite schema (tenders, documents, doc_text, FTS5, …)
   util.py              date / money / whitespace normalisation
   http_client.py       polite session: rate-limit, retries, request cap
+  portal_guard.py      shared limits on what this host asks of a portal: backfill
+                       session slots, pausing while it struggles, prompt stop
+  gepnic.py            tntenders' JSON service (since 2026-12-06): client, captcha
+                       gate, and adapters into the old parsers' record shapes
   csv_import.py        seed metadata from the CSV export
-  parse_listing.py     org-tree + tender-list parsers
-  enumerate_listings.py captcha-free org-tree walk (resumable, idempotent)
-  parse_detail.py      73-field detail parser + live-vs-deleted doc detection
-  jsf.py               GePNIC stateful-form field extraction
+  enumerate_listings.py the full active-tender list (resumable, idempotent)
+  enumerate_status.py  history through the status search, month by month
+  enumerate_cancelled.py cancelled and retendered tenders
+  latest_active.py     newest-first poll — catches same-day open-and-close tenders
+  pipeline.py          fetch → archive the answer → parse → store (→ download)
+  parse_detail.py      the record a tender page holds; old-portal HTML parser
+  download_docs.py     captcha-gated document download (stream, dedup, hash)
+  stage_summary.py     bids, evaluation committees and their documents
+  enrich_awards.py     the award: who won, for how much, and the AOC document
+  open_refresh.py      re-reads every open tender at least every 6 hours
+  capture_retry.py     progressive re-probe (1m/5m/15m/30m/60m) for new tenders
+  forward_capture.py   the capture cycle: detail → download → index
+  continuous.py        the long-running loop that drives all of the above
+  cppp.py              Chennai Metro Rail's tenders from eprocure.gov.in
   captcha.py           decode + denoise; local CNN solve (Tesseract/manual fallback)
   captcha_model.py     the trained CTC network and its loader
-  captcha_synth.py     reconstructs the portal's generator — train with no labels
-  download_docs.py     captcha-gated document download (stream, dedup, hash)
-  pipeline.py          fetch → archive HTML → parse → store (→ download)
+  captcha_synth.py     reconstructs the portal's generator for synthetic training
   extract_text.py      PDF text-layer → OCR fallback; XLS/XLSX
   index_fts.py         (re)build FTS5 search indexes
-  forward_capture.py   the daily job: enumerate → detail → download → index
-  capture_retry.py     progressive re-probe (1m/5m/15m/30m/60m) for new tenders
-  latest_active.py     newest-first poll — catches same-day open-and-close tenders
   redflags.py          short-bidding-window detection
   value_estimate.py    reads a contract value out of the tender notice for the
                        30% of tenders whose portal value is "NA" (stored in its
                        own column — never merged with the published figure)
+  bulk_export.py       the daily Parquet/CSV bulk files
   watches.py           saved searches, bookmark alerts, Web Push
   stats.py             summary counts
-  web/                 FastAPI + Jinja2 mirror site
+  web/                 FastAPI + Jinja2 mirror site and the /api/v1 JSON API
 ```
 
 The **SQLite database is the single source of truth and the work queue**: tenders
 advance `discovered → detailed → failed`; documents advance
 `pending → captured | lost | failed`. Every stage is idempotent and resumable.
-Documents live on disk under `data/docs/<tender_id>/`; raw detail HTML is archived
-gzipped under `data/html/<tender_id>/` for provenance.
+Documents live on disk under `data/docs/<tender_id>/`. Every answer the portal
+gave for a tender — the JSON since the rebuild, the HTML page before it — is
+archived gzipped under `data/html/<tender_id>/` for provenance.
 
 ## Ethics & rate limiting
 
-This archives **public procurement records** for public-interest scrutiny. The
-scraper is deliberately polite: single-threaded, multi-second jittered delays
-(`config.toml [scrape]`), a per-run request cap kill-switch, and no access to any
-authenticated/non-public area. Run large backfills over days, not hours.
+This archives **public procurement records** for public-interest scrutiny, and
+it never touches an authenticated or non-public area. It is built to stay a
+light load on public infrastructure:
+
+- Every session spaces its requests with jittered delays (`config.toml
+  [scrape]`), and a per-run request cap acts as a kill switch.
+- Live capture — the open tenders, whose documents vanish at close — runs a
+  handful of sessions.
+- Backfills of material the portal keeps for years (bids, awards, history)
+  share a fixed number of sessions across every process on the host
+  (`[portal] backfill_sessions`). The moment any session sees the portal
+  struggling — a dropped connection, a server error, a slow answer — every
+  backfill pauses for ten minutes (`portal_guard.py`).
+
+Run large backfills over days, not hours.
 
 ## Licence
 

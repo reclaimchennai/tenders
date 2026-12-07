@@ -222,6 +222,34 @@ class Api:
                 return row
         return None
 
+    def status_labels(self) -> list[str]:
+        """The tender statuses the status search offers, as the portal names
+        them (``home/tender-status-search-criteria``). Cached per client."""
+        cached = getattr(self.client, "_gepnic_status_labels", None)
+        if cached is not None:
+            return cached
+        self._session()
+        resp = self.client.post(self.base + "/home/tender-status-search-criteria", json={},
+                                headers={"Accept": "application/json"})
+        if resp.status_code != 200:
+            raise PortalError(f"tender-status-search-criteria: HTTP {resp.status_code}")
+        try:
+            items = resp.json().get("tenderStatus") or []
+        except ValueError as exc:
+            raise PortalError("tender-status-search-criteria: not JSON") from exc
+        labels = []
+        for it in items:
+            if isinstance(it, str):
+                labels.append(it)
+            elif isinstance(it, dict):
+                v = it.get("stringValue") or it.get("value") or it.get("label")
+                if isinstance(v, str):
+                    labels.append(v)
+        if not labels:
+            raise PortalError("tender-status-search-criteria: no statuses in the answer")
+        self.client._gepnic_status_labels = labels
+        return labels
+
     def status_pages(self, status: str, date_from: str, date_to: str,
                      max_pages: int | None = None):
         """Pages of the tender-status search for one status label
