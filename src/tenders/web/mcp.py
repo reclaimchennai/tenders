@@ -24,8 +24,12 @@ from . import api_v1
 from .search import SORTS, STATUS_FILTERS
 
 VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"]
+# The canonical address, on the reclaim.city API gateway (raw proxies
+# /tenders/mcp here); this site's own /mcp is the same server.
+ENDPOINT = "https://api.reclaim.city/tenders/mcp"
 SERVER = {"name": "tenders-archive", "title": "Tamil Nadu tenders archive",
           "version": "1.0.0", "websiteUrl": api_v1.SITE}
+CARD_TYPE = "application/mcp-server-card+json"
 INSTRUCTIONS = (
     "Tamil Nadu government e-procurement tenders from tntenders.gov.in since 2010, plus Chennai "
     "Metro Rail's from eprocure.gov.in, archived by reclaim.city: tender details, documents and "
@@ -303,17 +307,46 @@ def mcp_get(request: Request) -> Response:
     to use it."""
     if "text/event-stream" in request.headers.get("accept", ""):
         return Response(status_code=405, headers={**CORS, "Allow": "POST"})
-    return JSONResponse({"mcp": f"{api_v1.SITE}/mcp", "transport": "streamable-http",
+    return JSONResponse({"mcp": ENDPOINT, "transport": "streamable-http",
+                         "server_card": f"{ENDPOINT}/server-card",
                          "server": SERVER, "tools": [t.name for t in TOOLS],
                          "how": "Add this URL as a custom connector (remote MCP server) in Claude or "
                                 "any MCP client. No key.",
                          "docs": "https://api.reclaim.city/docs/#tenders"}, headers=CORS)
 
 
+def card() -> dict:
+    """The Server Card (MCP extension io.modelcontextprotocol/server-card,
+    SEP-2127): identity and how to connect, nothing about the tools, which a
+    client reads from tools/list."""
+    return {
+        "$schema": "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+        "name": "city.reclaim/tenders",
+        "version": SERVER["version"],
+        "title": SERVER["title"],
+        "description": "Tamil Nadu govt tenders since 2010: live and past, bids, awards, document text",
+        "websiteUrl": "https://api.reclaim.city/docs/#tenders-mcp",
+        "repository": {"source": "github", "url": "https://github.com/reclaimchennai/tenders"},
+        "remotes": [{"type": "streamable-http", "url": ENDPOINT, "supportedProtocolVersions": VERSIONS},
+                    {"type": "streamable-http", "url": f"{api_v1.SITE}/mcp",
+                     "supportedProtocolVersions": VERSIONS}],
+    }
+
+
+@router.get("/mcp/server-card", include_in_schema=False)
+def server_card_v1(request: Request) -> Response:
+    body = json.dumps(card(), ensure_ascii=False, indent=2).encode()
+    etag = '"' + __import__("hashlib").sha256(body).hexdigest()[:32] + '"'
+    headers = {**CORS, "Cache-Control": "public, max-age=3600", "ETag": etag}
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+    return Response(body, media_type=CARD_TYPE, headers=headers)
+
+
 @router.get("/.well-known/mcp/server-card.json", include_in_schema=False)
 def server_card() -> Response:
-    """For MCP directories and clients that discover servers (as the sibling
-    servers on reclaim.city publish theirs)."""
+    """The earlier card format (SEP-1649), which some directories still read;
+    superseded by /mcp/server-card."""
     return JSONResponse({
         "$schema": "https://static.modelcontextprotocol.io/schemas/mcp-server-card/v1.json",
         "version": "1.0", "protocolVersion": VERSIONS[1], "serverInfo": SERVER,
@@ -321,7 +354,7 @@ def server_card() -> Response:
                        "current and past tenders, documents and their text, bids, bidders and awards.",
         "instructions": INSTRUCTIONS,
         "documentationUrl": "https://api.reclaim.city/docs/#tenders",
-        "transport": {"type": "streamable-http", "endpoint": f"{api_v1.SITE}/mcp"},
+        "transport": {"type": "streamable-http", "endpoint": ENDPOINT},
         "capabilities": {"tools": {"listChanged": False}},
         "authentication": {"required": False},
         "tools": [t.listing() for t in TOOLS]}, headers=CORS)

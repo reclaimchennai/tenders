@@ -186,12 +186,16 @@ async def _open_reads(request, call_next):
     origin: reads carry CORS, and the API says which version answered."""
     resp = await call_next(request)
     path = request.url.path
-    if path.startswith(("/api/", "/bulk/", "/llms", "/.well-known/mcp")) or path.endswith(".json"):
+    if path.startswith(("/api/", "/bulk/", "/llms", "/mcp", "/.well-known/")) or path.endswith(".json"):
         resp.headers["Access-Control-Allow-Origin"] = "*"
         resp.headers["Access-Control-Expose-Headers"] = "Content-Length, Content-Range, ETag"
     if path.startswith("/api/v1"):
         resp.headers.setdefault("Cache-Control", "public, max-age=300")
         resp.headers["X-API-Version"] = "1"
+        # RFC 9727 / RFC 8631: where this API is described, from any answer.
+        resp.headers.setdefault("Link", f'<{api_v1.CATALOG}>; rel="api-catalog", '
+                                        f'<{api_v1.API}/openapi.json>; rel="service-desc", '
+                                        '<https://api.reclaim.city/docs/#tenders>; rel="service-doc"')
     return resp
 # Drives whether the UI offers to notify at all: a mirror without a VAPID key
 # must not show a button that can only ever fail.
@@ -1166,26 +1170,27 @@ LLMS_TXT = """# Tamil Nadu tenders archive (tenders.reclaimchennai.city)
 > their documents (captured before the portal deletes them at close), the documents' extracted
 > text, bids, bidders, awards and amendments. Read-only, no key, CORS open.
 
-An MCP server with the same data as tools: https://tenders.reclaimchennai.city/mcp
+MCP server (same data as tools, for AI assistants): https://api.reclaim.city/tenders/mcp
 (Streamable HTTP, stateless, no key; tools search_tenders, get_tender, search_documents,
-get_document_text, list_organisations, bulk_data). Card: /.well-known/mcp/server-card.json
+get_document_text, list_organisations, bulk_data). Server card: https://api.reclaim.city/tenders/mcp/server-card
+Every reclaim.city API: https://api.reclaim.city/llms.txt and https://api.reclaim.city/.well-known/api-catalog
 
 Prefer the MCP server, the JSON API or the bulk files to scraping HTML. Every tender page has a JSON twin:
 append `.json` (https://tenders.reclaimchennai.city/tender/2026_CoC_729410_1.json).
 
 ## API (JSON)
 
-- [API index](https://tenders.reclaimchennai.city/api/v1): endpoints and limits
-- [OpenAPI spec](https://tenders.reclaimchennai.city/api/v1/openapi.json) / [interactive](https://tenders.reclaimchennai.city/api/v1/docs)
-- [Search tenders](https://tenders.reclaimchennai.city/api/v1/tenders?q=storm+water+drain&status=live): q, org, status (live, upcoming, closed, awarded, cancelled, undated), published_from/to, value_min/max, category, pincode, bidder, sort, limit (<=100), offset (<=10000); follow `next`
-- [One tender in full](https://tenders.reclaimchennai.city/api/v1/tenders/2026_CoC_729410_1): details, award, bids, corrigenda, documents with download links, tenders of the same notice, place, every field the portal published (`portal_fields`)
-- [Search inside documents](https://tenders.reclaimchennai.city/api/v1/search/documents?q=bitumen): full text with excerpts
-- Document text: /api/v1/documents/{document_id}/text (plain text; `?format=json` for metadata)
-- [Organisations](https://tenders.reclaimchennai.city/api/v1/organisations): departments with tender counts
+- [API index](https://api.reclaim.city/tenders/v1): endpoints and limits
+- [OpenAPI spec](https://api.reclaim.city/tenders/v1/openapi.json) / [interactive](https://api.reclaim.city/tenders/v1/docs)
+- [Search tenders](https://api.reclaim.city/tenders/v1/tenders?q=storm+water+drain&status=live): q, org, status (live, upcoming, closed, awarded, cancelled, undated), published_from/to, value_min/max, category, pincode, bidder, sort, limit (<=100), offset (<=10000); follow `next`
+- [One tender in full](https://api.reclaim.city/tenders/v1/tenders/2026_CoC_729410_1): details, award, bids, corrigenda, documents with download links, tenders of the same notice, place, every field the portal published (`portal_fields`)
+- [Search inside documents](https://api.reclaim.city/tenders/v1/search/documents?q=bitumen): full text with excerpts
+- Document text: https://api.reclaim.city/tenders/v1/documents/{document_id}/text (plain text; `?format=json` for metadata)
+- [Organisations](https://api.reclaim.city/tenders/v1/organisations): departments with tender counts
 
 ## Bulk data (the whole archive)
 
-- [Manifest](https://tenders.reclaimchennai.city/api/v1/bulk): every file with rows, bytes, sha256, columns
+- [Manifest](https://api.reclaim.city/tenders/v1/bulk): every file with rows, bytes, sha256, columns
 - Parquet for every table (tenders, documents, bids, corrigenda, item_rates, places, redflags, series, document_text, ...); CSV.gz for tenders, documents and bids
 - `document_urls.aria2.txt.gz`: every captured document; `aria2c -i` it to mirror the files as <tender_id>/<filename>
 - Range requests work everywhere, so downloads resume

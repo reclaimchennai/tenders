@@ -51,7 +51,7 @@ def test_search_tenders_matches_the_rest_api(client):
     rest = client.get("/api/v1/tenders", params={"q": "smart street", "status": "live", "limit": 1}).json()
     assert data == rest
     # The next link is the REST call for the following page.
-    assert "offset=1" in data["next"] and data["next"].startswith("https://tenders.reclaimchennai.city/api/v1/tenders?")
+    assert "offset=1" in data["next"] and data["next"].startswith("https://api.reclaim.city/tenders/v1/tenders?")
     # A single string where a list is expected is accepted.
     assert call(client, "search_tenders", status="live")["structuredContent"]["count"] == 3
 
@@ -87,9 +87,29 @@ def test_batch_and_get(client):
     assert [m["id"] for m in r] == [1, 2]
     assert client.get("/mcp", headers={"accept": "text/event-stream"}).status_code == 405
     assert client.get("/mcp").json()["mcp"].endswith("/mcp")
-    card = client.get("/.well-known/mcp/server-card.json").json()
-    assert card["transport"]["endpoint"] == "https://tenders.reclaimchennai.city/mcp"
-    assert len(card["tools"]) == 6
+    old = client.get("/.well-known/mcp/server-card.json").json()
+    assert old["transport"]["endpoint"] == "https://api.reclaim.city/tenders/mcp" and len(old["tools"]) == 6
+
+
+def test_server_card_and_api_catalog(client):
+    r = client.get("/mcp/server-card")
+    assert r.headers["content-type"] == "application/mcp-server-card+json"
+    card = r.json()
+    # SEP-2127 / schema v1: required fields and their limits.
+    assert card["$schema"] == "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json"
+    assert card["name"].count("/") == 1 and 1 <= len(card["description"]) <= 100 and card["version"]
+    assert card["remotes"][0] == {"type": "streamable-http", "url": "https://api.reclaim.city/tenders/mcp",
+                                  "supportedProtocolVersions": ["2025-11-25", "2025-06-18", "2025-03-26"]}
+    assert "tools" not in card
+    assert client.get("/mcp/server-card", headers={"if-none-match": r.headers["etag"]}).status_code == 304
+    cat = client.get("/.well-known/api-catalog")
+    assert cat.headers["content-type"].startswith("application/linkset+json")
+    anchors = [e["anchor"] for e in cat.json()["linkset"]]
+    assert "https://api.reclaim.city/tenders/v1" in anchors and "https://api.reclaim.city/tenders/mcp" in anchors
+    api = client.get("/api/v1")
+    assert 'rel="api-catalog"' in api.headers["link"] and api.json()["mcp"].endswith("/tenders/mcp")
+    spec = client.get("/api/v1/openapi.json").json()
+    assert spec["servers"][0]["url"] == "https://api.reclaim.city/tenders/v1" and "/tenders" in spec["paths"]
 
 
 @pytest.mark.parametrize("org", ["Corporation of Chennai"])

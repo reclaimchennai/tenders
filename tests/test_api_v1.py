@@ -66,7 +66,8 @@ def test_list_pages_with_a_next_link_and_status_is_a_filter_value(client):
     one = client.get("/api/v1/tenders?sort=value_desc&limit=1").json()["results"][0]
     assert one["value_inr"] == 54713500.0 and one["reference_number"].startswith("S.P.D.C")
     assert d["results"][0]["status"] in ("live", "upcoming", "closed", "awarded", "cancelled", "undated")
-    last = client.get(d["next"].split("city", 1)[1]).json()
+    assert d["next"].startswith("https://api.reclaim.city/tenders/v1/tenders?")
+    last = client.get("/api/v1" + d["next"].split("/tenders/v1", 1)[1]).json()
     assert len(last["results"]) == 1 and last["next"] is None
     assert client.get("/api/v1/tenders?status=open").status_code == 422
 
@@ -76,7 +77,7 @@ def test_unknown_things_are_404_and_document_text_is_plain(client):
     assert client.get("/api/v1/documents/1/text").text == "bitumen 60/70"
     assert client.get("/api/v1/documents/2/text").status_code == 404
     assert client.get("/bulk/v1/2026_CoC_729410_1/NIT.pdf").status_code == 404
-    assert "api/v1" in client.get("/llms.txt").text
+    assert "api.reclaim.city/tenders/v1" in client.get("/llms.txt").text
 
 
 def test_bulk_writer_types_and_document_links(db, tmp_path):

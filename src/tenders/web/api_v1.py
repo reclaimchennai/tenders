@@ -33,6 +33,10 @@ from .search import (STATUS_FILTERS, SORTS, build_match, identifier_filter, pars
                      search_documents, search_tenders_advanced)
 
 SITE = "https://tenders.reclaimchennai.city"
+# The API's canonical address: every reclaim.city API lives under
+# api.reclaim.city/<dataset>/ (the gateway on raw proxies /tenders/v1/* to this
+# app's /api/v1/*). The site's own /api/v1 keeps working; links point here.
+API = "https://api.reclaim.city/tenders/v1"
 MAX_LIMIT = 100
 MAX_OFFSET = 10_000
 
@@ -88,7 +92,7 @@ def tender_json(t: dict) -> dict:
         "corrigendum_count": t.get("corrigendum_count") or 0,
         "portal": t.get("source") if t.get("source") == "cppp" else "tntenders",
         "page_url": f"{SITE}/tender/{tid}",
-        "api_url": f"{SITE}/api/v1/tenders/{tid}",
+        "api_url": f"{API}/tenders/{tid}",
     }
 
 
@@ -101,7 +105,7 @@ def _doc_json(d: dict) -> dict:
         "byte_size": d.get("byte_size"), "sha256": d.get("sha256"),
         "content_type": d.get("content_type"), "downloaded_at": d.get("downloaded_at"),
         "download_url": f"{SITE}/doc/{d['id']}" if held else None,
-        "text_url": f"{SITE}/api/v1/documents/{d['id']}/text",
+        "text_url": f"{API}/documents/{d['id']}/text",
         "view_url": f"{SITE}/view/{d['id']}",
     }
 
@@ -110,7 +114,9 @@ def _next(request: Request, offset: int, limit: int, total: int) -> str | None:
     if offset + limit >= total or offset + limit > MAX_OFFSET:
         return None
     q = [(k, v) for k, v in request.query_params.multi_items() if k != "offset"]
-    return f"{SITE}{request.url.path}?{urlencode(q + [('offset', offset + limit)])}"
+    path = request.url.path
+    path = API + path[len("/api/v1"):] if path.startswith("/api/v1") else SITE + path
+    return f"{path}?{urlencode(q + [('offset', offset + limit)])}"
 
 
 @router.get("", summary="API index")
@@ -120,19 +126,20 @@ def index():
         "name": "Tamil Nadu e-procurement tenders archive API",
         "version": "1",
         "docs": "https://api.reclaim.city/docs/#tenders",
-        "openapi": f"{SITE}/api/v1/openapi.json",
-        "interactive_docs": f"{SITE}/api/v1/docs",
+        "openapi": f"{API}/openapi.json",
+        "interactive_docs": f"{API}/docs",
         "llms_txt": f"{SITE}/llms.txt",
-        "mcp": f"{SITE}/mcp",
+        "mcp": "https://api.reclaim.city/tenders/mcp",
+        "api_catalog": "https://api.reclaim.city/.well-known/api-catalog",
         "endpoints": {
-            "tenders": f"{SITE}/api/v1/tenders?q=road&status=live",
-            "tender": f"{SITE}/api/v1/tenders/{{tender_id}}",
-            "tender_documents": f"{SITE}/api/v1/tenders/{{tender_id}}/documents",
-            "document": f"{SITE}/api/v1/documents/{{document_id}}",
-            "document_text": f"{SITE}/api/v1/documents/{{document_id}}/text",
-            "search_documents": f"{SITE}/api/v1/search/documents?q=bitumen",
-            "organisations": f"{SITE}/api/v1/organisations",
-            "bulk": f"{SITE}/api/v1/bulk",
+            "tenders": f"{API}/tenders?q=road&status=live",
+            "tender": f"{API}/tenders/{{tender_id}}",
+            "tender_documents": f"{API}/tenders/{{tender_id}}/documents",
+            "document": f"{API}/documents/{{document_id}}",
+            "document_text": f"{API}/documents/{{document_id}}/text",
+            "search_documents": f"{API}/search/documents?q=bitumen",
+            "organisations": f"{API}/organisations",
+            "bulk": f"{API}/bulk",
         },
         "limits": {"max_limit": MAX_LIMIT, "max_offset": MAX_OFFSET,
                    "note": "For more than 10,000 rows use the bulk files."},
@@ -231,7 +238,7 @@ def tender_full(tender_id: str) -> dict:
             "count": g["count"], "total_value_inr": g["total"],
             "tenders": [{"tender_id": m["tender_id"], "title": m.get("short_name") or m.get("title"),
                          "value_inr": m.get("tender_value_num"),
-                         "api_url": f"{SITE}/api/v1/tenders/{m['tender_id']}"} for m in members]}
+                         "api_url": f"{API}/tenders/{m['tender_id']}"} for m in members]}
     else:
         out["published_together"] = None
     try:
@@ -316,8 +323,8 @@ def search_docs(request: Request, q: str = Query(..., min_length=2),
                          "tender_title": r["title"],
                          "organisation": (r["organisation_chain"] or "").split("||")[0] or None,
                          "excerpt": r.get("snip"), "excerpt_kind": r.get("snip_kind"),
-                         "api_url": f"{SITE}/api/v1/documents/{r['document_id']}",
-                         "tender_api_url": f"{SITE}/api/v1/tenders/{r['tender_id']}"}
+                         "api_url": f"{API}/documents/{r['document_id']}",
+                         "tender_api_url": f"{API}/tenders/{r['tender_id']}"}
                         for r in rows]}
 
 
@@ -340,7 +347,7 @@ def _organisations() -> dict:
     return {"count": len(rows), "results": [
         {"organisation": r["org"], "tenders": r["n"], "tenders_stating_value": r["nv"],
          "stated_value_inr": r["v"], "first_published_at": r["first"], "last_published_at": r["last"],
-         "tenders_url": f"{SITE}/api/v1/tenders?{urlencode({'org': r['org']})}"} for r in rows],
+         "tenders_url": f"{API}/tenders?{urlencode({'org': r['org']})}"} for r in rows],
         "note": "stated_value_inr sums the values of the tenders_stating_value tenders that state one."}
 
 
@@ -367,13 +374,15 @@ def openapi():
             description=("Read-only JSON over every tender on tntenders.gov.in since 2010, "
                          "their documents and extracted text, bids and awards. No key; CORS open. "
                          "Bulk files: /api/v1/bulk. Guide: https://api.reclaim.city/docs/#tenders"),
-            routes=router.routes, servers=[{"url": SITE}])
+            routes=router.routes, servers=[{"url": API}, {"url": f"{SITE}/api/v1"}])
+        # Paths relative to the server URL, so both bases above work.
+        _schema["paths"] = {k[len("/api/v1"):] or "/": v for k, v in _schema["paths"].items()}
     return _schema
 
 
 @router.get("/docs", include_in_schema=False, response_class=HTMLResponse)
 def swagger():
-    return get_swagger_ui_html(openapi_url="/api/v1/openapi.json",
+    return get_swagger_ui_html(openapi_url="openapi.json",  # beside docs, on either base
                                title="Tenders archive API")
 
 
@@ -381,6 +390,39 @@ def swagger():
 # The bulk files themselves, streamed from R2.
 # --------------------------------------------------------------------------
 bulk_router = APIRouter()
+
+CATALOG = "https://api.reclaim.city/.well-known/api-catalog"
+LINKSET = 'application/linkset+json; profile="https://www.rfc-editor.org/info/rfc9727"'
+
+
+def linkset() -> dict:
+    """This host's API catalog (RFC 9727): the tenders API at both its
+    addresses and the MCP server, each with its description and docs. The
+    catalog of every reclaim.city API is CATALOG."""
+    doc = [{"href": "https://api.reclaim.city/docs/#tenders", "type": "text/html"}]
+    api = lambda base: {"anchor": base,  # noqa: E731
+                        "service-desc": [{"href": f"{base}/openapi.json",
+                                          "type": "application/vnd.oai.openapi+json"}],
+                        "service-doc": doc,
+                        "status": [{"href": base, "type": "application/json"}]}
+    mcp = lambda ep: {"anchor": ep,  # noqa: E731
+                      "service-desc": [{"href": f"{ep}/server-card",
+                                        "type": "application/mcp-server-card+json"}],
+                      "service-doc": [{"href": "https://api.reclaim.city/docs/#tenders-mcp",
+                                       "type": "text/html"}]}
+    return {"linkset": [api(API), api(f"{SITE}/api/v1"),
+                        mcp("https://api.reclaim.city/tenders/mcp"), mcp(f"{SITE}/mcp"),
+                        {"anchor": f"{SITE}/.well-known/api-catalog",
+                         "item": [{"href": API}, {"href": f"{SITE}/api/v1"},
+                                  {"href": "https://api.reclaim.city/tenders/mcp"}],
+                         "api-catalog": [{"href": CATALOG}]}]}
+
+
+@bulk_router.get("/.well-known/api-catalog", include_in_schema=False)
+def api_catalog():
+    return JSONResponse(linkset(), media_type=LINKSET,
+                        headers={"Cache-Control": "public, max-age=3600",
+                                 "Link": f'<{CATALOG}>; rel="api-catalog"'})
 
 
 @bulk_router.get("/bulk/v1/{path:path}", include_in_schema=False)
