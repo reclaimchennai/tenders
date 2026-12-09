@@ -79,6 +79,9 @@ page parsers produced, so nothing downstream had to change.
 The search can miss a tender (it once omitted an open one), so a tender it does
 not find is retried a week later rather than recorded as having nothing.
 
+Every call, its request body, which ones need a captcha and which do not:
+[docs/PORTAL.md](docs/PORTAL.md).
+
 Chennai Metro Rail's tenders come from the central portal, `eprocure.gov.in`,
 which still runs the old software; `cppp.py` reads it the old way
 ([docs/CMRL.md](docs/CMRL.md)).

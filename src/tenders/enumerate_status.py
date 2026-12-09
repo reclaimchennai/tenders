@@ -89,6 +89,11 @@ STATUSES = {
     "9": "Concluded",
 }
 
+# The rebuilt portal's name where it differs from the label above (read from
+# home/tender-status-search-criteria on 2026-12-09). Matching only: the stage
+# stored on a tender keeps the label above, so old and new rows agree.
+PORTAL_NAMES = {"To Be Opened": "To Be Opened Tenders"}
+
 # Stages that say something about the tender beyond "it exists", and that the
 # schema has somewhere to put.
 _CANCELLED_STAGES = {"Cancelled", "Retender"}
@@ -323,7 +328,8 @@ def _enumerate_window_api(conn, client: HttpClient, cfg, label: str, key: str,
     # Our labels are the old page's; the rebuilt portal's may be spelled
     # differently. An unmatched status is skipped, never guessed at.
     norm = {" ".join(o.lower().replace("_", " ").split()): o for o in offered}
-    portal_label = norm.get(" ".join(label.lower().split()))
+    wanted = PORTAL_NAMES.get(label, label)
+    portal_label = norm.get(" ".join(wanted.lower().split()))
     if portal_label is None:
         _p(f"  {label}: not among the portal's statuses {offered}; window left open")
         return {"status": label, "rows": 0, "new": 0, "pages": 0, "complete": False,
