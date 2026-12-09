@@ -8,6 +8,12 @@ published by `deploy/api_docs_tenders.sh` into `~/projects/api-docs` on raw).
   `tender_json`; the bulk files use the same names. Never rename a field in place: add a
   new one, or start `/api/v2`.
 * **`/tender/<id>.json`** is `api_v1.tender_full`, the same object as `/api/v1/tenders/<id>`.
+* **`/mcp`** (`src/tenders/web/mcp.py`): the MCP server, the same calls as tools for AI
+  assistants (Streamable HTTP, stateless JSON, no key; card at
+  `/.well-known/mcp/server-card.json`). Each tool calls the `api_v1` function behind its
+  endpoint, so the answers are the API's, field for field. Built like the sibling servers
+  (tasmac.reclaimchennai.city/mcp, api.reclaim.city/mcp): one POST, no SDK. A new endpoint
+  gets a tool here too, and a line in `llms.txt` and the docs.
 * **`/llms.txt`** (`LLMS_TXT` in `app.py`) and `<link rel=alternate|service-desc|help>` in
   `base.html` are how an agent finds the above. Keep `llms.txt` in step with the endpoints.
 * **Bulk files** (`src/tenders/bulk_export.py`, `tenders-bulk-export.timer`, daily 08:05):

@@ -266,6 +266,10 @@ The mirror's data is open to read programmatically, with no key:
 - **`/tender/<id>.json`** — the same record as the API, from any tender page.
 - **Bulk files** — every public table as Parquet (CSV.gz for the large ones),
   rebuilt daily and listed at `/api/v1/bulk`.
+- **`/mcp`** — an MCP server for AI assistants: add
+  `https://tenders.reclaimchennai.city/mcp` as a custom connector in Claude (or any MCP
+  client) and ask about current tenders, past tenders, bidders, awards or what the
+  documents say. No key.
 - **`/llms.txt`** — how an AI agent finds all of the above.
 
 Guide: [api.reclaim.city/docs](https://api.reclaim.city/docs/#tenders).

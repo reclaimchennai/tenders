@@ -7,8 +7,9 @@ documents (PDF text, OCR for scans, spreadsheets). The archive behind
 <a href="https://tenders.reclaimchennai.city">tenders.reclaimchennai.city</a>; source on
 <a href="https://github.com/reclaimchennai/tenders">GitHub</a>.</p>
 
-<div class="note">Three ways in, by how much you need: the <strong>JSON API</strong> for a question at a time, the
-<strong>bulk files</strong> for the whole archive, and for agents <code>/llms.txt</code> plus a JSON twin of every page
+<div class="note">Four ways in, by how much you need: the <strong>MCP server</strong>
+(<code>https://tenders.reclaimchennai.city/mcp</code>) to ask an AI assistant, the <strong>JSON API</strong> for a
+question at a time, the <strong>bulk files</strong> for the whole archive, and for agents <code>/llms.txt</code> plus a JSON twin of every page
 (add <code>.json</code> to any <code>/tender/&lt;id&gt;</code> address). The OpenAPI spec is at
 <a href="https://tenders.reclaimchennai.city/api/v1/openapi.json"><code>/api/v1/openapi.json</code></a>, with an
 interactive explorer at <a href="https://tenders.reclaimchennai.city/api/v1/docs"><code>/api/v1/docs</code></a>.</div>
@@ -100,6 +101,28 @@ interactive explorer at <a href="https://tenders.reclaimchennai.city/api/v1/docs
     <span class="path">https://tenders.reclaimchennai.city/api/v1/organisations</span></div>
   <p>Every department with its tender count, how many state a value, the stated total, first and last publication,
   and a <code>tenders_url</code> to list them.</p>
+</div>
+
+<div class="card">
+  <h3 id="tenders-mcp">For AI assistants: the MCP server</h3>
+  <div class="ep"><span class="m post">POST</span>
+    <span class="path">https://tenders.reclaimchennai.city/mcp</span></div>
+  <p>One link for any MCP client: add it as a custom connector (remote MCP server) in Claude, or any client that
+  speaks Streamable HTTP, and ask in plain words about current tenders, past tenders, a department, a firm's bids and
+  awards, or what the documents say. It needs no key and keeps no session. The tools are the API calls above, so the
+  answers carry the same fields:</p>
+  <table>
+    <tr><th>Tool</th><th>What it does</th></tr>
+    <tr><td><code>search_tenders</code></td><td>Current or past tenders by keyword, status (<code>live</code>,
+      <code>upcoming</code>, <code>closed</code>, <code>awarded</code>, <code>cancelled</code>), department, dates,
+      value, category, PIN code or bidder; an exact tender id or reference number</td></tr>
+    <tr><td><code>get_tender</code></td><td>One tender in full: bids, award, corrigenda, documents, the portal's own fields</td></tr>
+    <tr><td><code>search_documents</code></td><td>Full-text search inside 2.1 million documents, with excerpts</td></tr>
+    <tr><td><code>get_document_text</code></td><td>The text of one document, 20,000 characters at a time</td></tr>
+    <tr><td><code>list_organisations</code></td><td>Departments with tender counts and stated totals</td></tr>
+    <tr><td><code>bulk_data</code></td><td>The bulk files, for anything beyond 10,000 rows</td></tr>
+  </table>
+  <p>Its card is at <a href="https://tenders.reclaimchennai.city/.well-known/mcp/server-card.json">/.well-known/mcp/server-card.json</a>.</p>
 </div>
 
 <div class="card">

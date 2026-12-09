@@ -174,6 +174,11 @@ from . import api_v1  # noqa: E402
 
 api_v1.install(app, lambda: _reader())
 
+# The MCP server (mcp.py): the same calls as tools, for AI assistants.
+from .mcp import router as mcp_router  # noqa: E402
+
+app.include_router(mcp_router)
+
 
 @app.middleware("http")
 async def _open_reads(request, call_next):
@@ -181,7 +186,7 @@ async def _open_reads(request, call_next):
     origin: reads carry CORS, and the API says which version answered."""
     resp = await call_next(request)
     path = request.url.path
-    if path.startswith(("/api/", "/bulk/", "/llms")) or path.endswith(".json"):
+    if path.startswith(("/api/", "/bulk/", "/llms", "/.well-known/mcp")) or path.endswith(".json"):
         resp.headers["Access-Control-Allow-Origin"] = "*"
         resp.headers["Access-Control-Expose-Headers"] = "Content-Length, Content-Range, ETag"
     if path.startswith("/api/v1"):
@@ -1161,7 +1166,11 @@ LLMS_TXT = """# Tamil Nadu tenders archive (tenders.reclaimchennai.city)
 > their documents (captured before the portal deletes them at close), the documents' extracted
 > text, bids, bidders, awards and amendments. Read-only, no key, CORS open.
 
-Prefer the JSON API or the bulk files to scraping HTML. Every tender page has a JSON twin:
+An MCP server with the same data as tools: https://tenders.reclaimchennai.city/mcp
+(Streamable HTTP, stateless, no key; tools search_tenders, get_tender, search_documents,
+get_document_text, list_organisations, bulk_data). Card: /.well-known/mcp/server-card.json
+
+Prefer the MCP server, the JSON API or the bulk files to scraping HTML. Every tender page has a JSON twin:
 append `.json` (https://tenders.reclaimchennai.city/tender/2026_CoC_729410_1.json).
 
 ## API (JSON)

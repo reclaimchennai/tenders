@@ -123,6 +123,7 @@ def index():
         "openapi": f"{SITE}/api/v1/openapi.json",
         "interactive_docs": f"{SITE}/api/v1/docs",
         "llms_txt": f"{SITE}/llms.txt",
+        "mcp": f"{SITE}/mcp",
         "endpoints": {
             "tenders": f"{SITE}/api/v1/tenders?q=road&status=live",
             "tender": f"{SITE}/api/v1/tenders/{{tender_id}}",

@@ -274,15 +274,18 @@ _IST_NOW_STORED = "strftime('%Y-%m-%dT%H:%M:%S','now','+5 hours','+30 minutes')"
 #   closing date still arrives on schedule;
 #   awarded outranks every date-derived state — the award is a signed document,
 #   the dates are only a schedule.
-_NOT_SETTLED = "t.cancelled_at IS NULL AND t.awarded_at IS NULL"
-# For the date-bounded states. Without table statistics the planner takes
-# "awarded_at IS NULL" (half a million rows) over the closing-date range
-# (5,385 live tenders): 1.5 s against 0.01 s. The `+` keeps those two columns
-# out of index selection; they are still checked on every row.
+#
+# "Not cancelled" and "not awarded" are never a narrow way in: they hold for
+# 99% and 70% of the archive. Without table statistics the planner takes them
+# anyway, over the closing-date range (5,385 live tenders: 1.5 s against
+# 0.01 s) and over a bidder's own tenders (279 awarded to one firm: 1.76 s
+# against 0.00 s to count, and the API page took 83 s). The `+` keeps those
+# two tests out of index selection; they are still checked on every row.
 _NOT_SETTLED_ROWWISE = "+t.cancelled_at IS NULL AND +t.awarded_at IS NULL"
+_NOT_SETTLED = _NOT_SETTLED_ROWWISE
 STATUS_FILTERS: dict[str, str] = {
     "cancelled": "t.cancelled_at IS NOT NULL",
-    "awarded": "t.cancelled_at IS NULL AND t.awarded_at IS NOT NULL",
+    "awarded": "+t.cancelled_at IS NULL AND t.awarded_at IS NOT NULL",
     # "Live" here means live to a bidder: open now and accepting bids. It
     # deliberately covers tender_state's "Closing today" too, which is a
     # sub-case of live wearing an amber pill, not a separate state.
