@@ -343,35 +343,45 @@ def _extract_pdf(path: Path, cfg) -> tuple[str, str]:
     return "\n".join(texts).strip(), method
 
 
+_ALL = 10 ** 7  # no row or column cap: extraction reads the whole sheet
+
+
+def _sheet_text(sheets) -> str:
+    out: list[str] = []
+    for name, rows, _total in sheets:
+        out.append(f"# {name}")
+        for row in rows:
+            cells = [c for c in row if c.strip()]
+            if cells:
+                out.append("\t".join(cells))
+    return "\n".join(out).strip()
+
+
 def _extract_xlsx(path: Path) -> tuple[str, str]:
+    """Only what a reader sees (sheets.py: the same rules as the viewer)."""
     from openpyxl import load_workbook
 
+    from .sheets import xlsx_sheets
+
     wb = load_workbook(path, read_only=True, data_only=True)
-    out: list[str] = []
     try:
-        for ws in wb.worksheets:
-            out.append(f"# {ws.title}")
-            for row in ws.iter_rows(values_only=True):
-                cells = [str(c) for c in row if c is not None]
-                if cells:
-                    out.append("\t".join(cells))
+        return _sheet_text(xlsx_sheets(wb, lambda v: "" if v is None else str(v),
+                                       max_rows=_ALL, max_cols=_ALL)), "xlsx"
     finally:
         wb.close()
-    return "\n".join(out).strip(), "xlsx"
 
 
 def _extract_xls(path: Path) -> tuple[str, str]:
-    import xlrd
+    """Only what a reader sees: a GePNIC BoQ's placeholder sheet, hidden
+    rows and columns, and the template's sample data are left out (sheets.py)."""
+    from .sheets import open_xls, xls_sheets
 
-    book = xlrd.open_workbook(path)
-    out: list[str] = []
-    for sh in book.sheets():
-        out.append(f"# {sh.name}")
-        for r in range(sh.nrows):
-            cells = [str(c) for c in sh.row_values(r) if str(c).strip()]
-            if cells:
-                out.append("\t".join(cells))
-    return "\n".join(out).strip(), "xls"
+    book = open_xls(path)
+    try:
+        return _sheet_text(xls_sheets(book, lambda ws, r, c: str(ws.cell_value(r, c)),
+                                      max_rows=_ALL, max_cols=_ALL)), "xls"
+    finally:
+        book.release_resources()
 
 
 def _extract_plain(path: Path) -> tuple[str, str]:
@@ -621,6 +631,34 @@ def _cid_junk_ids(conn, threshold: float = CID_REDO_RATIO) -> set[int]:
         if cid_junk_ratio(row["text"]) > threshold}
 
 
+# What GePNIC's BoQ templates put into text before sheets.py left them out
+# (measured 2026-12-09: 50,599 and 49,159 .xls documents).
+BOQ_TEMPLATE_PHRASES = ('"Please Enable Macros to View BoQ information"',
+                        '"Construction of chamber for 100mm sluice plates"')
+
+
+def _boq_template_rows(conn, limit: int = 0) -> list:
+    """Captured .xls documents whose stored text still carries a BoQ
+    template's placeholder or sample bill. Re-extracting one removes it from
+    this set, so a stopped pass resumes where it left off."""
+    ids: set[int] = set()
+    for phrase in BOQ_TEMPLATE_PHRASES:
+        ids |= {r[0] for r in conn.execute(
+            "SELECT rowid FROM docs_fts WHERE docs_fts MATCH ?", (phrase,))}
+    if not ids:
+        return []
+    rows = []
+    found = sorted(ids)
+    for i in range(0, len(found), 900):
+        chunk = found[i:i + 900]
+        rows += conn.execute(
+            "SELECT d.id, d.stored_path, d.tender_id, d.filename FROM documents d"
+            f" WHERE d.id IN ({','.join('?' * len(chunk))}) AND d.status='captured'"
+            "  AND d.stored_path IS NOT NULL AND lower(d.filename) LIKE '%.xls'", chunk).fetchall()
+    rows.sort(key=lambda r: r["id"])
+    return rows[:limit] if limit else rows
+
+
 def _retry_clause(now: _dt.datetime | None = None) -> tuple[str, list]:
     """SQL (to OR onto the queue) selecting failed documents due a retry."""
     now = now or _dt.datetime.now(_dt.timezone.utc)
@@ -635,7 +673,7 @@ def _retry_clause(now: _dt.datetime | None = None) -> tuple[str, list]:
 
 def run_extract(db_path=None, *, limit: int = 0, retry: bool = False,
                 max_seconds: float = 0, workers: int = 1,
-                redo_cid: bool = False) -> dict:
+                redo_cid: bool = False, redo_boq_template: bool = False) -> dict:
     """Extract text for captured documents that have none yet.
 
     limit        maximum documents this pass; 0 (the default) means the whole
@@ -684,7 +722,11 @@ def run_extract(db_path=None, *, limit: int = 0, retry: bool = False,
         if limit:
             sql += " LIMIT ?"
             params.append(limit)
-        rows = conn.execute(sql, params).fetchall()
+        # Only the BoQs when asked: the extraction service drains the normal
+        # backlog, two passes over one queue would contend for it, and the
+        # backlog query alone reads the whole documents table.
+        rows = (_boq_template_rows(conn, limit) if redo_boq_template
+                else conn.execute(sql, params).fetchall())
         if redo_cid:
             # Re-queue the documents stored with an unreadable text layer.
             # Appended rather than folded into the SQL because the junk test is

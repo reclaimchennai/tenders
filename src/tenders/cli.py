@@ -450,15 +450,23 @@ def extract_cmd() -> None:
     p.add_argument("--redo-cid", action="store_true",
                    help="re-extract documents whose stored text is mostly "
                         "unresolvable '(cid:N)' glyph placeholders")
+    p.add_argument("--redo-boq-template", action="store_true",
+                   help="re-extract only the .xls BoQs whose text still carries the "
+                        "GePNIC template's placeholder or sample bill (sheets.py)")
+    p.add_argument("--max-seconds", type=float, default=0,
+                   help="wall-clock budget for the pass (0 = none)")
     args = p.parse_args()
     setup_logging(logging.DEBUG if args.verbose else logging.INFO)
     from .extract_text import run_extract
 
     result = run_extract(args.db, limit=args.limit, retry=args.retry,
-                         workers=args.workers, redo_cid=args.redo_cid)
-    from .index_fts import rebuild_fts
+                         workers=args.workers, redo_cid=args.redo_cid,
+                         redo_boq_template=args.redo_boq_template,
+                         max_seconds=args.max_seconds)
+    if not args.redo_boq_template:  # those update their own index rows
+        from .index_fts import rebuild_fts
 
-    result.update(rebuild_fts(args.db))
+        result.update(rebuild_fts(args.db))
     print(json.dumps(result, indent=2))
 
 

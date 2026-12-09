@@ -143,10 +143,12 @@ def _sheet(name: str, rows: list[list[str]], total_rows: int) -> dict:
     right margin, and this is a correctness fix rather than a cosmetic one.
 
     A GePNIC BoQ is a template with its data scattered across a very sparse
-    grid. BOQ_835214.xls declares 243 columns: 0-54 carry the tax/total
-    structure, 55-237 are entirely empty, and **238-242 carry the actual line
-    items** — the work descriptions, quantities and units, which are the whole
-    point of a bill of quantities. Taking a contiguous window of the first
+    grid. BOQ_835214.xls declares 243 columns: 0-54 carry the bill and its
+    tax/total structure, 55-237 are entirely empty, and 238-242 hold a block of
+    line items. (That block was taken for the bill when this was written; it is
+    the template's own sample data, identical in unrelated tenders, and
+    sheets.py now drops it. The point below about empty columns stands.)
+    Taking a contiguous window of the first
     MAX_COLS therefore did two bad things at once: it spent 55 of its 60
     columns on blanks, squeezing every real heading down to about one character
     wide (a header like "Percentage" rendered as ten stacked letters), and it
@@ -179,60 +181,42 @@ def _sheet(name: str, rows: list[list[str]], total_rows: int) -> dict:
 def _read_xlsx(path: Path) -> list[dict]:
     from openpyxl import load_workbook
 
+    from ..sheets import xlsx_sheets
+
     wb = load_workbook(path, read_only=True, data_only=True)
     try:
-        out = []
-        for ws in wb.worksheets:
-            rows, seen = [], 0
-            for raw in ws.iter_rows(values_only=True):
-                seen += 1
-                if len(rows) < MAX_ROWS:
-                    rows.append([_cell(v) for v in raw[:SCAN_COLS]])
-            out.append(_sheet(ws.title, rows, seen))
-        return out
+        return [_sheet(name, rows, total) for name, rows, total in
+                xlsx_sheets(wb, _cell, max_rows=MAX_ROWS, max_cols=SCAN_COLS)]
     finally:
         wb.close()
 
 
 def _open_xls(path: Path):
-    import xlrd
-    import xlrd.book
-
-    try:
-        return xlrd.open_workbook(path, formatting_info=False)
-    except ValueError:
-        # A defined name whose formula references a deleted sheet makes xlrd
-        # abort the whole workbook. Those names are irrelevant to a preview, so
-        # retry with name evaluation disabled rather than lose the file.
-        original = xlrd.book.evaluate_name_formula
-        xlrd.book.evaluate_name_formula = lambda *a, **k: None
-        try:
-            return xlrd.open_workbook(path, formatting_info=False)
-        finally:
-            xlrd.book.evaluate_name_formula = original
+    from ..sheets import open_xls
+    return open_xls(path)
 
 
 def _read_xls(path: Path) -> list[dict]:
+    """Only what a reader sees in Excel: sheets.py explains GePNIC's template
+    (placeholder sheet, hidden bill, sample data past its last column)."""
     import xlrd
 
+    from ..sheets import xls_sheets
+
     book = _open_xls(path)
+
+    def cell(ws, r, c) -> str:
+        value = ws.cell_value(r, c)
+        if ws.cell_type(r, c) == xlrd.XL_CELL_DATE:
+            try:
+                value = _dt.datetime(*xlrd.xldate_as_tuple(value, book.datemode))
+            except ValueError:  # XLDateError included; keep the raw serial
+                pass
+        return _cell(value)
+
     try:
-        out = []
-        for ws in book.sheets():
-            rows = []
-            for r in range(min(ws.nrows, MAX_ROWS)):
-                row = []
-                for c in range(min(ws.ncols, SCAN_COLS)):
-                    value = ws.cell_value(r, c)
-                    if ws.cell_type(r, c) == xlrd.XL_CELL_DATE:
-                        try:
-                            value = _dt.datetime(*xlrd.xldate_as_tuple(value, book.datemode))
-                        except ValueError:  # XLDateError included; keep the raw serial
-                            pass
-                    row.append(_cell(value))
-                rows.append(row)
-            out.append(_sheet(ws.name, rows, ws.nrows))
-        return out
+        return [_sheet(name, rows, total) for name, rows, total in
+                xls_sheets(book, cell, max_rows=MAX_ROWS, max_cols=SCAN_COLS)]
     finally:
         book.release_resources()
 
