@@ -45,3 +45,20 @@ def test_sheet_rules():
     rows = [["Sl", "Item", "", "x"], ["NUMBER #", "TEXT #", "NUMBER #", ""], ["1", "Pipe", "3", "demo"]]
     assert _trim(rows, set(), set()) == [["Sl", "Item", "", ""], ["1", "Pipe", "3", ""]]
     assert _trim(rows, {0}, {1}) == [["1", "", "3", ""]]
+
+
+def test_a_placeholder_padded_with_dots_is_still_a_placeholder():
+    # BOQ_851633.xls: taking the "."s for content showed the notice and hid the bill.
+    notice = {"hidden": False, "rows": [["Please Enable Macros to View BoQ information"], ["."], ["."]]}
+    bill = {"hidden": True, "rows": [["Item", "Qty"]]}
+    assert _choose([bill, notice]) == [bill]
+
+
+def test_the_templates_column_bound_applies_to_every_sheet():
+    # BOQ_841244.xls: the optional price schedule has no type row of its own
+    # but carries the same sample bill past the template's last column.
+    from tenders.sheets import _bound
+    main = {"rows": [["NUMBER #", "TEXT #", "NUMBER #", ""], ["1", "Pipe", "3", "demo"]]}
+    optional = {"rows": [["1", "Valve", "2", "demo"]]}
+    assert _bound([main, optional]) == 2
+    assert _trim(optional["rows"], set(), set(), _bound([main, optional])) == [["1", "Valve", "2", ""]]

@@ -38,11 +38,14 @@ from pathlib import Path
 
 _TYPE_CELL = re.compile(r"^(NUMBER|TEXT|DATE)\s*#?$", re.I)
 _PLACEHOLDER = re.compile(r"enable\s+macros", re.I)
+_WORDLESS = re.compile(r"^[\W_]*$")
 
 
 def is_placeholder(cells: list[str]) -> bool:
-    """A sheet whose only content is an enable-macros notice."""
-    filled = [c for c in cells if c.strip()]
+    """A sheet whose only content is an enable-macros notice. Cells with no
+    letter or digit do not count: BOQ_851633.xls pads its notice with "."s,
+    and taking that for content hid the bill behind the notice."""
+    filled = [c for c in cells if not _WORDLESS.match(c)]
     return 0 < len(filled) <= 3 and all(_PLACEHOLDER.search(c) for c in filled)
 
 
@@ -87,10 +90,19 @@ def _choose(sheets: list[dict]) -> list[dict]:
     return visible if visible else kept
 
 
-def _trim(rows: list[list[str]], hidden_rows: set[int], hidden_cols: set[int]) -> list[list[str]]:
-    """Rules 3 and 4."""
+def _bound(sheets: list[dict]) -> int | None:
+    """The template's last typed column, from whichever sheet has a type row."""
+    found = [t[1] for t in (type_row(s["rows"]) for s in sheets) if t]
+    return max(found) if found else None
+
+
+def _trim(rows: list[list[str]], hidden_rows: set[int], hidden_cols: set[int],
+          bound: int | None = None) -> list[list[str]]:
+    """Rules 3 and 4. ``bound`` is the workbook's last typed column, for a
+    sheet without a type row of its own (BOQ_841244.xls's optional price
+    schedule carries the same sample bill past it)."""
     t = type_row(rows)
-    last = t[1] if t else None
+    last = t[1] if t else bound
     out = []
     for i, row in enumerate(rows):
         if i in hidden_rows or (t and i == t[0]):
@@ -114,8 +126,9 @@ def xls_sheets(book, cell, *, max_rows: int, max_cols: int) -> list[tuple[str, l
         raw.append({"name": ws.name, "hidden": ws.visibility != 0, "rows": rows,
                     "hidden_rows": hidden_rows, "hidden_cols": hidden_cols,
                     "total": ws.nrows - len(hidden_rows)})
-    return [(s["name"], _trim(s["rows"], s["hidden_rows"], s["hidden_cols"])[:max_rows], s["total"])
-            for s in _choose(raw)]
+    bound = _bound(raw)
+    return [(s["name"], _trim(s["rows"], s["hidden_rows"], s["hidden_cols"], bound)[:max_rows],
+             s["total"]) for s in _choose(raw)]
 
 
 def xlsx_sheets(wb, cell, *, max_rows: int, max_cols: int) -> list[tuple[str, list[list[str]], int]]:
@@ -130,4 +143,6 @@ def xlsx_sheets(wb, cell, *, max_rows: int, max_cols: int) -> list[tuple[str, li
                 rows.append([cell(v) for v in values[:max_cols]])
         state = getattr(ws, "sheet_state", "visible")
         raw.append({"name": ws.title, "hidden": state != "visible", "rows": rows, "total": seen})
-    return [(s["name"], _trim(s["rows"], set(), set())[:max_rows], s["total"]) for s in _choose(raw)]
+    bound = _bound(raw)
+    return [(s["name"], _trim(s["rows"], set(), set(), bound)[:max_rows], s["total"])
+            for s in _choose(raw)]
